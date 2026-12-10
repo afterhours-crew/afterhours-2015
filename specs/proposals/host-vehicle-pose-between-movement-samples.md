@@ -61,9 +61,10 @@ host, and does the road query read it one walk behind the sample?
   registration and the pass-1 update run for the constructor's call; the step is 1/30 s per walk
   (OBSERVED walk grid; its tie to the simulation tick INFERRED); the solver's last sub-integration
   damps a motion's velocity by its properties entry (zero for the keyframed id 2) with no
-  motion-type test. Still INFERRED: bits 0, 22 and 24 of `+0x18`, the component's membership of
-  `[entity + 0x1b0]`, the keyframe switch's gate and whether a keyframed motion is in the solver's
-  batches (the velocity setter's gate, record flag `0x2`, is traced to the body creation, with the
+  motion-type test; the vehicle component's record lacks the fill's excluding flag `0x8000` from
+  its construction. Still INFERRED: bits 0, 22 and 24 of `+0x18`, the fill's time against the
+  component's construction, the keyframe switch's gate and whether a keyframed motion is in the
+  solver's batches (the velocity setter's gate, record flag `0x2`, is traced to the body creation, with the
   created motion id's being other than 0 and no later clear INFERRED). Explanation A stays INFERRED and no server change was built.
 - That does not move won-outlaw-02-stage: its recorded sighting is delivered on walk 436732, and
   from that walk on every input is on the road above 70 mph, so the case opens on 436739 under any
@@ -344,7 +345,8 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      component `[this + 0x408]` and 1 (`0x1441ca235..0x1441ca24a`). The entity's init helper
      `0x14391de80` calls slot 25 (`+0xc8`) of each component whose record has bit 8 of `+4`
      (`0x14391dea2..0x14391deb7`), and ServerRaceVehicleEntity's init calls that helper
-     (`0x144169555`); that the vehicle component's record has the bit is INFERRED.
+     (`0x144169555`); that the vehicle component's record has the bit is INFERRED (round 28,
+     section 2d item 3: the GameComponent constructor sets it, `0x14390faf3`).
    - `0x1441caa90` (`motionswitch-fn.txt`) copies the chassis's userData (body `+0x2c8`) into the
      body record's `+0x88` (`0x1441caab9..0x1441cab0a`). When that userData's nibble
      (`(dword [+4]) & 0xf0`) is `0x10` and body `+0x228` is not 1, it queues a motion-type command
@@ -672,8 +674,8 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      `0x1437a2dd0`) and calls each factory's slot 4, while the client's `0x1437f9260` walks list 0
      (`0x1437f9271..0x1437f9273`). So the vehicle entity's factory is a server-list factory; that the
      entities it creates carry realm bit 1 is INFERRED.
-3. **The `+0x1b0` component vector is filled from the entity type's table (TRACED chain; the
-   component's membership INFERRED).**
+3. **The `+0x1b0` component vector is filled through the entity's factory (TRACED chain; the
+   component's record lacks `0x8000` from construction, TRACED; the fill's time INFERRED).**
    - The fill `0x143a11b00` is called by ServerRaceVehicleEntity's slot 54 `0x144168f20`
      (`0x144168f46`; slot at `0x14218d218`) and directly from `0x14399a667` and `0x143a11ab8` (RAN
      `relxref.py`, `xref-fill.txt`). Slot 54 is reached through `0x1439a5560` (`mov rax, [rdx]; mov
@@ -681,11 +683,17 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      factory vtable as the creator; when the creation path calls that factory slot was NOT read. Of the 82 `call [reg +
      0x1b0]` and 2 `jmp [reg + 0x1b0]` sites (RAN `scan1b0.py`, a heuristic), the one read in the
      entity core, `0x1439e1930`, uses a returned flag and is not that call.
-   - Flag `0x8000` of a component record's `+8`: a heuristic byte scan (RAN `scan8000.py`) finds one
-     `or dword [reg + 8], 0x8000`, at `0x143ecb1ff` in `0x143ecb180`, which sets flags of its
-     argument from data bytes `+0x60..+0x62`, and seven tests, one of them the fill's own
-     (`0x1439a16a4`). Whether the vehicle component's record carries the flag was NOT read, so its
-     membership of `[entity + 0x1b0]` stays INFERRED.
+   - Flag `0x8000` of a component record's `+8`: the vehicle component's constructor `0x1441c7730`
+     runs `0x1441c7000` -> `0x143976670` -> `0x14390fab0`, the GameComponent constructor, which
+     clears `0x8000` in the component's own record (`and dword [T + 32 * index + 0x18], 0xffff7fff`
+     at `0x14390fadf`, the record at `T + 0x10 + 32 * index`) and sets bit 8 of the record's `+4`
+     (`0x14390faf3`). A heuristic byte scan (RAN `scan8000.py`) finds one `or dword [reg + 8],
+     0x8000`, at `0x143ecb1ff` in `0x143ecb180` (called from `0x143ecaf8a` and `0x143ecb01a`), which
+     turns data booleans at `+0x5c..+0x62` of its second argument into flags of its first; that this
+     is not a component record is INFERRED. So the record lacks `0x8000` from construction (TRACED)
+     and the component is collected into `[entity + 0x1b0]` when the fill runs after its
+     construction (the fill's time against the component's construction INFERRED, as is the
+     absence of a later set).
 4. **The server's step length (TRACED getter; the value OBSERVED through the walk grid).**
    - The tick loop `0x143975420` (called at `0x143973f13`) has two branches. With its `dl` argument
      set it calls the server tick `0x143973570` once with the frame's delta as the update's float
@@ -763,9 +771,10 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      therefore stays INFERRED, narrowed to those reads.
 6. **What this settles.** Of the conditions section 2c item 5 names, the initial `+0x50` is read
    (0) and the interval is read (0, section 2c item 4); the step length is OBSERVED as 1/30 s per
-   walk with its tie to the simulation tick INFERRED; bits 0, 22 and 24, the component's membership
-   of `[entity + 0x1b0]`, the keyframe switch's gate and the hknp step's treatment of a keyframed
-   motion stay INFERRED; the velocity setter's gate (the chassis record's flag `0x2`, item 5) is
+   walk with its tie to the simulation tick INFERRED; the vehicle component's record lacks
+   `0x8000` from construction (item 3); bits 0, 22 and 24, the fill's time against the component's
+   construction (so the component's membership of `[entity + 0x1b0]`), the keyframe switch's gate
+   and the hknp step's treatment of a keyframed motion stay INFERRED; the velocity setter's gate (the chassis record's flag `0x2`, item 5) is
    TRACED to the body creation; that the created motion id is not 0 and that no later store clears the flag are INFERRED. The road read is not settled, so no server change was built (the 'Not
    built' change keeps its conditions).
 7. **The pass-2 walk and the other callers of the pull walk (round-27 carried items).**
