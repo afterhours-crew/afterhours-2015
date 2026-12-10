@@ -14,7 +14,7 @@
 //! point 1; no approved scenario states the order.
 //!
 //! The harness drives the driver's crossings only; the opponent's row is
-//! built by the same branch (`crossed` in `events.rs`), which the drift
+//! built by the same branch (`event_checkpoint` in `events.rs`), which the drift
 //! trial takes for every racer.
 use super::*;
 
