@@ -166,12 +166,31 @@ Ours: RAN, lane travcases run3, case `won-travis-advice` (REP level 9 to 10 by t
 decode; server 7aae86dd). Official: spike-easy world time (`tl-spike-easy-all.txt`). Every call
 within 100 ms of each compared row is listed, in wire order inside its row.
 
-The level call:
+The level call (round 24c: the whole official row and every row within 100 ms of it, against
+ours; ours RAN, lane travfix run1, case `won-travis-advice`, server 5c3958c8, decode digest-equal
+to lane travcases run4; official OBSERVED, `tl-spike-easy-all.txt` lines 31490-31530; ghost
+numbers are each session's own):
 
-| Official (1,581.581 s) | Ours (790.300 s) | Difference |
+| Official, in row order | Ours, in row order | Difference |
 | --- | --- | --- |
-| s5 m0 on `replevelcalculationlogic`, 37 bits: 32 bits carrying 10, then 11111 | s5 m0 on `replevelcalculationlogic`, 37 bits: 32 bits carrying 10, then 00000 | the trailing 5 bits (official 11111, ours 00000; unexplained) |
-| right after the race-end rows at 1,581.509 s (the human's s71 m1 11111, s78 m0, the s58/s63-s67 scoring rows) | in the human's finish rows (790.250 s: s58, s66, s67, s65, s63, s64 m0) and their 790.300 s continuation | none in kind |
+| 1,581.509 s (72 ms before), host: CREATE SpeedLimitGoal, DELETEs of the race's restart and leave logics and 6 other objects, s7 m1 00000 and s78 m0 (37 bits) on the race game mode, s58/s66/s67/s65/s63/s64 m0 (69 bits each) on SubLevel 169 with Participant 362, s71 m0 00000, s71 m1 11111 and s66 m0 00000 on the race game mode, s84 m0 00000 and s87 m0 00000 on SubLevel 236, s146 m0 00000 on SubLevel 247 | 790.200 s client s105 m2 (71 bits); 790.250 s host: s8 m0 (69 bits) and s7 m2 (133 bits) on the race game mode, s58/s66/s67/s65/s63/s64 m0 (69 bits each) on SubLevel 2 with Participant 181 | ours has no s7 m1, s78 m0, s71 m0, s71 m1 11111 or racegamemode s66 m0 in this row and no creation or deletion; the race-end rows are outside this thread (named, not compared further) |
+| 1,581.581 s: CREATE `gameplay/raceeventawardsselectionparticipantlogic` | 790.300 s: no creation; an Items file row starts (handler 4) | ours creates no awards-selection logic here |
+| (in the 1,581.509 s row) | 790.300 s: s84 m0 00000, s87 m0 00000 on SubLevel 69, s146 m0 00000 on SubLevel 80, positions 0-2 | ours puts these three calls in the level call's row; officially they close the row 72 ms earlier |
+| s149 m0 00000 on SubLevel 247 | s149 m0 00000 on SubLevel 80, position 3 | none |
+| s5 m0 on `replevelcalculationlogic` with Player 30, 37 bits 0000000000000000000000000000101011111 | s5 m0 on `replevelcalculationlogic` with Player 180, position 4, 37 bits 0000000000000000000000000000101000000 | the trailing 5 bits: official 11111, ours 00000 (unexplained; the official L7, L8 and L9 calls end 01011, 01100 and 01011, L11 11111) |
+| s81 m0 on SubLevel 169 with Player 30, 29 bits 10000000000010000000001100001 | MISSING | ours sends no s81 m0 with a Player reference anywhere in the session: all 9 of its host s81 m0 calls carry one SubLevel reference and 5 zero bits |
+| s58 m0 on SubLevel 169 with Participant 362, 69 bits 000000000000001101000000111001110000000000000000001000110010100000000 | s58 m0 on SubLevel 2 with Participant 181, position 6, 69 bits 000000000000001100111010000110110000000000000000001000110010100000000 | only bits 17-29 differ: the first 32 bits read 211,483 in ours and 213,223 officially (INFERRED each session's REP total: ours equals the case's REP after the next call); the last 37 bits are equal |
+| s81 m0 on SubLevel 169 with Player 30, 29 bits 10000000000010000000001100110 | MISSING | as above |
+| s58 m0 on SubLevel 169 with Participant 362, 69 bits 000000000000001101000100110011110000000000000000000000111110100000000 | s58 m0 on SubLevel 2 with Participant 181, position 7, 69 bits 000000000000001100111110000000110000000000000000000000111110100000000 | only bits 17-29 differ: the first 32 bits read 212,483 in ours (the case's final REP) and 214,223 officially; the last 37 bits are equal |
+| s49 m0 00000 on SubLevel 169, last in the row | MISSING from this row; ours sends s49 m0 00000 on SubLevel 2 at 789.900 s and 791.000 s | OBSERVED, the official s49 m0 is periodic (1,577.043, 1,578.139, 1,579.239, 1,580.338, 1,581.581, 1,582.739 s: every 1.1 to 1.25 s) and ours too (every 1.1 s); whether its place in the level call's row matters is unknown |
+| (none) | s12 m0 on SubLevel 2, position 5, 37 bits 0000000000000000101010111110000000000 | ours sends s12 m0 inside the level call's row; officially s12 m0 on SubLevel 169 comes 358 and 458 ms later (1,581.939 and 1,582.039 s, 37 bits 0000000000000000110110100111011000000, outside 100 ms) |
+| 1,581.616 s (35 ms after), client: s49 m1 1000000 and s92 m0 0000000 on SubLevel 169 with Participant 362; 1,581.646 s a deletion | 790.350 s host: s79 m0 on SubLevel 69 and s141 m0 on SubLevel 80, each 37 zero bits with Participant 181; 790.400 s an Items file row (blocks) | the client's s49 m1 answers the s49 m0 (ours answers ours at 789.950 s); ours sends s79 m0 and s141 m0 here, officially not within 100 ms (not searched further) |
+
+OBSERVED, `tl-spike-easy-all.txt`: the official host sends 74 calls s81 m0 on SubLevel 169 with
+Player 30 in the capture. They share the row of the level calls at 856.134 s (L8), 1,581.581 s
+(L10, two calls) and 2,192.854 s (L11, three calls), but not those at 524.928 s (L7) or
+1,224.537 s (L9), and most of them come at other times (for example three at 1,635.740 s). So
+s81 m0 [SubLevel, Player] is not a level-call call only; what it carries is not traced.
 
 `ThreadStartDelay`'s completion:
 
@@ -231,4 +250,9 @@ it) receives nothing.
 5. `TravisIntro` stays active after drag races; nothing further from Travis.
 6. A session loaded at level 10 with the intro delay running: the advice about 120 s after the
    load (our timer restore rule; note when the game sends it).
-7. The level-10 rows' order (rearfenders before the unlockmessage in ours).
+7. The level-10 rows' order (rearfenders before the unlockmessage in ours).8. The level call's row (round 24c): officially s5 m0 is followed in the same row by two s81 m0
+   [SubLevel, Player] 29-bit calls, each followed by an s58 m0, then the periodic s49 m0; ours
+   sends no s81 m0 with a Player reference in the whole session and no s49 m0 in that row (lane
+   `lvrows` works on building them). Watch the level-up's presentation (the REP level shown, the
+   level-up banner) and the client log at the crossing for anything tied to the missing calls.
+
