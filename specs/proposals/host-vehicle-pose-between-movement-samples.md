@@ -62,8 +62,8 @@ host, and does the road query read it one walk behind the sample?
   (OBSERVED walk grid; its tie to the simulation tick INFERRED); the solver's last sub-integration
   damps a motion's velocity by its properties entry (zero for the keyframed id 2) with no
   motion-type test. Still INFERRED: bits 0, 22 and 24 of `+0x18`, the component's membership of
-  `[entity + 0x1b0]`, the keyframe switch's gate and whether a keyframed motion is in the solver's
-  batches. Explanation A stays INFERRED and no server change was built.
+  `[entity + 0x1b0]`, the keyframe switch's gate, the velocity setter's gate (record flag `0x2`)
+  and whether a keyframed motion is in the solver's batches. Explanation A stays INFERRED and no server change was built.
 - That does not move won-outlaw-02-stage: its recorded sighting is delivered on walk 436732, and
   from that walk on every input is on the road above 70 mph, so the case opens on 436739 under any
   pose rule (INFERRED from the tracker test, section 5). The gap is the sighting call no recording
@@ -657,16 +657,20 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
    - Later in the chain `0x1437ac140` ORs bit 20 (`0x1437ac17c`) and `0x1437a8280(this + 0x40, this,
      1)` sets bit 4 (`0x1437a82b6..0x1437a82b9`); neither touches bits 0, 22 or 24.
    - The creator `0x1441681c0` is held only by the pointer `0x14218d6a0` (RAN `relxref.py`,
-     `xref-creator.txt`), in the vehicle entity's type table beside the allocator `0x1437a4ee0`
-     (`0x14218d6d0`). Who fills the info's flag dword, and with what for this entity, was NOT read:
-     bits 0 (realm), 22 (setter guard) and 24 (registration) stay INFERRED.
+     `xref-creator.txt`): slot 8 (`+0x40`) of the factory vtable `0x14218d660`, which the static
+     initializer `0x1431a5cb0` installs in the factory object `0x142c430e0`
+     (`0x1431a5cdd..0x1431a5ceb`) after `0x14379dff0` registers it in the list `0x142b4c980[1]`
+     (`0x1431a5cd8`, `0x14379e017..0x14379e043`; its slot 14, `+0x70`, is the allocator
+     `0x1437a4ee0`). Who calls slot 8 and fills the info's flag dword, and with what for this
+     entity, was NOT read (the registry's readers `0x14379fe90`, `0x1437a2dd0` were listed, not
+     followed): bits 0 (realm), 22 (setter guard) and 24 (registration) stay INFERRED.
 3. **The `+0x1b0` component vector is filled from the entity type's table (TRACED chain; the
    component's membership INFERRED).**
    - The fill `0x143a11b00` is called by ServerRaceVehicleEntity's slot 54 `0x144168f20`
      (`0x144168f46`; slot at `0x14218d218`) and directly from `0x14399a667` and `0x143a11ab8` (RAN
      `relxref.py`, `xref-fill.txt`). Slot 54 is reached through `0x1439a5560` (`mov rax, [rdx]; mov
-     rcx, rdx; mov rdx, r8; jmp [rax + 0x1b0]`), which the type table holds at `0x14218d6c8`, beside
-     the creator; when the creation path calls that table slot was NOT read. Of the 82 `call [reg +
+     rcx, rdx; mov rdx, r8; jmp [rax + 0x1b0]`), slot 13 (`+0x68`, `0x14218d6c8`) of the same
+     factory vtable as the creator; when the creation path calls that factory slot was NOT read. Of the 82 `call [reg +
      0x1b0]` and 2 `jmp [reg + 0x1b0]` sites (RAN `scan1b0.py`, a heuristic), the one read in the
      entity core, `0x1439e1930`, uses a returned flag and is not that call.
    - Flag `0x8000` of a component record's `+8`: a heuristic byte scan (RAN `scan8000.py`) finds one
@@ -717,6 +721,20 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      (loop `0x144a738ed..0x144a73942`); that table entry 2 is preset 2 is INFERRED (the add's order
      and an empty table at the start were not read). Field names (gravity factor at `+8`, damping
      at `+0x18`/`+0x1c`) are INFERRED from these uses.
+   - Where the keyframe velocity goes: the velocity setter `0x144a69300`, which the keyframe setter
+     `0x144a69b60` ends in (section 2c item 3), returns at once unless the body record's flags
+     (`[record + 0x58]`) have `0x2` (`0x144a6932b..0x144a69333`; that the chassis record has it is
+     INFERRED, not read); when the new linear or angular
+     velocity differs from the motion's (`0x144a69339..0x144a69402`) it calls `0x144a617b0` for a
+     body whose flags have neither `0x1` nor `0x8` (`0x144a69408..0x144a69411`; INFERRED: activates
+     it), writes the linear velocity to the motion's `+0x40` (`0x144a6941f`) and the angular one,
+     turned by the motion's `+0x10` orientation, to `+0x50` (`0x144a69423..0x144a6948a`), then calls
+     `0x144a6bd60` and `0x144a68250` (not read). The `+0x40` it writes is the field the last
+     sub-integration overwrites. Lead, not read: `0x144f4b8d0` indexes a 32-byte array by the
+     motion's dword `+0x2c` (`0x144f4b951`, `0x144f4b964`, `0x144f4ba11`; INFERRED: the motion's
+     solver-velocity slot), and the two writers found by a heuristic scan set it to `0x7fffffff`
+     (`0x144a60f39`, `0x144a964cf`; RAN `find2c.py`); where a valid slot is assigned to a keyframed
+     motion was not found.
    - So a motion with properties id 2 loses nothing to damping in this step. NOT read: whether a
      keyframed motion is in these solver-velocity batches at all, what its two solver entries hold
      (the solver set-up before "TtPreSolve" `0x144a65490`), the clip's bound, and the earlier
@@ -725,8 +743,8 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
 6. **What this settles.** Of the conditions section 2c item 5 names, the initial `+0x50` is read
    (0) and the interval is read (0, section 2c item 4); the step length is OBSERVED as 1/30 s per
    walk with its tie to the simulation tick INFERRED; bits 0, 22 and 24, the component's membership
-   of `[entity + 0x1b0]`, the keyframe switch's gate and the hknp step's treatment of a keyframed
-   motion stay INFERRED. The road read is not settled, so no server change was built (the 'Not
+   of `[entity + 0x1b0]`, the keyframe switch's gate, the velocity setter's gate (the chassis
+   record's flag `0x2`, item 5) and the hknp step's treatment of a keyframed motion stay INFERRED. The road read is not settled, so no server change was built (the 'Not
    built' change keeps its conditions).
 
 ## 3. Not traced, and why each still matters
