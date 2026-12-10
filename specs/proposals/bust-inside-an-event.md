@@ -14,7 +14,7 @@ line, or asset and node), RAN (script and output), INFERRED, CONSTRUCTED.
 
 OBSERVED, official mro-easy, Crew 01's `time_trial_027_nar`, first attempt
 (`local/amy-story-e1278/batch-post-amy/families-evidence/ph-mro-easy-tt027-fail.txt`, lines
-17-57, 189, 211, 237-247 and 272-323; world time in seconds; telemetry runs about 8 s apart),
+16-57, 189, 211-212, 237-247 and 272-323; world time in seconds; telemetry runs about 8 s apart),
 and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572 to 31605):
 
 - 498.438: the host creates timetrialgamemode 2246 with participantingamemodelogic 2247,
@@ -98,11 +98,35 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   addsetparticipantnoevent 3166 (fail.txt lines 317-318). Ours deletes our eventtelemetrylogic
   (`Logic::Telemetry`) in the bust tick with the in-game, restart and leave logics, as the
   leave path does.
-- The official bust row 31583 creates addsetparticipantnoevent 3166 (blueprint 2246), which lives
-  until 624.946. Ours creates no such logic at a bust; it creates the cooldown logic only.
+- MATCH: the official bust row 31583 deletes the event's own logics addsetparticipantnoevent 2298,
+  eventdrivingstylescoringparticipantlogic 2299 and timetrialeventresulttrackinglogic 2300 (all
+  blueprint 2246; created at 511.347 and 511.449, decoded excerpt lines 503, 504 and 522). Ours
+  deletes the same three in the bust tick (`Logic::AddSet(0)`, `Logic::DrivingStyle`,
+  `Logic::ResultTracking`; RAN, the round-25b review's probe on the installed
+  `time_trial_027_nar`: records 224, 226 and 225).
+- The addset logic: the official bust row 31583 deletes the old addsetparticipantnoevent 2298 AND
+  creates a new one, 3166 (blueprint 2246), in the same row; 3166 lives until 624.946. Ours
+  deletes its `Logic::AddSet(0)` and creates none; at a bust it creates the cooldown logic only.
+- The official bust row 31583 carries 16 host calls, all with refs [target, 377] except 186 s18:
+  194 s1 m1; 186 s45 m4 and 186 s18 m1 [186] (both forwarded); 206 s3, s8, s12, s16, s20 and s24
+  m1, each with the 5-bit argument 11111 (the row before, 31569 at 621.147, has the matching 206
+  m0 calls with the 37-bit argument ...011); 202 s56, s57, s58 and s59 m1 (forwarded); 324 s9 m1
+  and 325 s9 m1 (forwarded). Ours sends none of these 16 calls in the bust tick (RAN, the
+  round-25c review's probe through `net::world_ticks`: no RPC in the bust tick).
+- Ours also deletes, in the bust tick, a scene ghost of the event (record 215 in the round-25b
+  review's probe) and the event's AiPacingGroup, which the tick's first event pass updates and
+  the second pass deletes (record 59 in the round-25c review's probe, constructed race). The
+  official row 31583 also deletes an AiPacingGroup, 3164, but that one was created at 621.147
+  (row 31569, with GotoWaypointGoal 3163, also deleted in 31583), after the bust; which ghost of
+  the official event matches our scene ghost is not settled.
 - The official bust row 31583 deletes Vehicle 2255, created at 498.438 with the event (INFERRED
   to be the AI racer's car: the human crosses on car 574, which goes at 621.449), and also
-  creates Vehicle 3168 and deletes 34 other ghosts (not compared here). The rows around it are
+  creates Vehicle 3168. Of its 47 deletions, those created in 498-622 s are: the event's 2247,
+  2250, 2251, 2255 and 2298-2300; the escape mode 2926 with PursuitInfo 2924 and plbs 2927 and
+  2928; the post-bust goals 3161-3164; and traffic and cop participants, actors, vehicles and
+  goals (2636, 2637, 2811, 2880, 2881, 2886, 2887, 2905, 2906, 2916, 2917, 2964, 2965, 2973,
+  2974, 3020, 3021, 3036, 3037, 3096, 3097, 3131, 3156-3159). 573 and 1531-1536 were created
+  before 498 s (not printed here). The rows around it are
   not built either: 621.246 (row 31576) creates illegalactivityplb 3165; 621.449 (row 31589)
   deletes the human's car 574, 1755 (the parent of 2255) and 11 other ghosts and sends 15
   host-forwarded m1 calls on 326 to 334 with refs [.., 377]. What ours does with a FINISHED AI at a bust is not built or checked. In our
