@@ -519,7 +519,11 @@ unless labelled.
      the entity's `+0x18` (`0x14391d4af..0x14391d4c2`, `0x14391d5d9..0x14391d5e2`; the path between
      was not read instruction by instruction). That bit is the creation info's flag (section 2b item
      2); that it is 1, the server's realm and the road query manager's, is INFERRED (an entity of the
-     other realm would not be updated by the server's simulation tick at all).
+     other realm would not be updated by the server's simulation tick at all). The same holds for bit
+     22 of `+0x18` (section 2 item 7): if either bit kept the setter from writing on the host, the
+     root would keep its construction pose (section 2b item 4) and the road query would never see the
+     racer on the road away from its spawn, while the official openings of section 4 follow sightings
+     on the road across the map (OBSERVED openings; that they need a moving root is INFERRED).
    - The vehicle component's record has bit 3 of `+8`: the entity's init calls `0x14391a7d0(this, 1)`
      (`0x14416955f`), which builds each component's pass mask from its slots 27 to 31 (`0x14391a730`:
      `+0xd8` is bit 0, `+0xe0` bit 1, `+0xe8` bit 2, `+0xf0` bit 3, `+0xf8` bit 4) and writes it into
