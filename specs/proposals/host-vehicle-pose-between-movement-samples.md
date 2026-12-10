@@ -246,6 +246,17 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      by ClientRaceVehicleComponent's slot 102 (`0x1441a9360`) and by slot 38 of DestructionPhysicsComponent and the breakable-model physics components
      (`0x143ae9b70`); the host's unpack uses the set without velocity (`0x143adc1b0`).
 
+7. **The unpack is a listener of an authoritative-component object (TRACED registration; caller NOT
+   found).** The vehicle component's init looks up the object created from data class
+   AuthoritativeComponentData (`0x14300c480`; `0x143750530`, `0x143757c20` at
+   `0x1441c9760..0x1441c976c`), keeps it at `+0x3f0` (`0x1441c9774`) and appends the delegate
+   {`0x1441ca2b0`, this} to that object's vector at `+0x98..+0xa8` through `0x144033650`
+   (`0x1441c9781..0x1441c97a2`). The class ServerAuthoritativeComponent (vtable `0x14214b160`) frees a
+   vector at the same `+0x98..+0xa8` in its destructor `0x14402fb00` (`0x14402fb40..0x14402fb61`);
+   that the object is of that class is INFERRED from that match. The code that walks the vector and
+   calls the unpack was NOT found in `0x14402c000..0x144040000`, so where the sample is applied
+   against the physics step and pass 1 is still not read.
+
 **What 2b settles and what it does not.** The slot index is fixed, so the lag question is only
 about schedules. On the host the chassis is a Dynamic RigidBody (item 6), so a movement sample is
 placed at once and the body's pose read (`+0x168`) returns it from then until the host's next
