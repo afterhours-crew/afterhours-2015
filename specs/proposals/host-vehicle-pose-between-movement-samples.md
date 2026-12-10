@@ -62,7 +62,8 @@ host, and does the road query read it one walk behind the sample?
   (OBSERVED walk grid; its tie to the simulation tick INFERRED); the solver's last sub-integration
   damps a motion's velocity by its properties entry (zero for the keyframed id 2) with no
   motion-type test; the vehicle component's record lacks the fill's excluding flag `0x8000` from
-  its construction. Still INFERRED: bits 0, 22 and 24 of `+0x18`, the fill's time against the
+  its construction; bit 24 is set by the init, which registers the entity (section 2d item 8).
+  Still INFERRED: bits 0 and 22 of `+0x18`, the fill's time against the
   component's construction, the keyframe switch's gate and whether a keyframed motion is in the
   solver's batches (the velocity setter's gate, record flag `0x2`, is traced to the body creation, with the
   created motion id's being other than 0 and no later clear INFERRED). Explanation A stays INFERRED and no server change was built.
@@ -571,7 +572,8 @@ unless labelled.
      to differ from 1. Otherwise it stores the 1 as the update state (`[entity + 0x50]`,
      `0x14391d4b2`) and returns without registering for any pass when bit 24 of the entity's
      `+0x18` is clear (`mov eax, edi; shr eax, 0x18; test al, 1; je 0x14391d5e7`,
-     `0x14391d4b5..0x14391d4bc`); that bit 24 is set for this entity is INFERRED. Past both it
+     `0x14391d4b5..0x14391d4bc`); that bit 24 is set for this entity is INFERRED (round 28,
+     section 2d item 8: the init sets it and registers then). Past both it
      takes the realm it hands to `0x143912190` from bit 0 of `+0x18` (`and edi, 1` at
      `0x14391d4c2`) and, with the third argument 0, calls `0x143912190(this, realm, 1)`
      (`0x14391d551` -> `0x14391d5da..0x14391d5e2`; with an old state other than 0 it first calls
@@ -650,7 +652,7 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      `0x143a75320`, `0x143948770`, `0x14411b7e0`, `0x14411c7a0`, `0x144166190` and the list part of
      `0x1437a8280` past `0x1437a8345` (that none of them writes `[entity + 0x50]` is INFERRED).
    - So `0x14391d490(this, 1, 0)` compares 0 with 1 and goes on to the bit-24 gate.
-2. **Bits 0, 22 and 24 of `+0x18` come from the creation info and are not set by the
+2. **Bits 0, 22 and 24 of `+0x18` start from the creation info (bit 24 is also set at init, item 8) and are not set by the
    constructors read (TRACED sources; the values INFERRED).**
    - GameComponentEntity's constructor passes `info + 0x10` to `0x14379dd50` (`0x14390fb35`), which
      hands it unchanged to `0x1437ac140` and the Entity constructor `0x14379df60`; that copies the
@@ -666,7 +668,7 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      (`0x1431a5cd8`, `0x14379e017..0x14379e043`; its slot 14, `+0x70`, is the allocator
      `0x1437a4ee0`). Who calls slot 8 and fills the info's flag dword, and with what for this
      entity, was NOT read (the registry's readers `0x14379fe90`, `0x1437a2dd0` were listed, not
-     followed): bits 0 (realm), 22 (setter guard) and 24 (registration) stay INFERRED.
+     followed): bits 0 (realm) and 22 (setter guard) stay INFERRED; bit 24 (registration) is set at init (item 8).
    - Support for the realm, not a read of the bit: the factory registers with index 1
      (`edx = 0xc346a20f + 0x3cb95df2`, 1 in 32 bits, `0x1431a5cc5..0x1431a5cd2`; stored at the
      factory's `+0x24` and used as the list index, `0x14379dffb`, `0x14379e017..0x14379e021`); the
@@ -781,7 +783,7 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
 6. **What this settles.** Of the conditions section 2c item 5 names, the initial `+0x50` is read
    (0) and the interval is read (0, section 2c item 4); the step length is OBSERVED as 1/30 s per
    walk with its tie to the simulation tick INFERRED; the vehicle component's record lacks
-   `0x8000` from construction (item 3); bits 0, 22 and 24, the fill's time against the component's
+   `0x8000` from construction (item 3); bit 24 is set at init (item 8); bits 0 and 22, the fill's time against the component's
    construction (so the component's membership of `[entity + 0x1b0]`), the keyframe switch's gate
    and the hknp step's treatment of a keyframed motion stay INFERRED; the velocity setter's gate (the chassis record's flag `0x2`, item 5) is
    TRACED to the body creation; that the created motion id is not 0 and that no later store clears the flag are INFERRED. The road read is not settled, so no server change was built (the 'Not
@@ -811,6 +813,22 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      `xref-pullcallers.txt`). INFERRED: an extra pull through slot 80 before pass 1 would not
      change what the road query reads, since the pass-1 pull runs after the physics step and before
      it; one between the pass-1 pull and the road query would.
+8. **Bit 24 is set at the entity's init, which registers the entity for its passes (TRACED).**
+   - ServerRaceVehicleEntity's slot 48 (init, `0x144169540`, pointer `0x14218d1e8`) calls
+     `0x143a14810` first (`0x14416954d`), which calls `0x14397dd10` first (`0x143a1482b`), which ORs
+     bit 28 into `+0x18` (`0x14397dd1a`) and calls `0x143919220` (`0x14397dd24`), GameComponentEntity's
+     own slot 48 (pointer `0x14201ac38`). `0x143919220` ORs bit 24 into `+0x18` (`0x143919225`),
+     runs `0x1437a8280(this + 0x40, this, 1)` (`0x143919254..0x14391925e`) and, when the update
+     state `[this + 0x50]` is not 0, tail-jumps to `0x143912190(this, bit 0 of +0x18, state)`
+     (`0x143919263..0x14391927a`).
+   - So the constructor's `0x14391d490(this, 1, 0)` stores state 1 (item 1) and registers at once
+     only if the creation info already set bit 24; otherwise the init registers with that state 1,
+     which slot 6 turns into interval 0 (section 2c item 4). Either way the entity is registered for
+     passes 0, 1 and 2 once its init has run; that the init runs for every created entity is
+     INFERRED (the caller of slot 48 was not read). Bit 24 no longer rests on the creation info.
+     A heuristic scan for other `or dword [reg + 0x18], 0x1000000` finds only `0x1436f7fd2` in
+     `0x1436f7e80`, under a data flag (RAN `scanbit24.py`); none of its byte forms for bit 22 at `+0x18` or
+     `+0x20` matches.
 
 ## 3. Not traced, and why each still matters
 
@@ -999,7 +1017,7 @@ Round 27, named and not built:
 - The persistence of a keyframed motion's velocity on a step with no new sample (hknp step, not
   read in round 27; narrowed in round 28, section 2d item 5) decides whether the road read on such
   a walk is the last sample or one step past it.
-- Round 28 (section 2d item 6): the reads did not settle the road read (bits 0, 22 and 24, the
+- Round 28 (section 2d items 6 and 8): the reads did not settle the road read (bits 0 and 22, the
   component's membership of `[entity + 0x1b0]`, the keyframe switch's gate and the keyframed
   motion's place in the solver stay INFERRED), so the change above was not built.
 - Carried from round 27 (round 28 read them, section 2d item 7: pass 2 does not pull as far as read; slot 80
