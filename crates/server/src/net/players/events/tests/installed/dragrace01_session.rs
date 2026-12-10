@@ -590,3 +590,33 @@ fn an_active_travis_intro_is_held_inside_a_drag_race_and_sent_after_its_release(
     }
     assert_eq!(sent(&listener), 1, "sent once");
 }
+
+/// The announcement of `TravisIntroDelay`'s expiry job accepts its advice
+/// (`story_committed` -> `invited_completion_calls`, which refused the job
+/// with `Shape` while only direct and conditional senders were accepted;
+/// RAN, lane travcases run1: every story case reaching the 120 s expiry at
+/// REP level 10 stopped there). The guarded sender's hash is the job's one
+/// message only when the completed delay directly activates its objective
+/// and the manager is the sender's.
+#[test]
+fn the_travis_intro_delay_expiry_job_announces_the_guarded_advice() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let story = installed_story(&mut installed);
+    let hash = advice(&story);
+    assert_eq!(
+        story.expiry_invitation_hashes(TRAVIS_INTRO_DELAY, TRAVIS_INTRO, Manager::Normal, hash),
+        Some(vec![hash])
+    );
+    for (predecessor, manager) in [
+        (THREAD_START_DELAY, Manager::Normal),
+        (TRAVIS_INTRO_DELAY, Manager::Underground),
+    ] {
+        assert_eq!(
+            story.expiry_invitation_hashes(predecessor, TRAVIS_INTRO, manager, hash),
+            None,
+            "{predecessor} {manager:?}"
+        );
+    }
+}

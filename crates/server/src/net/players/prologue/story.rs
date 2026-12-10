@@ -770,9 +770,9 @@ fn invited_completion_calls(
         .ok_or(replication::Error::Shape)?;
     let mut announced = BTreeSet::new();
     for invitation in invitations {
-        let hashes = messages
-            .delay_invitation_hashes(
-                &request.progression.catalog,
+        let hashes = request
+            .progression
+            .expiry_invitation_hashes(
                 predecessor,
                 invitation.objective,
                 invitation.manager,

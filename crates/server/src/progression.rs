@@ -406,6 +406,33 @@ impl Content {
         self.guarded_invitations = guarded;
         Ok(self)
     }
+    /// The hashes one invitation of a Delay expiry's job may add, when the
+    /// completed `predecessor` directly activates its objective: a direct or
+    /// conditional sender's (`messages::Content::delay_invitation_hashes`),
+    /// or a context-guarded sender's own hash (dragrace01's
+    /// `dragracing_01_pho_advice_3`, carried by `TravisIntroDelay`'s expiry,
+    /// `active_invitations::guarded::for_expiry`). None when neither holds.
+    pub(crate) fn expiry_invitation_hashes(
+        &self,
+        predecessor: u64,
+        objective: u64,
+        manager: crate::messages::Manager,
+        hash: u32,
+    ) -> Option<Vec<u32>> {
+        let messages = self.messages.as_deref()?;
+        if let Some(hashes) =
+            messages.delay_invitation_hashes(&self.catalog, predecessor, objective, manager, hash)
+        {
+            return Some(hashes);
+        }
+        (self.catalog.directly_activated_by(objective, predecessor)
+            && self.guarded_invitations.iter().any(|g| {
+                g.objective == objective
+                    && g.hash == hash
+                    && messages.manager(g.manager) == Some(manager)
+            }))
+        .then(|| vec![hash])
+    }
     /// Every timed objective, plain and gated, as delays. A gated delay's
     /// objective counts as active only once its opener is completed
     /// ([`Self::timer_objective`]).
