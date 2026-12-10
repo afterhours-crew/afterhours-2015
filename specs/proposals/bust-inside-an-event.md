@@ -160,7 +160,15 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
 - NOT BUILT in the replay harness: a race anchor for MRO ep2 on `time_trial_027_nar`'s official
   race clock, its crossings and a race driver that stops on a bust, and so no story case plays
   this bust. The refplay race driver answers the host's root release with the mode leave only
-  after a client exit (`exit_sent`, an abandon or a Restart), not after a host-started exit.
+  after a client exit (`exit_sent`, an abandon or a Restart; READ research
+  `tools/refplay/src/reactive_story/race.rs` lines 2723-2771 at 5d30d5261). Not run on a bust:
+  the same driver answers the racer's Final m0 `[mode, racer]` without a client exit with the mode
+  leave 24 ms later ("first race final leave", lines 2773-2801), and the bust's leave row carries
+  that Final m0 (s5 m0 on 377 at 621.551; the official client's s0 m0 came 33 ms after the row,
+  at 621.584), so a bust exit may already be answered by that path; whether the rest of the
+  driver accepts the row's s49 m0 and s7 m1 is not checked. The race's `completed_races` entry
+  marks `abandoned` only for `:abandon-after-<n>` with a client exit (line 3392), so a busted
+  race would not be marked abandoned today.
 
 ## Grounding for the replay harness (not built)
 

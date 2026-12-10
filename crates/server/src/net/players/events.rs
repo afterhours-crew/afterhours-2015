@@ -3410,11 +3410,14 @@ impl PlayerListener {
                 }
                 // A lone time-trial driver abandons through the mode release
                 // directly. Rival departures are published by the grid. A
-                // bust's leave has no participant release either (OBSERVED
-                // mro-easy 621.551 s: s49 m0, s7 m1, s5 m0 on the racer, then
-                // s0 m1, in time_trial_027_nar with its one AI racer, 2243,
-                // finished at 594.947 s; INFERRED for other families and for
-                // a racer still running).
+                // bust's leave has no participant release either: a server
+                // rule (`Race::busted`). Its one official row (mro-easy
+                // 621.551 s: s49 m0, s7 m1, s5 m0 on the racer, then s0 m1, in
+                // time_trial_027_nar, whose one AI racer, 2243, had finished
+                // at 594.947 s) fits three rules alike: a bust drops the m3;
+                // no m3 once every AI has finished; no m3 in a time trial
+                // (proposal bust-inside-an-event.md). INFERRED for other
+                // families and for a racer still running.
                 let participant_exit = match exit {
                     Exit::Abandon => {
                         !race.busted
