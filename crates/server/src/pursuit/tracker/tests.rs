@@ -505,7 +505,7 @@ fn recorded_mph(velocity: [f32; 3]) -> f32 {
 /// the local player nor the connection. That the host never makes the
 /// sighting call itself is TRACED since round 28 (its send paths hand
 /// messages only to connections, 0x1439d13b0 and 0x14411d5d0, and no
-/// branch enters the handler from outside): cache/scratch/post-prologue/
+/// rel32 branch enters the handler from outside): cache/scratch/post-prologue/
 /// r28/sighting/DECISION.md and r29/DECISION.md.
 ///
 /// The road (RECORDED poses, the installed network's distances): revision

@@ -1024,7 +1024,7 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
 
 Decided on 10 December 2026, by neither option below: the opening is compared with the official solo
 opening 436738..436739 (option (b) of `cache/scratch/post-prologue/r29/DECISION.md`;
-`pursuit-opening-solo-official.md`). The case keeps its `["walk_order"]` row alone, and lines 784-787
+`pursuit-opening-solo-official.md`). The case keeps its `["walk_order"]` row alone (test_story_cases.py :779 after the round-30 comment edit), and lines 786-789
 are unchanged. The options are kept as they were put.
 
 `tools/conformance/test_story_cases.py` line 777 (research `5d30d5261`, unchanged at the lane's
