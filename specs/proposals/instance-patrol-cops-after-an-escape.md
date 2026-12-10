@@ -29,8 +29,13 @@ list (one car). None is given a WanderGoal there.
 
 OBSERVED, ours before this change (story case `won-time-trial-020-nar`, server `56722cea`, the
 chain trial's decode): each of the three patrol cars is given a WanderGoal in the row of its
-code 3 (goals 417 at 156.400, 446 at 195.150, 519 at 235.850) and is deleted with its car
-4.1 to 4.2 s later.
+code 3 (goals 417 at 156.400, 446 at 195.150, 519 at 235.850); the first two are deleted with
+their cars 4.200 and 4.100 s later (160.600, 199.250).
+
+OBSERVED, ours with this change (the same case, server `75c06d7f`): TrafficGoal of route 2, 1
+and 0 in the row of the code 3 (417 at 156.400, 448 at 195.150, 523 at 235.850), the third
+after the time trial's own game mode is gone; a WanderGoal one row before each mode's
+deletion (424 at 160.350, 461 at 199.050, 529 at 239.700).
 
 Not a second capture: no other decoded official capture holds an event patrol car to its
 pursuit's end (the instance game mode of outlaw-medium-long's race, ghost 2347, is decoded
@@ -88,10 +93,13 @@ at the code 3 and at the mode's end, and a district cop at both) and
 - The list comes in the code 3's own update for every car. Officially car 7287's list is
   empty in that row and the patrol pair follows one row (0.100 s) later; what decides the
   emptied row is not known (1 of 3).
-- The wander pair is queued in the pass that deletes the pursuit's mode. Officially (car 7067)
-  it comes 0.199 s before the mode's deletion, in the row after the escape's REP award
-  (3012.482), and the same Actor update sends `flag_a` as true, the value it has had since
-  the car's creation; the server's update does not resend that flag.
+- The wander pair is queued in the pass that deletes the pursuit's mode. In the story case
+  `won-time-trial-020-nar` (server 75c06d7f) its creation reaches the client one row (0.050 s)
+  before the row that deletes the mode and the patrol pair (160.350 / 160.400, 199.050 /
+  199.100, 239.700 / 239.750). Officially (car 7067) the wander pair comes 0.199 s before the
+  mode's deletion, in the row after the escape's REP award (3012.482), the patrol pair is
+  deleted in the wander pair's own row, and the same Actor update sends `flag_a` as true, the
+  value it has had since the car's creation; the server's update does not resend that flag.
 - Which patrol cars still have a vehicle on a client when their pursuit is removed. The
   official host had taken cars 6868 and 7289 off the recording client 2.299 and 0.299 s after
   their code 3, before their participants (3.700 s after it), and car 6866 got its patrol pair
@@ -101,6 +109,8 @@ at the code 3 and at the mode's end, and a district cop at both) and
   WanderGoals against the official one.
 - The removal's own times. Officially the participant goes 3.700, 3.898 and 3.700 s after the
   code 3, in the row of the mode's deletion or 0.2 to 0.3 s before it. The server deletes the
-  car, the actor and the participant together about 0.25 s after the mode's deletion (4.1 to
-  4.2 s after the code 3).
+  car, the actor and the participant together 0.55, 0.25 and 0.20 s after the mode's deletion
+  (4.55, 4.20 and 4.10 s after the code 3; the same story case, 160.950, 199.350, 239.950).
+  Before this change (server 56722cea) the first two went 4.200 and 4.100 s after their code 3
+  (160.600, 199.250): the change moved them by 0.350 and 0.100 s. Why is not looked into.
 - The surrendered and busted outcomes of an event patrol car: in no capture; unchanged.
