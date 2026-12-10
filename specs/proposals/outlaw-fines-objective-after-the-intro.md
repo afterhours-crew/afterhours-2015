@@ -105,7 +105,8 @@ shows 750), as in the DRAFT file's Background.
   selector 3 method 0 and `sublevel` (ghost 248) selector 1 method 0, each with the second
   reference 7130, and the creation of `Actor` 7132. OBSERVED: 7130 is a `Participant` created in
   row 62218 (1,252.727 s) and deleted at 1,258.326 s, not the player's participant (454); the
-  same three calls occur 498, 2,927 and 2,904 times in the capture with other participants. They
+  same three calls occur 2,904, 498 and 2,927 times in the capture (in the order named), with
+  other second references. They
   register another participant of the official world (other activity; the challenge logic is the
   daily-challenge gap), not the objective's transition. What that participant is was not traced.
 - The 60 s sibling `TravisIntroDelay` completes officially 59,900 ms after its own activation
