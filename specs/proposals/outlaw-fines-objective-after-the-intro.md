@@ -114,13 +114,29 @@ shows 750), as in the DRAFT file's Background.
   (1,247.825 to 1,252.925 s). Both fit "the delay counted from the frame in which the intro
   completed, rounded up to a host frame"; the frame arithmetic is not traced (INFERRED).
 
+- At a load. OBSERVED: the official host announces every active main objective with method 0
+  on the progression entity about 2.6 s after it creates that entity: 12 calls in E1026 (rows
+  1811 and 1817, 37.787 and 37.886 s; selector 173 first) and 12 in E912 (rows 1663 and 1670,
+  33.235 and 33.338 s). RAN on our decodes of server 56722cea: a session loaded from a save with
+  the fines objective active (`won-repeat-007-once`) holds no progression call in its first 60 s;
+  the server restores the states without calls (READ `crates/server/src/net/players.rs:906`,
+  "progression restored; activation RPCs/events are not emitted", since 11221075 of 10 October).
+  No checker compares this: the prologue references start from a new career or after the load.
+  What the client does with the calls was not traced. This is why the second scenario above
+  says nothing about calls at the load.
+- From a save in which the start delay is still active (the seed save of the story cases),
+  ours completes it 5 s after the load (`amy-won`: selector 173 method 0 and selector 176 method
+  2 at 25.900 s, the entity created at 20.850 s). That rests on the timers restored at load
+  (READ `objective_timers.rs`; untraced in the game); no official session starts in that state.
+
 ## What a live run can still confirm
 
 - That the client shows the fines objective (the Outlaw thread's first entry) about 5 s after
   the final garage scene and shows nothing for the delay itself.
 - That nothing visible depends on the 5-bit argument of the completion call.
 - That after a server restart the client lists the fines objective and no second activation
-  appears.
+  appears, although our host sends no activation call at the load where the official host
+  sends twelve.
 
 ## Not built / not compared
 
