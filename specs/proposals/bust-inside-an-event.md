@@ -106,8 +106,10 @@ OBSERVED, official mro-easy rows (the grounding's decoded `refs/mro/rows.jsonl`,
   (127), s25 9,975, s26 12,441, s27 14,443, s28 16,077, s41 18,743, s29 20,676, s30 23,774, s31
   26,141, s32 34,208, s33 37,443, s34 39,943, s35 41,910, s36 45,509, s37 54,476, s66 63,011
   (127), s38 68,812 (127), s39 77,179 (rows 25791 to 29807; 0 where no tail is named). s41 and
-  s66 also appear between route checkpoints in the winning attempt (from 715.790 s); whether
-  they are course checkpoints of `time_trial_027_nar` is not settled. The last crossing before
-  the bust is s39; s40 is crossed in the winning attempt's window (by which car not settled).
+  s66 also appear between route checkpoints in the winning attempt (from 715.790 s). INFERRED from
+  a count: our replay of `time_trial_027_nar` crosses 19 course checkpoints
+  (r24/join/run/g7/won-time-trial-027-nar report, `human_crossings` 19, READ), and s24 to s41 with
+  s66 are 19 selectors, so s41 and s66 are course checkpoints and the racer was busted with one
+  checkpoint left (s40 is crossed in the winning attempt's window; by which car is not settled).
 - The event's AI racer (participant 2243, its car most likely 2255, which crosses s24 at 514.125)
   finished at 594.947 (INFERRED from its Waypoints m1 and outro s64 m0).
