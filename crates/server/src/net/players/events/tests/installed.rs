@@ -2877,6 +2877,7 @@ mod speed01;
 mod speed01_fork_session;
 mod speed01_session;
 mod speed_matching;
+mod start_area_swap_order;
 mod story_session;
 mod style01;
 mod thread_past_items;
