@@ -32,7 +32,7 @@ host, and does the road query read it one walk behind the sample?
   schedules only; all seven root-writer sites are read; only client code was found to set bit 22
   (its value for this entity is INFERRED clear, not read); a RigidBody keyframes a keyframed body
   toward a near sample but places any other body at once, and its `+0x168` returns the body's
-  transform (TRACED for that class); and in the one car read, the host creates only the chassis
+  transform (TRACED for that class); and in all 57 player-car blueprints read, the host creates only the chassis
   body whose MotionType is Dynamic (READ data, INFERRED realm mapping), so the host places the
   chassis at each sample at once. Who calls slot 26, where the unpack runs against the physics step
   and what velocity the dynamic chassis has between samples are NOT read, so the question is still
@@ -176,7 +176,7 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      body data has a class id in RigidBodyData's range (`0x1441c73b3..0x1441c73d8`, class info
      `0x142fd8690`), otherwise through `0x143accc30`. `0x143acc990` -> `0x143acc520` ->
      `0x143ac4af0`, which installs vtable `0x14208c448` (class RigidBody, `0x142fda610`) at
-     `0x143ac4b30`. In the one car read it is (item 6).
+     `0x143ac4b30`. In all 57 player-car blueprints read it is (item 6).
    - The sample unpack passes a teleport flag of 0 all the way down: `0x1441cace0` calls
      `0x143ae9e90` with `r8d = 0` (`0x1441cad2f`), which keeps it in `r14b` (`0x143ae9eab`) and
      passes it as `r9b` (`0x143aea1fc`) to `0x143adc1b0`, which calls body `+0x170` with it as `r8b`
@@ -194,7 +194,7 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      `0x144a5ff30` computes it from the motion (`[W + 0xe0]` + 128 * motion id `[rec + 0x68]`):
      position plus the linear velocity (`+0x40`) times `t`, orientation advanced by the angular
      velocity (`+0x50`) times `t`, with `t` = float `[[[body + 0x30] + 8] + 0xe4]` times 1/30
-     (`0x143ad4a2b..0x143ad4a4a`, `0x144a5ff4c..0x144a5ff9b`). What `+0xe4` holds was NOT read.
+     (`0x143ad4a2b..0x143ad4a4a`, `0x144a5ff4c..0x144a5ff9b`). A dword `+0xe4` is written by the physics update `0x143adc230` itself: `r14d` right after its first sync loop (`0x143adc7b6`) and, at its end, the update argument's `+0x1c` (`0x143adc97c..0x143adc980`); the simulation tick passes its own update argument to the physics update unchanged (`0x14391ddc4..0x14391ddcb`) and copies its `+0x1c` into the pass argument (`0x14391dd81`, `0x14391dd9d`). That this `+0xe4` is the one `+0x168` reads (`[[body + 0x30] + 8]` being the updated object), what `+0x1c` holds on the host, and which bodies carry the `0x30` kind were NOT read.
    - RigidBody `+0x200` (`0x143ad5d00`, the sync loop's skip test) is false only when the record's
      flags have `0x8` and not `0x1`. RigidBody `+0x220` (`0x143ad4d50`) acts only on a body with
      flag `0x2` (`0x143ad4db7`): with 0 (taking a car) it marks the body's entry `0xff` and, without
@@ -277,8 +277,8 @@ rule follows from it.
   with 0 (`0x143ad778c..0x143ad7814`). What `+0x220` and the loop's skip test `+0x200` mean was not
   read in round 26: the body class was not identified. Round 26b read both for class RigidBody
   (section 2b item 5): `+0x220` marks the body and wakes its island only for a body with flag `0x2`,
-  and `+0x200` lets the sync loop process only bodies with flag `0x8` and without `0x1`. In the one
-  car read, the host's chassis is a Dynamic RigidBody (section 2b item 6).
+  and `+0x200` lets the sync loop process only bodies with flag `0x8` and without `0x1`. In every player-car
+  blueprint read (57 of 57), the host's chassis is a Dynamic RigidBody (section 2b item 6).
 - **Where the sync sits.** `0x143af10e0`, which the simulation tick calls at `0x14391ddcb` between
   pass 0 and pass 1, calls virtual `+0x10` on each element of the list at `[[sim + 0x68] + 8]`
   (`0x143af1107..0x143af1128`); `0x143adc230`, slot 2 of vtable `0x14208afa0`, holds both calls of the
@@ -350,7 +350,7 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   part of B.
 - Round 26b (section 2b items 5 and 6): the keyframed route, which would carry the body on between
   samples by the set's own velocity, belongs to the client-realm body; the host's chassis in the
-  one car read is Dynamic, placed at each sample at once. B is therefore possible only through the
+  57 player-car blueprints read is Dynamic, placed at each sample at once. B is therefore possible only through the
   host's own physics step moving the dynamic chassis between samples, whose velocity source was not
   read. Revision 436700 moved one walk by its own velocity is about 9.90 to 9.96 m from the lane
   (round-19 plan section 3, CONSTRUCTED); that the host's step gives the chassis that velocity is
