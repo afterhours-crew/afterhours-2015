@@ -116,3 +116,79 @@ fn the_bust_pass_advances_no_restart() {
         "the full step begins the relocation"
     );
 }
+
+/// A held Alive is released, and the event subscriptions' active set
+/// stored, by the full step only (`full && active.contains(p)`, `if full {
+/// state.active = active }`): a free-roam participant whose Alive the
+/// world held since the last full step keeps it through a bust pass and is
+/// not yet stored active; the next full step releases it and stores it.
+#[test]
+fn the_bust_pass_releases_no_held_alive_and_stores_no_active_set() {
+    let mut h = Harness::new();
+    let p = h.participant;
+    super::enter_free_roam(&mut h.listener, p);
+    h.listener.advance_events(100).unwrap();
+    // Active through its presentation; without it, only a held Alive keeps
+    // it active (CONSTRUCTED: the presentation withdrawn to isolate the
+    // held Alive).
+    assert!(h.listener.event_state.active.contains(&p));
+    h.listener.free_roam_presented.remove(&p);
+    h.listener.advance_events(120).unwrap();
+    assert!(
+        !h.listener.event_state.active.contains(&p),
+        "not active before its Alive is held"
+    );
+    let alive = HostRpc::Participant(nfs_world::participants::Notification {
+        endpoint: Endpoint {
+            scene: 70,
+            selector: 1,
+            serial: nfs_protocol::world::rpc::Serial::new(1).unwrap(),
+        },
+        participant: p,
+        call: nfs_world::participants::Call::Enter,
+    });
+    h.listener.held_alive.insert(p, (alive, 100));
+    h.listener
+        .event_state
+        .inputs
+        .push_back(Input::Busted { participant: p });
+    h.listener.advance_event_busts(150).unwrap();
+    assert!(
+        !h.listener.event_bust_pending(),
+        "the bust pass took the bust"
+    );
+    assert!(
+        h.listener.held_alive.contains_key(&p),
+        "the bust pass released no held Alive"
+    );
+    assert!(
+        !h.listener.event_state.active.contains(&p),
+        "the bust pass stored no active set"
+    );
+    h.listener.advance_events(200).unwrap();
+    assert!(
+        !h.listener.held_alive.contains_key(&p),
+        "the full step releases the held Alive"
+    );
+    assert!(
+        h.listener.event_state.active.contains(&p),
+        "the full step stores the active set"
+    );
+}
+
+/// A failed event state is torn down by the next full step: the bust pass
+/// returns before taking anything (`!full && failed`).
+#[test]
+fn the_bust_pass_takes_nothing_from_a_failed_event_state() {
+    let (mut listener, racer, _) = super::running_race(false, false);
+    listener.event_state.failed = true;
+    listener
+        .event_state
+        .inputs
+        .push_back(Input::Busted { participant: racer });
+    listener.advance_event_busts(3_300).unwrap();
+    assert!(
+        listener.event_bust_pending(),
+        "the bust stays queued in a failed event state"
+    );
+}
