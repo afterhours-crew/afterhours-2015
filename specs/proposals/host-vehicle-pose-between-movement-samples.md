@@ -669,6 +669,11 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      `0x1437a4ee0`). Who calls slot 8 and fills the info's flag dword, and with what for this
      entity, was NOT read (the registry's readers `0x14379fe90`, `0x1437a2dd0` were listed, not
      followed): bits 0 (realm) and 22 (setter guard) stay INFERRED; bit 24 (registration) is set at init (item 8).
+   - Bit 22's two unidentified setters of section 2b item 2 are called only from `0x1438cea30`
+     (`0x1438cea64`, `0x1438cea7a`) and `0x1438d2170` (`0x1438d21d1`) for `0x1438421f0`, and from
+     `0x1438d0ce0` (`0x1438d0dd8`) for `0x143843d00` (RAN `relxref.py`, `xref-bit22-unid.txt`); their
+     classes were not identified (no string in their first 200 instructions); that they are client
+     code, like their neighbours, is INFERRED.
    - Support for the realm, not a read of the bit: the factory registers with index 1
      (`edx = 0xc346a20f + 0x3cb95df2`, 1 in 32 bits, `0x1431a5cc5..0x1431a5cd2`; stored at the
      factory's `+0x24` and used as the list index, `0x14379dffb`, `0x14379e017..0x14379e021`); the
