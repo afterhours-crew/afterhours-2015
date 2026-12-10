@@ -341,7 +341,11 @@ fn obj04_delay_runs_from_the_story_commit_tick_not_the_first_tick() {
 /// by `sprint_race_001_nar`, not by the ordinary `sprint_race_001` (RAN
 /// probe, round 26b), and a drive of the story version on a save where its
 /// rule is not enabled ends in `advance_events ... Shape` at the finish
-/// (RAN; READ `progression/results.rs` `active_result_rule`). Removing the
+/// (RAN, round 26b; which line raised it was not isolated; READ
+/// `progression/results.rs` `active_result_rule`, which refuses a story
+/// version whose rule is not enabled, a candidate, not a traced cause; the
+/// kept receipts hold only the panic line, not the throwaway drive or its
+/// facts, `[]` and `[Active(Obj2)]` per the lane's report). Removing the
 /// `Enabled` check in `steps` fails it.
 #[test]
 fn a_sprint_result_with_the_fork_reporter_not_enabled_records_no_branch() {

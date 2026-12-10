@@ -147,3 +147,51 @@ fn with_result_forks_refuses_each_invalid_variant_of_the_installed_fork() {
         "{got:?}"
     );
 }
+
+/// `with_result_forks` refuses a member the catalog knows but does not
+/// persist (the `persisted` part of its member check, apart from the
+/// unknown member above). No installed message is unpersisted (RAN, round
+/// 27: a scan of every flat index of the installed catalog found none,
+/// `lane-fix26/kit-logs/test-132215.log`), so the catalog is CONSTRUCTED:
+/// the installed catalog rebuilt message by message, with the fork's first
+/// member marked not persisted. The same rebuild without that mark accepts
+/// the fork, so the refusal is the mark's. Replacing `m.persisted` by
+/// `true` in the check fails here.
+#[test]
+fn with_result_forks_refuses_a_known_member_that_is_not_persisted() {
+    let Some(mut index) = open() else {
+        return;
+    };
+    let content = installed(&mut index).unwrap();
+    let [fork] = &content.result_forks[..] else {
+        panic!("one result fork")
+    };
+    let rebuilt = |transient: Option<u32>| {
+        let mut c = content.clone();
+        c.catalog = nfs_content::messages::Catalog::new(
+            content.catalog.bundle,
+            (0..1u16 << nfs_content::messages::FLAT_BITS)
+                .filter_map(|flat| content.catalog.by_flat(flat))
+                .map(|m| {
+                    let mut m = m.clone();
+                    m.persisted &= Some(m.hash) != transient;
+                    ((m.name.clone(), usize::from(m.flat)), m)
+                })
+                .collect(),
+        )
+        .unwrap();
+        assert_eq!(c.catalog.len(), content.catalog.len());
+        c.with_result_forks(vec![fork.clone()])
+            .map(|c| c.result_forks.len())
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(rebuilt(None), Ok(1));
+    let member = fork.members[0];
+    assert!(content.catalog.by_hash(member).is_some_and(|m| m.persisted));
+    let got = rebuilt(Some(member));
+    assert!(
+        got.as_ref()
+            .is_err_and(|e| e.contains("invalid result fork")),
+        "{got:?}"
+    );
+}

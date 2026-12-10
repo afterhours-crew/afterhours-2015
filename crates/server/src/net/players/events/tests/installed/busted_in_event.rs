@@ -176,8 +176,12 @@ fn a_bust_outside_an_event_changes_no_event() {
 /// The same bust through the world tick's second event pass
 /// (`advance_event_busts`, the call `net::world_ticks` makes after the
 /// pursuit pass) on the installed `time_trial_027_nar`: in the tick's first,
-/// full pass nothing is pending; the pursuit pass then queues the bust and
-/// the second pass takes it, so the event's logics go in that tick's output
+/// full pass nothing is pending; the bust is then queued as the pursuit pass
+/// would queue it and the second pass takes it. The bust input is
+/// CONSTRUCTED: the test pushes `Input::Busted` onto the event state's
+/// inputs itself, no pursuit pass runs (the pursuit pass's queueing is
+/// tested in `net::players::pursuits::tests::event_bust`). The event's
+/// logics go in that tick's output
 /// and the next step carries the leave calls (the server rule a bust drops
 /// the racer's m3, as above). Every GameMode call of the bust tick is
 /// printed (`--nocapture`) for the proposal's comparison with official row

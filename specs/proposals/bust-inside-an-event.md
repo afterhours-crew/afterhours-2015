@@ -93,7 +93,9 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   state; each test fails when only its own gate in `event_pass` is reverted, RAN round 26b,
   `lane-bust/r26b/mut-*.log`); and
   `busted_in_event::a_bust_taken_by_the_second_event_pass_on_the_installed_time_trial` (the bust
-  taken by `advance_event_busts` on the installed `time_trial_027_nar`).
+  taken by `advance_event_busts` on the installed `time_trial_027_nar`; the bust input itself is
+  CONSTRUCTED: the test pushes `Input::Busted` onto the event state's inputs, no pursuit pass
+  runs).
 - The leave calls without the racer's s0 m3 rest on a server rule (`Race::busted`, "a bust drops
   the m3"). The one official row (621.551) fits three rules alike, because the event's only AI
   (2243) had finished at 594.947, 14 s before the bust: (1) a bust drops the racer's m3; (2) no
@@ -175,7 +177,7 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   Between the bust row and the leave row, the client's row 31584 (621.359) carries three logic
   events on the new Vehicle 3168 (entity 2, index 82, events 21578436, 14703462 and 28404286);
   the client sends the same three on earlier new vehicles (2255, 2314 and 2349; decoded excerpt
-  lines 39-41, 608-610 and 764-765). Not built or checked: ours creates no Vehicle 3168. Ours sends the four GM calls plus 12 s1 m1, 12 s9
+  lines 39-41, 608-610 and 764-766). Not built or checked: ours creates no Vehicle 3168. Ours sends the four GM calls plus 12 s1 m1, 12 s9
   m1 and 13 s1 m1 (the leave path's), and none of the 186, 334/335 or 322 calls. The installed
   test asserts only the calls on the game mode.
 - The client's row 31572 (621.195) carries tgt=194 s9 m0 refs=[194, 377] (194 is the world-role
@@ -194,7 +196,12 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   is anchored on that clock (`pursuit_poses::anchor`: 511.347 - 579.451 s), the host's Final m0
   without a client exit gets the leave 33 ms later (the official spacing, rows 31594 and 31596;
   rule "busted race final leave"), and the race departs marked "race abandoned without a client
-  exit and left" and `abandoned` in `completed_races`. Story case `won-time-trial-027-nar-busted`
+  exit and left" and `abandoned` in `completed_races` and in its story-save timeline hold (refplay
+  `race::tests::mro_busted::the_busted_departure_is_abandoned_in_completed_races_and_the_timeline_hold`,
+  round 27: each of the two call sites of `Race::abandoned` in `race.rs`, reverted alone to the
+  abandon-only expression, fails it, at its line 189 and 191 respectively; test added in research
+  4c2f330f6, mutations run on committed 75fcd35fd, `lane-fix26/r27/rmut-C3-*.log` and
+  `rmut-C4-*.log`; `tools/conformance/spec_events.py` reads `abandoned`). Story case `won-time-trial-027-nar-busted`
   (from `won-drift-trial-023-nar-met`) passes (RAN, `lane-bust/kw26b/run2`): pursuit created,
   inputs sent, ended code 1 (busted), the race departed and abandoned, no result, `Obj02 Time
   trial` still active, no Crew message. Our crossing selectors are the official ones in the
@@ -209,27 +216,58 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   minimum, maximum], official [2, 0, 8] (cap 8), ours [2, 0, 4] (cap 4), so the case does not
   assert `pursuit_order` (RAN, `lane-bust/kw26b/run1`, every other compared quantity equal). No
   save in the matrix has Crew 01's time trial active in the outlaw02 era.
+  WATCH ITEM: once such a save exists, the case moves to it, its added messages are restated to
+  the official `outlaw_02_obj01_msg_feedback_lost_busted_01` and its `pursuit_order` assertion
+  (cap 8) is restored.
 
 ## Our bust and leave rows against the official rows (RAN, round 26b)
 
 Ours: `won-time-trial-027-nar-busted`, `lane-bust/kw26b/run2`, printed with
 `lane-bust/r26b/rows.py` into `lane-bust/r26b/ours-bust-rows.txt` (whole rows, creations and
 deletions included; our times are the replay's seconds, our race clock about 106.006 s). Official:
-`lane-bust/probes/mro-498-622.txt` from its line 6815 (row 31569) to row 31605.
+`lane-bust/probes/mro-498-622.txt` from its line 6786 (row 31553, 620.847) to its line 7049
+(row 31614, 621.947), the excerpt's end; each official line cited below was re-read there in
+round 27.
 
-- The busted end row: ours 215.750 (row 10499) has s15 m1, s14 m0, s0 m3 on the escape mode with
-  the racer, then s0 m1 and s0 m7, and creates an AiPacingGroup and a GotoWaypointGoal, as the
-  official 620.948-621.147 rows do (31569 creates AiPacingGroup 3164 and GotoWaypointGoal 3163).
-  The cop's calls came 150 ms before, in row 10490 (s15 m1, s14 m0, s0 m3, s46 m1).
+- The busted end rows, two officially. Row 31558 (620.948, excerpt lines 6791-6803) deletes 3093,
+  3150 and 3151, sends 194 s1 m1, 2921 s10 m1 and s9 m1 (refs with 3150) and 3092 s0 m0, then s15
+  m1, s14 m0, s0 m3 and s46 m1 on the escape mode 2926 with the cop 1694. Row 31563 (621.047)
+  creates WanderGoal 3161 and LookForLawbreakersGoal 3162 with four 194 calls (s76 m1, s82 m0, s82
+  m1, s77 m0, refs [194, 1846]). Row 31569 (621.147, lines 6815-6832) creates GotoWaypointGoal 3163
+  and AiPacingGroup 3164, deletes 2921 and 3090-3092, and sends, in this order: s15 m1 and s14 m0
+  `[2926, 377]` on the racer, s0 m1 `[2926]`, six m0 calls on 206 (s3, s8, s12, s16, s20 and s24,
+  refs [206, 377], each with the 37-bit argument 0000000000000000000000000000000000011) and s0 m7
+  `[2926]`. Row 31569 has NO s0 m3 on the racer: the only s0 m3 on 2926 in the excerpt is the
+  cop's (line 6801). Ours: row 10490 (215.600) creates WanderGoal 475 and LookForLawbreakersGoal
+  476 (officially in their own row, 99 ms after the cop's calls), deletes 471, sends 474 s0 m0 and
+  then the cop's s15 m1, s14 m0, s0 m3 and s46 m1 `[455, 349]`; row 10497 (215.700) sends s49 m0
+  `[2]` on our sublevel 2 (officially 186 s49 m0 `[186]` and 186 s46 m3 `[186, 2815]` in row
+  31553, 620.847, before the cop's row; ours has no s46 m3 there); row 10499 (215.750) creates
+  AiPacingGroup 477 and GotoWaypointGoal 478, deletes 454 and 472-474, and sends s15 m1, s14 m0,
+  s0 m3 `[455, 181]`, s0 m1 `[455]` and s0 m7 `[455]`. Two DIFFERENCES in the racer's busted end
+  row, named, not built: ours sends an extra s0 m3 `[mode, racer]` (official row 31569 has none
+  on the racer), and ours sends none of row 31569's six 206 m0 calls (37-bit ...011). Ours also
+  sends no 194 s1 m1 or 2921 s10/s9 m1 in the cop's row and no 194 s76-s82 calls with the goals.
 - The client's leave of the escape mode: ours 215.900 (row 10508), officially 621.195 (row 31572,
   with the 194 s9 m0 ours does not send).
 - The bust row (official 31583 at 621.348, one row): ours spreads it over two host rows. Row 10513
   (216.000) deletes 11 ghosts (the AiPacingGroup 477 and GotoWaypointGoal 478 created at
   215.750, 469 and 470, and the event's 333-336 and 342-344) and creates a WanderGoal and an
-  Entity; row 10521 (216.100) deletes the
-  escape mode 455 with its two plbs. Officially the escape mode and the event's logics go in the
-  same row. Ours sends none of the official 15 host calls (194, 186, 206, 202, 324, 325), creates
-  no addsetparticipantnoevent, no cooldown-era Vehicle like 3168 and no garage-return ghosts.
+  Entity (481); row 10521 (216.100) deletes the
+  escape mode 455 with its two plbs. Between the two, row 10518 (216.050) creates Entity 479, so
+  "two host rows" counts the rows carrying the bust's deletions, not the rows between them.
+  Officially the escape mode and the event's logics go in the same row. Ours sends none of the
+  official 15 host calls (194, 186, 206, 202, 324, 325), creates no addsetparticipantnoevent, no
+  cooldown-era Vehicle like 3168 and no garage-return ghosts.
+- Between the bust rows and the leave row ours creates two more Entities, 482 (row 10523,
+  216.150) and 483 (row 10528, 216.250), and our leave row 10531 starts with 483 s9 m1 `[483]`
+  before the GameMode calls (the official leave row 31594, lines 6945-6966, opens instead with 334
+  s21 m1, 335 s9 m1 and 335 s21 m1, each refs [target, 377] and host-forwarded). Our four decode as
+  Entity records with a binding (479: asset bundle 48, 481: 11, 482: 43, 483: 1 index 67); the
+  official creations in 621.348-621.551 (excerpt lines 6838-6966) are the named logics 3166,
+  3167 and 3169-3173, Vehicle 3168, Participants 3174 and 3175 and Actors 3176 and 3177. Which
+  official creation each of ours stands for, if any, is not settled. Ours deletes 479 at 217.200
+  (row 10582).
 - With the AI FINISHED (ours: its car crossed s40 at 188.900 and the host sent s7 m2, s8 m0, s7 m1
   and s64 m0 on it at 189.000; officially s40 at 594.226 and the outro s64 m0 at 594.947), ours
   sends five GameMode calls on the finished AI in the bust row: s7 m1, s5 m0, s0 m3, s5 m1, s0 m4
@@ -250,12 +288,32 @@ deletions included; our times are the replay's seconds, our race clock about 106
   2610, 2611, 2619 and 2969): ours 216.800 (row 10561, 500 ms after the leave row and after the
   client's leave) has nine 37-bit m0 calls on 138, refs [138], s9, s24, s27, s75, s53, s55, s84,
   s86 and s112 (the official selectors in the official order plus s24), value ...100000 against
-  ...110010, and three more on 137 (s41, s88, s126, value ...100000). Ours has no 197, 203, 213 or
-  194 s61/s63 calls there. Besides, ours sends 126 zero-valued 37-bit m0 calls on 106-151 with
-  refs [target, racer] in rows 10531-10561, which no official row of 621.348-621.747 carries.
-- The mode's deletion: ours 216.900 (row 10566), 600 ms after the leave row; officially 621.747
-  (row 31605), 196 ms after it, with 194 s60-s73/s94 calls ours does not send. Ours deletes the AI
-  participant 324 and its cars at 217.150 (row 10579).
+  ...110010, and three more on 137 (s41, s88, s126, value ...100000). In row 10561 our three 137
+  calls come FIRST, before the nine 138 calls; the official row 31599 (lines 6969-6990) has calls
+  on one 37-bit target only (322), placed after the 197, 203, 213 and 194 s61 m0 calls and before
+  194 s61 m1, s63 m0 and s63 m1. Ours has no 197, 203, 213 or 194 s61/s63 calls there. Besides,
+  ours sends 126 zero-valued 37-bit m0 calls on 106-151 with refs [target, racer] in rows
+  10531-10561, which no official row of 621.348-621.747 carries.
+- Our row 10563 (216.850): 19 s1 m1 `[19]` and s49 m0 `[2]` on our sublevel 2.
+- The mode's deletion: ours 216.900 (row 10566), 600 ms after the leave row, deletes the mode 328
+  alone; officially 621.747 (row 31605, lines 6991-7010), 196 ms after the leave row, deletes the
+  mode 2246 together with Participant 2707 and its Actor 2709 (created at 556.249 and 556.351,
+  excerpt lines 3112 and 3128) and carries 194 s65, s73, s67, s68, s70 and s60 m0/m1 pairs and s94
+  m0/m1 (refs [194, 377]) with 201 s23 m0 `[201]` between s94 m0 and s94 m1. Ours sends none of
+  these calls and deletes no participant there.
+- Our rows 10568 and 10571 (216.950-217.000, 50-100 ms after our mode's deletion): 19 m1 calls on
+  ghost 70, refs [70], with the course's checkpoint selectors in the course order (s24-s28, s41,
+  s29-s37, s66, s38, s39, s40). The official crossings are m2 calls on the District scene ghost
+  254 (below); the official rows up to the excerpt's end (621.947, row 31614) carry no m1 on 254
+  with these selectors: the only call on 254 in 621.348-621.947 is s6 m1 `[254, 377]` (row 31614,
+  line 7042). A DIFFERENCE, named, not built.
+- Our row 10574 (217.050): s1 m1 on 10 and s46 m4 on our sublevel 2, both with refs to the AI
+  participant 324. The nearest official rows: 31609 (621.846, lines 7017-7031) carries 194 s89 m0,
+  201 s0 m0 `[201, 377, 3168]`, three 194 s1 m1 `[194, 0]`, six 3165 s9/s10 m1 `[3165, 0]` and
+  three 186 s46 m4 (refs 0, 0 and 2771), and 31614 (621.947) four more 186 s46 m4 (refs 2914,
+  2634, 1694 and 2608); none refers to the finished AI racer 2243. Then our row 10577 (217.100)
+  sends 29 s0 m1 `[29]`, and row 10579 (217.150) deletes WanderGoal 480, the AI participant 324
+  and its cars 325 and 327.
 
 ## Grounding for the replay harness (built in round 26b as `:mro-busted`)
 
@@ -298,3 +356,8 @@ OBSERVED, official mro-easy rows (the grounding's decoded `refs/mro/rows.jsonl`,
   commit's title ("the bust row's 16 host calls"), is wrong: row 31583 carries 15 host calls
   (recounted in round 26b from the decoded excerpt `lane-bust/probes/mro-498-622.txt`, the R lines
   of row 31583: 1 + 2 + 6 + 4 + 2). The commit title is not rewritten; this file says 15.
+- Round 26b (server c09fe450) said our busted end row has s15 m1, s14 m0 and s0 m3 on the escape
+  mode with the racer, then s0 m1 and s0 m7, "as the official 620.948-621.147 rows do". That was
+  wrong: official row 31569 has no s0 m3 on the racer and carries six 206 m0 calls ours does not
+  send. Round 27 (lane fix26, server 76d5faf2) replaced it with the call-by-call comparison above
+  and named the rows the round-26b section left out.
