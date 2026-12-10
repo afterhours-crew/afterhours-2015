@@ -7,10 +7,10 @@
 //!
 //! The race's end releases its course's roadblocks (`release_route`, state
 //! 1 on the district's Cops scene) in the pass of the root's release, the
-//! pass that also queues the exit's volume memberships (about 130 calls,
+//! pass that also queues the exit's volume memberships (126 calls in won-restart-007,
 //! fifteen a frame). OBSERVED, official E994 run 02: the client's leave is
 //! row 7022 (137.698 s), the mode's deletion row 7025 (137.782 s, 84 ms
-//! later) in the middle of the memberships (rows 7021-7060), and the
+//! later) in the middle of the memberships (rows 7021-7066), and the
 //! course's releases follow them (rows 7066 and 7070, 138.581 s and
 //! 138.682 s). Chain trial of 10 December (server 56722cea,
 //! won-restart-007): the releases were an entry of the pursuit pass, which

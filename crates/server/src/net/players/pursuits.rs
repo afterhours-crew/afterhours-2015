@@ -3008,13 +3008,13 @@ impl PlayerListener {
     /// record of the pursuit pass. As an entry they waited for every earlier
     /// notification and held every later section behind them
     /// (`players::outbound`): at a Restart the exit's volume memberships
-    /// (about 130 calls, fifteen a frame) kept the old mode's deletion back
+    /// (126 calls in won-restart-007, fifteen a frame) kept the old mode's deletion back
     /// for 550 ms after the client's leave (chain trial of 10 December,
     /// won-restart-007 host frame 9305; bound 334 ms). The official host
     /// deletes the mode in the frame after the leave, in the middle of those
     /// memberships, and sends the releases after them (OBSERVED E994 run 02:
     /// leave row 7022 at 137.698 s, deletion row 7025 at 137.782 s,
-    /// memberships rows 7021-7060, releases rows 7066-7070 at 138.581 s and
+    /// memberships rows 7021-7066, releases rows 7066-7070 at 138.581 s and
     /// 138.682 s).
     fn queue_course_calls(&mut self, calls: Vec<nfs_world::participants::HostRpc>) {
         self.outbound.extend_rpcs(calls);
