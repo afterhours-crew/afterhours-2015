@@ -1258,6 +1258,12 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                                                 .won_feedback
                                                 .iter()
                                                 .flat_map(|w| w.won.iter().cloned())
+                                                .chain(
+                                                    messages
+                                                        .result_forks
+                                                        .iter()
+                                                        .map(|f| f.lost.clone()),
+                                                )
                                                 .collect::<Vec<_>>(),
                                         )
                                         .is_err()

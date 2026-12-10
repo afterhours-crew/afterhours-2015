@@ -395,6 +395,7 @@ async fn offer_with(
         out_driving: vec![],
         result_latches: vec![],
         won_feedback: vec![],
+        result_forks: vec![],
     }
     .with_unlocks(plan)
     .unwrap();
@@ -820,6 +821,7 @@ async fn worker_delivery_waits_for_commit_and_capacity_then_restores_and_reads_t
         out_driving: vec![],
         result_latches: vec![],
         won_feedback: vec![],
+        result_forks: vec![],
     }
     .with_unlocks(plan)
     .unwrap();

@@ -17,8 +17,9 @@
 //! 552.127 s (10.2 s), `SpeedFMV01` at 603.926 s after the skipped video,
 //! flat 355 `speed_01_obj02_pho_invite_won_highrep_01` with `Obj02_Delay`'s
 //! completion at 625.426 s (21.5 s), `Obj2` completed at 979.138 s after a
-//! 3rd place of 6, and `Obj04_Delay` 5 s later (984.132 s, with the next
-//! invitation, which the server holds).
+//! 3rd place of 7 (one racer unfinished), and `Obj04_Delay` 5 s later
+//! (984.132 s, with the next invitation, which fork #9's sender sends:
+//! `net::players::active_invitations::result_fork`).
 use super::*;
 use nfs_content::{Options, assets::AssetIndex, progression::conditions::Fact};
 use std::{collections::BTreeSet, path::Path, time::Duration};
@@ -68,7 +69,8 @@ fn won_feedback(index: &mut AssetIndex) -> nfs_content::messages::won_feedback::
 }
 
 /// `Obj02 Delay` (#97, 20 s) runs after the video; `Obj04 Delay` (#98,
-/// 5 s) is held; `FMV01 Delay` (#93, 10 s) is in neither list: the won
+/// 5 s) is held from the generic story timers (fork #9's sender runs it
+/// after a recorded sprint result); `FMV01 Delay` (#93, 10 s) is in neither list: the won
 /// feedback runs it. The chain: Obj1 -> FMV01 Delay -> SpeedFMV01 -> Obj02
 /// Delay -> Obj2 -> Obj04 Delay -> Obj4, each activated by the completion
 /// of the one before (slim-speed01 `prop ... COMPLETED -> ... Active`).

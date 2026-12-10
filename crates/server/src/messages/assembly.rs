@@ -56,8 +56,9 @@ pub fn unlock_senders() -> BTreeSet<String> {
 /// managers' catalog and licensed messages, the direct invitations, build01's
 /// power and result invitations, the unlock delivery, the chapter senders,
 /// the reminders, the latched result messages and the won-result feedback
-/// restrictors with their delays. The start adds the out-driving senders
-/// and the unrestored donor messages later, with the content they need.
+/// restrictors and the won-or-lost-and-REP forks with their delays. The
+/// start adds the out-driving senders and the unrestored donor messages
+/// later, with the content they need.
 pub fn installed(
     index: &mut nfs_content::assets::AssetIndex,
 ) -> Result<Content, nfs_content::Error> {
@@ -86,6 +87,16 @@ pub fn installed(
             index.won_feedback_messages(*members, delay)
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let result_forks = super::RESULT_FORKS
+        .iter()
+        .map(|(chapter, members, delay)| {
+            let delays = index.objective_delays(chapter, &BTreeSet::from([*delay]))?;
+            let [delay] = delays[..] else {
+                return Err(nfs_content::Error::Content("result fork delay".into()));
+            };
+            index.result_fork_messages(*members, delay)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Content::prepare(index)?
         .with_active(invitations)?
         .with_power(vec![power])?
@@ -94,5 +105,6 @@ pub fn installed(
         .with_chapters(chapters)?
         .with_reminders(reminders)?
         .with_result_latches(latches)?
-        .with_won_feedback(won_feedback)
+        .with_won_feedback(won_feedback)?
+        .with_result_forks(result_forks)
 }

@@ -137,6 +137,18 @@ impl PlayerListener {
                     position,
                 ));
         }
+        // The fork branches this reported result records, applied with the
+        // pass (`active_invitations::result_fork`).
+        if let (Some(progression), Some(loaded), Some(position)) =
+            (&self.progression, self.persistent.as_deref(), position)
+        {
+            out.forked.extend(self.result_fork_steps(
+                progression,
+                &content.event().categories,
+                position,
+                loaded,
+            ));
+        }
         if let Some(story) = &race.story {
             let objective = story.objective;
             // A single winning result message rides the completion
