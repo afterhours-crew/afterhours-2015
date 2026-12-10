@@ -39,7 +39,14 @@ review lines "ITEM 6, story unlock" of round 21):
   same batch as the debit).
 - OBSERVED the official debit (r21 trace-a/out/tl-470.txt): inside each purchase reply the host
   sends the Gameplay balance RPC (ref 151, selector 12, component 13, method 0, 37 bits: a
-  32-bit balance, high bit first, then 5 zero bits). Its value goes 27500 (461.922, line 62)
+  32-bit balance, high bit first, then 5 more bits). The 5 trailing bits are `10000` in 6 of
+  the 10 official rows (tl-470.txt lines 62, 159, 361, 433; tl-buy.txt lines 117, 319) and
+  `00000` in 4 (tl-470.txt lines 252, 476; tl-buy.txt line 411; tl-claim.txt line 70), RAN
+  decode of every row. What they are is not traced: the vault note "2026-10-14 - Garage
+  upgrade persistence" (lines 131-141) records the official writer emitting the balance as
+  32 bits and the client reader reading 32 bits, so the 5 bits lie after the value the client
+  reads, in the byte-aligned payload (INFERRED alignment bits; why the official host leaves a
+  1 in the first of them is not known). Its value goes 27500 (461.922, line 62)
   -> 24476 (466.422, line 159) -> 23612 (470.422, line 252) -> 21632 (473.825, line 361).
   Each step equals the buy price of that purchase's reply: CamShaft 3024; ExhaustManifold
   864 = 0.9 x 960; ExhaustSystem 1980. spike-easy (r21 trace-a/out/tl-buy.txt lines 117 and
@@ -149,9 +156,22 @@ code in this change). Equal: the request (26 and 25 bytes, sequence 3), the repl
 the change notification (82 bytes) and the balance RPC's shape (Gameplay selector 12,
 component 13, method 0, 37 bits); no balance RPC after a claim, as officially.
 
-- Server finding: the balance RPC is sent in the reply's first tick (ours: the reply's Start
-  record and the RPC in the same step); the official host sends it about 100 ms after the
-  reply starts, with the reply's block (470.316 -> 470.422).
+- Server finding: the balance RPC is sent in the reply's first tick, in its own host row
+  right after the row of the reply's Start record (ours: row 1528 beside the Start in row
+  1527, both at 39.000). The ten official balance RPCs (RAN, every row of r21 trace-a
+  tl-470.txt, tl-buy.txt and tl-claim.txt) sit in three places, 0 to 186 ms after the reply's
+  Start record: in the reply-start row, AHEAD of the Start record (spike-easy 222.488 row
+  10792 and 236.223 row 11481, the two purchases by definition, 0 ms); in a host row
+  without an Items record between the Start and the block (e1285 461.922 row 22838, 97 ms
+  after the Start; 466.422 row 23062, 100 ms; 480.822 row 23800, 82 ms; 2250.430 row 116259,
+  87 ms; spike-easy 232.724 row 11302, 83 ms); in the block row, ahead of the block record (e1285
+  470.422 row 23269, 106 ms; 473.825 row 23443, 186 ms; 478.024 row 23660, 184 ms). None is
+  in a separate row in the same tick after the Start, as ours is.
+- Server finding: the balance RPC's 5 trailing bits are always `00000` in ours (READ
+  `crates/world/src/bank.rs:25-30`: the 32-bit amount, then the payload is aligned with zero
+  bits; RAN row 1528, value 7680); officially `10000` in 6 of 10 rows (section 1), among them
+  5 of the 8 purchases by item id (e1285 461.922, 466.422, 473.825, 478.024; spike-easy
+  232.724; `00000` at e1285 470.422, 480.822 and 2250.430). The field is not identified.
 - Server finding: the debit amount and the reply's buy and sell prices are the list prices;
   officially 0.9 of them (section 3).
 - Server finding: request finish -> reply finish is 250 ms; officially 500 ms for a purchase
@@ -174,4 +194,6 @@ component 13, method 0, 37 bits); no balance RPC after a claim, as officially.
   Dyno, Commit at 470.689 and 2246.586) and the host then sends the car's update (4,434
   bytes at 471.323; 4,742 bytes at 2246.828). The replay sends no fit (not built), so these
   rows have no counterpart (INFERRED the update answers the fit, not the purchase: r21
-  trace-a 6.3 and 6.5).
+  trace-a 6.3 and 6.5). The client rows of the same fit in the window have none either: the
+  CONTENT t47 at 470.689 (row 23283) and the client's selector 2, component 3, method 4 call
+  at 471.156 (row 23307; after the claim at 2247.352, tl-claim.txt row 116094).
