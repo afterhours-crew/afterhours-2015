@@ -88,6 +88,7 @@ pub(crate) fn messages() -> crate::messages::Content {
         out_driving: vec![],
         result_latches: vec![],
         won_feedback: vec![],
+        result_forks: vec![],
     }
 }
 

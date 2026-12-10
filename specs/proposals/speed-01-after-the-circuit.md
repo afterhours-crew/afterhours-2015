@@ -8,8 +8,9 @@ Reason: the server stopped Speed 01 at Spike's circuit. Every save after the cir
 `FMV01 Delay` active with nothing to run it and no feedback from Spike, so the Speed video and the
 sprint after it were never offered. The thread now runs, after a won circuit, up to the sprint's
 completion (server `messages/chapters/speed01.rs`, the sender kind `won_feedback`, lane
-`speed`). What the server holds (after a lost circuit, and after the sprint) is a build limit, not a
-rule, and is recorded under "Not built" below.
+`speed`), and since round 26 past the sprint to Spike's next invitation (fork #9, lane `fork`).
+What the server holds (after a lost circuit) is a build limit, not a rule, and is recorded under
+"Not built" below.
 
 Times: world seconds of the official spike-easy capture unless marked as telemetry (client
 telemetry seconds since boot, about 19 s ahead of world time in that capture).
@@ -119,7 +120,9 @@ telemetry seconds since boot, about 19 s ahead of world time in that capture).
     #   harness's `:place-3` with the official holding gaps above; the installed third tier, cash
     #   +1,500 and REP +7,500 plus the 1,000 driving-style awards) and `won-sprint-001-nar-lost`
     #   (last, behind the prepared event's 6 opponents: the harness's constructed `:lose` placing):
-    #   Obj2 completes in all three and Obj04 Delay is active, no message stored. The result rows'
+    #   Obj2 completes in all three and (round 25, before fork #9's sender) Obj04 Delay is active,
+    #   no message stored; since round 26 the delay completes 5 s later with a member (SPD-THR-005,
+    #   no message rides the result itself). The result rows'
     #   calls (selector, method, references, argument bits) are the same in the three runs. The
     #   official row's sub-level 222 calls, s95 m0 among them, are in ours 50 ms after the result
     #   row, in a split host row (346450; see "Sprint result" below); our s95 m0 carries 37 zero
@@ -137,6 +140,44 @@ telemetry seconds since boot, about 19 s ahead of world time in that capture).
         | first   |
         | third   |
         | last    |
+
+    # Evidence [READ, OBSERVED, RAN]:
+    #   READ - installed fork #9 (`missionprefabs/messagefork_wonorlostandrep`; scratch
+    #   `gap-grounding/briefs/slim-speed01.txt` lines 10, 68, 250, 258, 283, 355, 368, 381-383,
+    #   405-406, 418-421; `g2-speed01.txt` line 541; internals `prefabs.txt` lines 98-123): sprint
+    #   reporter #173's result reaches filter #7 (position == 1), which opens PropertyGate #3 and
+    #   closes #4, and filter #6 (position != 1), which opens #4 and closes #3; each gate passes
+    #   Obj4's IsActive to one `messagefork_aboveorbelow`, which compares the total REP with Int
+    #   #125 (100,000) when Obj4 turns active. Lost: below `speed_01_obj04_pho_invite_lost_lowrep_01`
+    #   (#223), at or above `..._lost_highrep_01` (#219); won: below `..._won_lowrep_01` (#248), at
+    #   or above `..._won_highrep_01` (#232). Obj2 COMPLETED -> Obj04 Delay Active; Delay #98 5 s;
+    #   Obj04 Delay COMPLETED is exactly Obj4's Active input (the server's reader checks it).
+    #   OBSERVED - spike-easy, after the 3rd place (result row 979.138 s): no progression call until
+    #   984.132 s (4.994 s later), whose row holds s27 m0 and s18 m2 on the progression object and
+    #   the add s106 m2 on sub-level 169 between them (lines 20166-20168); INFERRED, not traced: the
+    #   add is flat 395 (`..._lost_highrep_01`), its bits holding 395, at REP level 7 (inferred, as
+    #   above). No official recording shows the other three members.
+    #   A decision was made (d8, round 26): the fork is built for every member the installed graph
+    #   selects, as restrictor #149 was; the members no official row shows (won below, won at or
+    #   above, lost below) are INSTALLED-ONLY wherever a test or case asserts them.
+    #   RAN - server tests `net::players::events::tests::installed::speed01_fork_session` (a won
+    #   sprint at 99,999 and 100,000 REP; a third place's branch recorded through the session's step
+    #   function at 65,483 and 100,000 REP) and `messages::result_fork_tests`; story cases listed in
+    #   the round 26 report.
+    @SPD-THR-005
+    Scenario Outline: Five seconds after the sprint Spike's next invitation depends on the place and the REP
+      Given the driver has finished the sprint <place>
+      And the driver's total REP is <rep>
+      When 5 seconds of world time pass
+      Then the next sprint objective becomes active
+      And the driver receives Spike's <member> invitation with it
+
+      Examples:
+        | place      | rep             | member          |
+        | third      | 100,000 or more | lost high-REP   |
+        | third      | below 100,000   | lost low-REP    |
+        | first      | below 100,000   | won low-REP     |
+        | first      | 100,000 or more | won high-REP    |
 
 ## Differences recorded, not built
 
@@ -274,13 +315,24 @@ case fixup and the round 25 fixup):
   `FMV01 Delay` only once a member of restrictor #149 is stored. No official recording of a lost
   Spike circuit exists. A save that holds `FMV01 Delay` active with no member stored (a lost
   circuit, or a save made before this change) stays there.
-- `Obj04 Delay` is held: the server activates it on the sprint's completion and runs nothing
-  after it. Officially (OBSERVED spike-easy) it completes 5 s later (984.132 s) with Obj4's
-  activation and the invitation `speed_01_obj04_pho_invite_lost_highrep_01` (flat 395) after the
-  3rd place, chosen by `messagefork_wonorlostandrep` #9 (won or lost by position, then the total REP
-  against 100,000). Round 25c (lane `fork`) adds the reader only
-  (`nfs_content::messages::result_fork`, installed tests in `messages/result_fork/tests.rs`); no
-  session sends with it yet, so `Obj04 Delay` stays held in every case.
+- `Obj04 Delay` and fork #9 (`messagefork_wonorlostandrep`, scenario SPD-THR-005). Officially
+  (OBSERVED spike-easy) the delay completes 5 s after the sprint (984.132 s) with Obj4's
+  activation and an add whose bits hold 395 (`speed_01_obj04_pho_invite_lost_highrep_01`,
+  INFERRED) after the 3rd place. Round 25c (lane `fork`) added the reader
+  (`nfs_content::messages::result_fork`); round 26 (lane `fork`) builds the session sender
+  (`net::players::active_invitations::result_fork`): the sprint's reported result records the
+  branch (won for position 1, lost otherwise) in the session, `Obj04 Delay` runs 5 s from the
+  story commit that activates it, and its completion carries the member the branch and the
+  committed total REP select (`CompleteAndInvite`; the worker accepts the four members as one
+  conditional group of Obj4). A decision was made (d8): every member the installed graph selects
+  is sent; won below, won at or above and lost below are INSTALLED-ONLY. Not built:
+  - The hold without a branch. The session holds the branch in memory, as the game holds its
+    gates; a session that starts with `Obj04 Delay` restored active (a session change inside the
+    5 s) holds no branch and does not run the delay (CONSTRUCTED). The game runs it after any
+    result; what it sends then, with both gates at their open default, is not traced.
+  - The won at-or-above member's `delayedobjectiveisactive` fallback (#24 over Obj4): with a
+    branch recorded a member is always sent at the expiry, so the fallback has nothing to send;
+    without one the delay is held.
   - READ, installed fork #9 (scratch `gap-grounding/briefs/slim-speed01.txt` lines 10, 68, 250,
     258, 283, 355, 368, 381-383, 405-406, 418-421; `g2-speed01.txt` line 541; internals
     `prefabs.txt` lines 98-123): sprint reporter #173's result reaches filter #7 (position == 1),
@@ -305,19 +357,13 @@ case fixup and the round 25 fixup):
     The host row 1007330 (lines 20304-20307) is, in this order: s104 m1 (sub-level 224,
     `00000`), s53 m1 (224, participant 362, `00000`), s105 m0 (224, `00000`) and s6 m0 (224,
     participant 362, 37 bits `0000000000000000000000000000000000011`).
-  - Open: the harness's saves reach the sprint below 100,000 total REP (`won-sprint-001-nar-third`
-    commits a total of 65,483, server.log `owned reputation credit committed ... total=65483
-    level=4`, round 25 receipt). At that REP the installed fork picks the lost below member
-    (`..._lost_lowrep_01`), which no official row shows. INFERRED (as for the circuit above: the
-    unlock row and the installed level thresholds): the official 984132 row was recorded at REP
-    level 7, above 100,000. So the third-place case cannot show the official row without a
-    case that reaches the sprint at or above 100,000.
-  - Not built: the session sender. It has to record the branch at the sprint's result (the gate
-    state), run `Obj04 Delay` only when the branch and the REP pick the lost at-or-above member,
-    and send that member with the delay's completion (`CompleteAndInvite`, which the worker
-    accepts only through `delay_invitation_hashes`). The reader's `built` returns that member
-    only: won (both REP sides), lost below and the won fallback are held, because no official row
-    shows them.
+  - The harness's Speed 01 saves reach the sprint below 100,000 total REP
+    (`won-sprint-001-nar-third` commits a total of 65,483, server.log `owned reputation credit
+    committed ... total=65483 level=4`, round 25 receipt). At that REP the installed fork picks
+    the lost below member (`..._lost_lowrep_01`, INSTALLED-ONLY). INFERRED (as for the circuit
+    above: the unlock row and the installed level thresholds): the official 984132 row was
+    recorded at REP level 7, above 100,000; a case that reaches the sprint at or above 100,000
+    shows the official member.
 - The 60 s reminder of the video (`speed_01_pho_invitefmv01_01`, `reminderswitch` #27 with Float
   #114 = 60 s) has no reader and no official send (build plan section 5 item 14).
 - The sprint's reminder `reminderswitchgated` #15 forks on counted item tags and is not built.

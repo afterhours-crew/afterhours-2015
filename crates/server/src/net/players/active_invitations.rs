@@ -13,6 +13,7 @@ mod guarded;
 mod out_driving;
 mod reminders;
 mod result;
+pub(in crate::net::players) mod result_fork;
 mod result_latch;
 mod won_feedback;
 
@@ -48,6 +49,8 @@ pub(super) struct State {
     counter_forks: counter_fork::State,
     /// The delays the won feedback restrictors run (`won_feedback`).
     won_feedback: won_feedback::Timers,
+    /// The won-or-lost-and-REP forks' branches and delays (`result_fork`).
+    result_forks: result_fork::State,
     /// Context-guarded senders eligible in the committed generation (`guarded`).
     guarded: BTreeSet<(Manager, u32)>,
 }
@@ -206,6 +209,7 @@ impl PlayerListener {
             && content.reminders.is_empty()
             && content.out_driving.is_empty()
             && chapters.counters.is_empty()
+            && content.result_forks.is_empty()
         {
             return Ok(());
         }
@@ -640,6 +644,21 @@ impl PlayerListener {
             content,
             participant,
             u32::from(player_index),
+            world_ms,
+            capacity.saturating_sub(jobs.len()),
+        )?);
+        // The won-or-lost-and-REP forks (speed01 fork #9): the delay after a
+        // recorded branch, its completion carrying the selected member.
+        jobs.extend(result_fork::advance(
+            &mut next.result_forks,
+            progression,
+            loaded,
+            content,
+            participant,
+            u32::from(player_index),
+            self.story_commit_ms
+                .filter(|&(generation, _)| generation == loaded.generation())
+                .map_or(world_ms, |(_, ms)| ms),
             world_ms,
             capacity.saturating_sub(jobs.len()),
         )?);

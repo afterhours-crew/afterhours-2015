@@ -98,6 +98,10 @@ pub fn runtime_story_delays() -> impl Iterator<Item = (&'static str, &'static [u
 /// recommended fork and #83), running
 /// these timers would advance crew01 without its invitations and write saves
 /// the planned load rule cannot repair, so they stay out of the runtime.
+/// speed01's `Obj04 Delay` is listed here too: the generic timers never run
+/// it; speed01 fork #9's sender ([`RESULT_FORKS`],
+/// `net::players::active_invitations::result_fork`) runs it after a sprint
+/// result of the same session recorded its branch.
 pub const HELD_STORY_DELAYS: [(&str, &[u64]); chapters::count_chapters!(held_delays)] =
     chapters::join_chapters!(held_delays);
 /// Objective timers behind a gate another objective's completion opens
@@ -154,6 +158,14 @@ pub const RESULT_MESSAGES: [&str; chapters::count!(result_messages)] =
 /// (#409, gap 3; official spike-easy 541.929 s, flat 278).
 pub const WON_FEEDBACK: [(&str, [&str; 4], u64); chapters::count!(won_feedback)] =
     chapters::join!(won_feedback, ("", [""; 4], 0));
+/// Won-or-lost-and-REP forks (`nfs_content::messages::result_fork`) as
+/// (chapter, the four members: won below, won at or above, lost below, lost
+/// at or above, the delay objective whose completion activates their
+/// objective): speed01 fork #9 and `Obj04 Delay` (#409, gap 3; official
+/// spike-easy 984.132 s, lost at or above, flat 395 INFERRED from the add's
+/// bits). The session sends every member the installed graph selects (a
+/// decision was made, d8, round 26): the three others are INSTALLED-ONLY.
+pub const RESULT_FORKS: &[(&str, [&str; 4], u64)] = chapters::speed01::RESULT_FORKS;
 const RESTORED: u32 = 0;
 const INITIATED: u32 = 1;
 const ADDED: u32 = 2;
@@ -210,6 +222,9 @@ pub struct Content {
     /// Won-result feedback restrictors: the member a won result's REP
     /// selects, sent with that result, and the delay each one runs.
     pub won_feedback: Vec<nfs_content::messages::won_feedback::WonFeedback>,
+    /// Won-or-lost-and-REP forks: the member a recorded branch and the
+    /// total REP select, sent with the completion of the delay each runs.
+    pub result_forks: Vec<nfs_content::messages::result_fork::ResultFork>,
 }
 
 impl Content {
@@ -237,6 +252,7 @@ impl Content {
             out_driving: vec![],
             result_latches: vec![],
             won_feedback: vec![],
+            result_forks: vec![],
         })
     }
     pub fn with_unrestored(mut self, hashes: std::collections::BTreeSet<u32>) -> Self {
@@ -468,6 +484,38 @@ impl Content {
             }
         }
         self.won_feedback = plans;
+        Ok(self)
+    }
+    /// Won-or-lost-and-REP forks of durable, known messages on a known
+    /// manager, each member once, each objective and delay once, with a
+    /// bounded delay (`nfs_content::messages::result_fork`).
+    pub fn with_result_forks(
+        mut self,
+        forks: Vec<nfs_content::messages::result_fork::ResultFork>,
+    ) -> Result<Self, nfs_content::Error> {
+        let mut unique = std::collections::BTreeSet::new();
+        let mut objectives = std::collections::BTreeSet::new();
+        if forks.len() > 16 {
+            return Err(nfs_content::Error::Content("result fork bound".into()));
+        }
+        for fork in &forks {
+            if self.manager(fork.manager).is_none()
+                || fork.lost.manager != fork.manager
+                || fork.lost.categories.is_empty()
+                || fork.members.iter().any(|&hash| {
+                    !self.catalog.by_hash(hash).is_some_and(|m| m.persisted) || !unique.insert(hash)
+                })
+                || fork.objective == 0
+                || fork.delay.objective == 0
+                || !objectives.insert(fork.objective)
+                || !objectives.insert(fork.delay.objective)
+                || fork.delay.duration.is_zero()
+                || fork.delay.duration > std::time::Duration::from_secs(600)
+            {
+                return Err(nfs_content::Error::Content("invalid result fork".into()));
+            }
+        }
+        self.result_forks = forks;
         Ok(self)
     }
     /// Out-driving senders of durable, known messages on known managers, once
@@ -769,6 +817,11 @@ impl Content {
                     .iter()
                     .map(|p| (p.objective, p.manager, p.hashes().to_vec())),
             )
+            .chain(
+                self.result_forks
+                    .iter()
+                    .map(|f| (f.objective, f.manager, f.members.to_vec())),
+            )
             .filter(|(o, m, _)| *o == objective && self.manager(*m) == Some(manager));
         let (_, _, hashes) = groups.next()?;
         groups.next().is_none().then_some(hashes)
@@ -968,6 +1021,8 @@ mod installed_assembly_tests;
 mod installed_chapter_tests;
 #[cfg(test)]
 mod outlaw02_tail_tests;
+#[cfg(test)]
+mod result_fork_tests;
 #[cfg(test)]
 mod speed01_tests;
 #[cfg(test)]

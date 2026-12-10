@@ -14,12 +14,30 @@
 //! circuit); the Speed video `SpeedFMV01`; `Obj02 Delay` (20 s) with the
 //! sprint invitation (flat 355 at 625.426 s, the NotRecommended member of
 //! fork #28); the sprint `sprint_race_001_nar`, which completes Obj2 on any
-//! reported result (reporter #173, official 3rd of 6 at 979.138 s). `Obj04
-//! Delay` (5 s) is held: the invitation it would send (fork #9,
-//! `messagefork_wonorlostandrep`) has no reader.
+//! reported result (reporter #173, official 3rd of 7 with one racer
+//! unfinished, at 979.138 s). `Obj04 Delay` (5 s) stays out of the generic
+//! story timers (`held_delays`): fork #9 (`messagefork_wonorlostandrep`,
+//! [`RESULT_FORKS`]) runs it, only after a reported sprint result of the
+//! same session recorded its branch, and sends the member the branch and
+//! the total REP select with its completion
+//! (`net::players::active_invitations::result_fork`; official 984.132 s).
 use super::Chapter;
 
 const NAME: &str = "gameplay/progression/missionchapters/speed01";
+
+/// Fork #9 and the delay whose completion activates its objective `Obj4`
+/// (`messages::RESULT_FORKS`): won below, won at or above, lost below, lost
+/// at or above 100,000 total REP; `Obj04 Delay` (#98, 5 s).
+pub const RESULT_FORKS: &[(&str, [&str; 4], u64)] = &[(
+    NAME,
+    [
+        "gameplay/progression/messages/speed_01_obj04_pho_invite_won_lowrep_01",
+        "gameplay/progression/messages/speed_01_obj04_pho_invite_won_highrep_01",
+        "gameplay/progression/messages/speed_01_obj04_pho_invite_lost_lowrep_01",
+        "gameplay/progression/messages/speed_01_obj04_pho_invite_lost_highrep_01",
+    ],
+    2_671_219_301_344_951_271,
+)];
 
 pub const CHAPTER: Chapter = Chapter {
     delays: &[2_394_195_610_499_054_896, 2_710_627_402_555_676_037],

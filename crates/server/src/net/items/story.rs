@@ -1460,6 +1460,7 @@ mod tests {
             out_driving: vec![],
             result_latches: vec![],
             won_feedback: vec![],
+            result_forks: vec![],
         };
         Arc::new(
             crate::progression::Content::from_json(&crate::progression::tests::combined())

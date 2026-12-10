@@ -2873,6 +2873,7 @@ mod level_unlock_order;
 mod ordinary_story_category;
 mod outlaw02_tail;
 mod speed01;
+mod speed01_fork_session;
 mod speed01_session;
 mod speed_matching;
 mod story_session;
