@@ -1185,25 +1185,14 @@ impl PlayerListener {
                 if let Some(entry) = state.entries.get_mut(&participant) {
                     entry.retained = false;
                 }
-                for content in catalog.iter() {
-                    let subscribed = state
-                        .entries
-                        .get(&participant)
-                        .is_some_and(|e| e.areas.contains_key(&content.record_id()));
-                    match (self.event_available(content, participant), subscribed) {
-                        (true, false) => {
-                            self.event_join(content, &players, &mut state, participant, &mut out)?
-                        }
-                        (false, true) => self.event_unsubscribe(
-                            content,
-                            &mut players,
-                            &mut state,
-                            participant,
-                            &mut out,
-                        )?,
-                        _ => {}
-                    }
-                }
+                self.event_reconcile_areas(
+                    &catalog,
+                    &mut players,
+                    &mut state,
+                    participant,
+                    |content| self.event_available(content, participant),
+                    &mut out,
+                )?;
             }
             for participant in left {
                 self.event_part(
@@ -2046,6 +2035,69 @@ impl PlayerListener {
             retained,
             "owned event start volumes reconciled after departure"
         );
+        Ok(())
+    }
+
+    /// One participant's start areas against what is available now. Every
+    /// newly available event is joined before an event that stopped being
+    /// available is released.
+    ///
+    /// OBSERVED, a won narrative event's result row, where the story
+    /// objective's completion swaps the narrative variant for the ordinary
+    /// one on the same scene: the ordinary start volume's subscription
+    /// (method 0, 37 bits) stands before the narrative volume's release
+    /// (method 1) in 4 of 4 official rows read: mro-easy 477.848 s
+    /// (DriftTrial_023_NAR: s59 m0, then s32 m1), 2126.467 s
+    /// (DriftTrial_025_NAR: s141 m0, s101 m1) and 3041.280 s
+    /// (Time_Trial_020_NAR: s79 m0, s47 m1); manu-easy 860.487 s
+    /// (DriftTrial_024_NAR: s50 m0, s4 m1). Proposal
+    /// `specs/proposals/start-areas-swap-join-before-release.md`. Before
+    /// round 32 the two went out in catalog order.
+    ///
+    /// Server rule, not observed: a released event that shares its start
+    /// volume or a notification with one joined in the same pass is released
+    /// first, as before, so the shared call ends subscribed.
+    fn event_reconcile_areas(
+        &self,
+        catalog: &Catalog,
+        players: &mut Players,
+        state: &mut State,
+        participant: u16,
+        available: impl Fn(&event_logic::Content) -> bool,
+        out: &mut Out,
+    ) -> Result<(), replication::Error> {
+        let subscribed = |state: &State, content: &event_logic::Content| {
+            state
+                .entries
+                .get(&participant)
+                .is_some_and(|e| e.areas.contains_key(&content.record_id()))
+        };
+        let sites = |content: &event_logic::Content| {
+            let event = content.event();
+            std::iter::once(event.start_volume)
+                .chain(event.scene_notifications.iter().copied())
+                .chain(event.area_notifications.iter().copied())
+                .map(|serializer| (event.scene_content_key, serializer))
+                .collect::<BTreeSet<_>>()
+        };
+        let joining: Vec<_> = catalog
+            .iter()
+            .filter(|c| available(c) && !subscribed(state, c))
+            .collect();
+        let joined: BTreeSet<_> = joining.iter().flat_map(|c| sites(c)).collect();
+        let (shared, leaving): (Vec<_>, Vec<_>) = catalog
+            .iter()
+            .filter(|c| !available(c) && subscribed(state, c))
+            .partition(|c| !sites(c).is_disjoint(&joined));
+        for content in shared {
+            self.event_unsubscribe(content, players, state, participant, out)?;
+        }
+        for content in joining {
+            self.event_join(content, players, state, participant, out)?;
+        }
+        for content in leaving {
+            self.event_unsubscribe(content, players, state, participant, out)?;
+        }
         Ok(())
     }
 
@@ -3050,6 +3102,18 @@ impl PlayerListener {
                         "owned event car without a blueprint; car ID not sent"
                     );
                 }
+                // A drift trial's opponents leave the countdown before the
+                // driver. OBSERVED mro-easy: DriftTrial_023_NAR 373.141 to
+                // 373.242 s (opponent 1734: s58 m1, s5 m0, s6 m0, s5 m3, then
+                // the driver's four) and DriftTrial_025_NAR 1999.365 to
+                // 1999.467 s (opponents 2715, 2714, then the driver): 3 of 3
+                // opponents in 2 of 2 runs with opponents. Other families
+                // keep the driver first (E1288 R8). Proposal
+                // `specs/proposals/drift-trial-calls-against-the-official-narrative-run.md`.
+                let opponents_first = content.family() == event_logic::Family::DriftTrial;
+                if opponents_first {
+                    self.event_ai_racing_calls(content, players, race, deadline, out)?;
+                }
                 let calls = race_start_calls(participant, deadline, car, race.ai.is_none());
                 for (state, method, reference, arguments) in calls {
                     // Score- and time-based modes author no standings.
@@ -3060,7 +3124,9 @@ impl PlayerListener {
                         players, state, method, reference, arguments,
                     )?));
                 }
-                self.event_ai_racing_calls(content, players, race, deadline, out)?;
+                if !opponents_first {
+                    self.event_ai_racing_calls(content, players, race, deadline, out)?;
+                }
                 tracing::info!(participant, game_mode, deadline, "owned event race running");
             }
             // A touge's outro calls went in the results' frame (`touge`).
