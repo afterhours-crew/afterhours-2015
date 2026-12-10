@@ -1031,7 +1031,7 @@ impl Population {
                     let from = changes.deleted.len();
                     let at = next.cars.get(&key).map(|car| car.anchor);
                     next.remove(&mut world, connection, persona, key, &mut changes)?;
-                    tracing::debug!(
+                    tracing::info!(
                         now,
                         ?at,
                         deleted = ?&changes.deleted[from..],
@@ -1223,7 +1223,7 @@ impl Population {
                     None => {
                         let from = changes.deleted.len();
                         next.remove(&mut world, connection, persona, key, &mut changes)?;
-                        tracing::debug!(
+                        tracing::info!(
                             now,
                             at = ?car.anchor,
                             deleted = ?&changes.deleted[from..],
