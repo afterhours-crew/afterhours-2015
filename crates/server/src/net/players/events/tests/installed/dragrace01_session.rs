@@ -373,8 +373,9 @@ fn the_start_attach_links_the_level_gated_delay_and_the_guarded_advice() {
 /// is announced on the outro's end tick and bound to the result's origin
 /// (`confirm_result`, as `story_committed` does for an accepted event
 /// result). `ThreadStartDelay`'s completion is announced 1 s after that
-/// commit within one world tick, and `TravisIntroDelay`'s expiry, carrying
-/// the advice, 120 s after the completion's announcement.
+/// commit's tick less one world tick (the result's origin), and
+/// `TravisIntroDelay`'s expiry, carrying the advice, 120 s after the
+/// completion's announcement.
 #[test]
 fn rep_level_ten_in_a_result_commit_completes_the_thread_start_in_one_second_and_the_advice_follows_120_s_later()
  {
@@ -434,8 +435,12 @@ fn rep_level_ten_in_a_result_commit_completes_the_thread_start_in_one_second_and
         }
     }
     let completion_ms = announced.unwrap();
-    assert!(
-        (completion_ms - end).abs_diff(1_000) <= tick_ms,
+    // Exactly one world tick before the commit's tick + 1 s: the timer is
+    // armed at the result's origin (`confirm_result`, `timers.rs`
+    // `advance_from`'s first arm), not at the commit's tick (T + 1,000).
+    assert_eq!(
+        completion_ms - end,
+        1_000 - tick_ms,
         "completion {} ms after the level credit",
         completion_ms - end
     );
