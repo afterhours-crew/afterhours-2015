@@ -497,3 +497,96 @@ fn rep_level_ten_in_a_result_commit_completes_the_thread_start_in_one_second_and
         }
     );
 }
+
+/// The hold (proposal "Not built": the sender's other branch is not built):
+/// a session participant held inside an ordinary drag race, a mode with the
+/// sender's `dragrace` category, with `TravisIntro` active and the advice not
+/// stored, is sent nothing while held; the first evaluation after the race
+/// releases it sends the advice once. The held entry is the drag harness's
+/// (`drive_to_intro_end`, as in the probe above), moved onto the session's
+/// entered participant (`prologue::tests::setup`), so the session's own
+/// evaluation (`advance_active_invitations`) runs against it.
+#[test]
+fn an_active_travis_intro_is_held_inside_a_drag_race_and_sent_after_its_release() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let story = installed_story(&mut installed);
+    let hash = advice(&story);
+    let thresholds = thresholds(&installed);
+    let drag = installed
+        .family(event_logic::request::DRAG_MODE)
+        .first()
+        .unwrap()
+        .clone();
+    let sprint = installed
+        .family(event_logic::request::SPRINT_MODE)
+        .first()
+        .unwrap()
+        .clone();
+    let prepared = installed.prepare(&[drag.as_str(), sprint.as_str()]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let world = world(&mut installed, &prepared);
+    let content = prepared
+        .contents()
+        .find(|c| c.event().game_mode_id == drag)
+        .unwrap()
+        .clone();
+    let (mut h, _, _, _, _) = drive_to_intro_end(&world, Arc::new(content));
+    let entry = h
+        .listener
+        .event_state
+        .entries
+        .remove(&h.participant)
+        .expect("the drag race's entry");
+    let save = Save::new(&story, &[Fact::Active(TRAVIS_INTRO)], &[], 0);
+    let (mut listener, participant) = session_of(&story, &thresholds, save.loaded());
+    listener.events = h.listener.events.clone();
+    listener.event_state.entries.insert(participant, entry);
+    let categories = story.guarded_invitations[0].categories.clone();
+    assert_eq!(
+        listener.event_state.matches_held_mode(
+            participant,
+            listener.events.as_deref(),
+            &categories,
+            false,
+        ),
+        Some(true),
+        "the session participant is held by the drag race"
+    );
+    let sent = |listener: &PlayerListener| {
+        listener
+            .story_pending
+            .iter()
+            .filter(|r| {
+                r.action
+                    == Action::Message {
+                        hash,
+                        manager: Manager::Normal,
+                    }
+            })
+            .count()
+    };
+    let start = listener.world_ms;
+    for tick in [start, start + 50, start + 10_000] {
+        listener.advance_active_invitations(tick).unwrap();
+        assert_eq!(sent(&listener), 0, "held at {tick}");
+    }
+    // The race releases the participant: its entry no longer holds a race.
+    listener
+        .event_state
+        .entries
+        .get_mut(&participant)
+        .unwrap()
+        .race = None;
+    listener.advance_active_invitations(start + 10_050).unwrap();
+    assert_eq!(
+        sent(&listener),
+        1,
+        "sent on the first evaluation after the release"
+    );
+    for tick in [start + 10_100, start + 60_000] {
+        listener.advance_active_invitations(tick).unwrap();
+    }
+    assert_eq!(sent(&listener), 1, "sent once");
+}
