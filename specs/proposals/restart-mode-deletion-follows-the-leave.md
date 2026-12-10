@@ -89,3 +89,10 @@ reservation and release are notifications). Story case `won-restart-007` with
 - Other calls of the pursuit pass (a live pursuit's) still leave as entries. A Restart during
   a pursuit can hold the mode's deletion behind such an entry in the same way; no decoded
   official Restart has a pursuit (`restart-during-a-pursuit.md`).
+
+## The server's own bound
+
+The pursuit pass queues a course's calls only when the listener's call queue has room for all
+of them (`nfs_world::session::MAX_RPC_QUEUE`, 2,048, READ); otherwise the whole pass is left
+for the next one, as it is when the entry queue is full. This is the server's rule, not an
+official row. Test: `restart_roadblocks::a_full_call_queue_defers_the_courses_reservation_whole`.

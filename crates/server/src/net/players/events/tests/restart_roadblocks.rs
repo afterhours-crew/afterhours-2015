@@ -281,3 +281,51 @@ fn a_restarted_modes_deletion_is_not_held_behind_its_courses_roadblock_release()
         host.rpc_progress()
     );
 }
+
+/// The roadblock states among the calls waiting in the listener.
+fn waiting_states(h: &Harness) -> Vec<u32> {
+    h.listener
+        .outbound
+        .rpcs
+        .iter()
+        .filter_map(|rpc| state_of(h, rpc))
+        .collect()
+}
+
+/// The pursuit pass is taken whole or not at all: with no room for the
+/// course's calls in the listener's call queue (`MAX_RPC_QUEUE`, the
+/// server's own bound) the reservation is not committed, and the next pass
+/// with room queues it, once.
+// No approved or draft scenario: the bound is the server's own (READ `nfs_world::session::MAX_RPC_QUEUE`), named in proposal `specs/proposals/restart-mode-deletion-follows-the-leave.md`.
+#[test]
+fn a_full_call_queue_defers_the_courses_reservation_whole() {
+    let mut h = racing_with_roadblocks();
+    let scene = h.scene();
+    let filler = HostRpc::GameMode(
+        crate::event_logic::call(
+            h.listener.players.objects(),
+            scene,
+            h.selector(2),
+            0,
+            Some(h.participant),
+            Arguments::Word(0),
+        )
+        .unwrap(),
+    );
+    h.listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, filler);
+    h.listener.advance_pursuit(5_000).unwrap();
+    assert_eq!(
+        h.listener.outbound.rpcs.len(),
+        nfs_world::session::MAX_RPC_QUEUE,
+        "nothing is queued past the bound"
+    );
+    assert!(waiting_states(&h).is_empty(), "no reservation yet");
+
+    h.listener.outbound.rpcs.clear();
+    h.listener.advance_pursuit(5_050).unwrap();
+    assert_eq!(waiting_states(&h), [RESERVED], "the next pass queues it");
+    h.listener.advance_pursuit(5_100).unwrap();
+    assert_eq!(waiting_states(&h), [RESERVED], "once");
+}
