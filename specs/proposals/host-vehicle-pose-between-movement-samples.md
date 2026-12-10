@@ -10,7 +10,7 @@ Labels: TRACED (address read in the flat client image, base 0x140000000), OBSERV
 row), READ (file:line), RAN (script and output), INFERRED, CONSTRUCTED. The listings are in the
 private workspace under `cache/scratch/post-prologue/lane-owalk/trace/` (`trace-receipt.txt`,
 `placement-receipt.txt`, `srvphys-ctor-1441c72e0.txt`, `creator-143accb40.txt`) and the table of
-section 4 under `lane-owalk/capture/` (`of_table.py`, `of_table.tsv`).
+section 4 under `lane-owalk/capture/` (`of_table.py`, `of_table.tsv`); round 26b's listings and scans are under `lane-owalk/r26b/`.
 
 ## 1. Result
 
@@ -28,6 +28,14 @@ host, and does the road query read it one walk behind the sample?
   step. So the question is narrowed, not settled: "the transform advances between samples"
   (explanation B of the round-19 plan) is excluded for the listener route, still possible through
   that pull, and the lag of the read (zero or one walk) is still open.
+- Round 26b (section 2b): the root slot's index is fixed at allocation, so the lag is a question of
+  schedules only; all seven root-writer sites are read; only client code was found to set bit 22
+  (its value for this entity is INFERRED clear, not read); and for a chassis of class RigidBody the
+  movement sample does not place a keyframed body within about 4 m of it but gives it the velocity
+  that carries it to the sample in the next physics step, while RigidBody `+0x168` returns the
+  body's transform (TRACED for that class). Whether the chassis is a keyframed RigidBody, who calls
+  slot 26 and where the unpack runs against the physics step are NOT read, so the question is still
+  not settled.
 - So no change of the server's pose rule (`Players::keyframed_pose_at`,
   `crates/world/src/replication/players/vehicles.rs`, read by `scoring::walk_road`) is grounded by
   this trace, and none was made.
@@ -87,12 +95,120 @@ host, and does the road query read it one walk behind the sample?
    component's first body (`[this + 0x30]` handle 0, `0x143ad1420`, `0x143ad13c0`) and calls its
    virtual `+0x168` with the output buffer (`0x143ae4b3a..0x143ae4b7c`). That `+0x168` returns the
    body's pose is INFERRED from its use in the sync loop (`0x143ad70bd` feeds its output to the
-   listener at `0x143ad7105`); the body class was not identified, so it was not traced on that class.
+   listener at `0x143ad7105`); the chassis body's class was not identified, so it was not traced on that class (round 26b traced it for class RigidBody, section 2b item 5).
    That `[entity + 0x60]` is this component is INFERRED: slot 28
    (`0x14416a390`) calls the component setter `0x143ae9e90` on the same field. So the root follows
    the chassis body whenever slot 26 runs and bit 22 is clear. Its callers were not found: the `+0xd0` calls read in the
    physics component manager (`0x143ae8922`, `0x143ae9515`, `0x143ae6bda`) and the entity core
    (`0x14391e4fb`) are made on components, not on the entity.
+
+## 2b. Round 26b: the setter's guard, the slot index, the writers and the chassis body
+
+Listings, scripts and scan outputs: `cache/scratch/post-prologue/lane-owalk/r26b/` (`d.sh` and `q.sh`
+are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
+
+1. **Slot 26 has three overriders and no direct caller (TRACED, RAN).** In the 148 vtables whose
+   slot 25 is the generic `0x14391d430` (`mov r8b, 1; jmp 0x143920200`), slot 26 is `0x143293240`
+   (`ret 0`) in 145 (`slot26of.py`, `slot26-histogram.txt`). The three overriders are
+   ServerRaceVehicleEntity (`0x144168ef0`), ServerVehicleEntity (`0x14399a5f0`, vtable
+   `0x142032668`) and ClientVehicleEntity (`0x143858b00`, vtable `0x141ffe378`); each calls
+   `0x143917fc0` (`xref1.txt`). `0x144168ef0` is held only by the qword at `0x14218d138`, and no
+   direct call or jump reaches it (`xref.py`). The image has 394 indirect `call [reg + 0xd0]` sites
+   (`scan_d0.py`, `scan_d0.txt`). Those read are calls on other objects, not on the vehicle entity:
+   the physics component's own slot 26 `0x143ae8e40` after its slot 29 (`0x143ae8922`,
+   `0x143ae9515`, `0x143ae6bda`, `0x143ae7b0b`; also on `[entity + 0x60]` at `0x1437e2680` and
+   `0x14397e010`), component records (`0x14391e4fb`), objects with a `+0x1f8` test as the physics
+   component's `0x143ae6540` (`0x1437ca9fd`, `0x1437bd75c`, `0x1439a516d`, `0x1439aaabc`),
+   ServerVehicleEntity's own slot 40 `0x14399c880` (slot 25, then slot 26, at `0x14399c904` and
+   `0x14399c91c`) and the list walks at `0x14416a1fe`, `0x1441657ee` and `0x144162ece`
+   (`d0-sites-*.txt`, `d0-all.txt`). The caller of the vehicle entity's slot 26 is still NOT found.
+2. **Bit 22 of the entity's `+0x18` (TRACED sites, INFERRED value).** The one setter that names it,
+   `0x1437a8150`, sets it with `dl = 1` (`0x1437a8157`) or clears it with `dl = 0` (`0x1437a8167`)
+   and tail-calls `+0xf8`. Its callers (`xref-bit22.txt`, `fstart-bit22.txt`) are the init (slot
+   48) or deinit (slot 49) of client classes: ClientStaticModelEntity and ClientLadderEntity
+   (`0x1437cbd70`, `0x1437cc5c0`), ClientStaticModelGroupEntity (`0x1437cc390`, `0x1437cc6c0`),
+   ClientCharacterEntity (`0x1438416a0`, `0x1438418b0`) and ClientControllableEntity's deinit
+   `0x143841970` (`xref-cc.txt`), plus `0x1438421f0` and `0x143843d00`, whose class was not
+   identified. `0x143808090`
+   (ClientWaterPhysicsComponent slot 117) sets it on its argument. `bit22.py` found no other
+   immediate `or`, `and`, `bts` or `btr` of bit 22 on a dword at `+0x18` in the code range.
+   ServerRaceVehicleEntity's init (slot 48, `0x144169540`) and deinit (slot 49, `0x144169600`) do not
+   call `0x1437a8150`. The Entity constructor `0x14379df60` (vtable `0x141fd8b18`, class Entity)
+   sets `[this + 0x18]` to the creation info's dword `+0x10`, with `0x2000` added when byte `+0x9c`
+   is set and bit 9 from `+0x18` (`0x14379df78..0x14379dfd3`). So bit 22 starts as the creation
+   info's flag and only client code was found to change it; its value for the host's race vehicle
+   (the creation info's flags) was NOT read. For client entities slot 30 (`+0xf0`) is `0x1437f78f0`,
+   which itself writes the root slot (`0x1437f7901..0x1437f7934`) and then calls `0x1437fd640`; for
+   ServerRaceVehicleEntity slot 30 is `ret 0`, so a set bit 22 would drop every setter write. That
+   the bit is clear for this entity is INFERRED from that, not read.
+3. **`byte [T + 9]` is a layout constant (TRACED; RAN scan).** The entity allocator `0x1437a4ee0`
+   places `T` behind the object (allocation plus the object size rounded up to 16,
+   `0x1437a4f0c..0x1437a4f1a`, `0x1437a4f82`), stores it in the creation info's `+0xb0`
+   (`0x1437a4f8d`) and writes the header once: `byte [T + 8] = 0`, `byte [T + 9]` = the type's
+   `+0x50` count, `byte [T + 0xa]` = the type's `+0x58` count (`0x1437a4fa1..0x1437a4faa`).
+   `byte [T + 8]` counts the 32-byte component records from `T + 0x10` (`0x14391de8a..0x14391deb7`,
+   `0x14391e4ca..0x14391e4fb`), so `byte [T + 9]` is the record capacity and the root slot sits
+   behind the records. `b9store.py` found no byte store to `[r + 9]` or `[r + 0xa]` through a
+   register loaded from `[r + 0x38]` within the 32 bytes before (a heuristic scan). So the root slot
+   is one fixed slot; no index changes between a write and the pass-1 read, and the read lag
+   depends only on when the writer runs. That `[entity + 0x38]` is the `T` of `+0xb0` was not
+   followed (INFERRED).
+4. **All seven root-writer sites of `rootwrite_scan.txt` are now read (TRACED).** `0x143920236`: the
+   setter (item 7). `0x14390fb7f`: in `0x14390fb20`, GameComponentEntity's constructor (vtable
+   `0x14201aab8`), which copies the creation transform into the root slot once. `0x143aeab6e`:
+   PhysicsProxyEntity. `0x1437a8681`: reads only (round-26 review). `0x1436e70f8`: in `0x1436e70f0`,
+   slot 25 of DebrisCluster and ServerDebrisCluster. `0x1437f7906`: in `0x1437f78f0`, the client
+   classes' slot 30 of item 2. `0x1438ff56e`: in `0x1438ff3d0`, called from
+   ClientComponentTargetCameraCallback. For the host's race vehicle the root is therefore written at
+   construction and afterwards, as far as this scan finds, only through the setter `0x143920200`.
+5. **What a movement sample does to a chassis body of class RigidBody (TRACED).**
+   - PartPhysicsComponent's constructor creates a part's body through `0x143acc990` when the part's
+     body data has a class id in RigidBodyData's range (`0x1441c73b3..0x1441c73d8`, class info
+     `0x142fd8690`), otherwise through `0x143accc30`. `0x143acc990` -> `0x143acc520` ->
+     `0x143ac4af0`, which installs vtable `0x14208c448` (class RigidBody, `0x142fda610`) at
+     `0x143ac4b30`. Whether the race vehicle's chassis data is RigidBodyData was NOT read (game data).
+   - The sample unpack passes a teleport flag of 0 all the way down: `0x1441cace0` calls
+     `0x143ae9e90` with `r8d = 0` (`0x1441cad2f`), which keeps it in `r14b` (`0x143ae9eab`) and
+     passes it as `r9b` (`0x143aea1fc`) to `0x143adc1b0`, which calls body `+0x170` with it as `r8b`
+     (`0x143adc1cc..0x143adc1da`).
+   - RigidBody `+0x170` (`0x143ad5440`): with flag 0, when the body record's flag `0x4` is set
+     (`[rec + 0x58]`, record = `[W + 0x20] + 144 * index` with `W = [[body + 0x30] + 0xe0]`, `0x143ad5503`) and the
+     target is within the squared distance `0x417d7249` (15.84 m², about 3.98 m) of the body's
+     position (`0x143ad5509..0x143ad552f`), it calls `0x144a69b60(W, id, position, rotation,
+     1/30)`, which sets the motion's linear velocity from the target position less the motion's `+0x00`, times the
+     reciprocal of 1/30 (`0x144a69b86..0x144a69c63`; the rotation terms before it were not read in detail). The body is then not moved by the set; it is
+     moved by the next physics step. Otherwise it places the body (`0x144a68a60`) and, with flag
+     `0x4`, sets its velocities from `0x142ca3090`, which reads as zero in the image (`0x144a69300`).
+   - RigidBody `+0x168` (`0x143ad49f0`) returns the body record's transform
+     (`0x143ad4a5a..0x143ad4a7f`), except when `(qword [rec + 0x88] >> 32) & 0xf0` is `0x30`: then
+     `0x144a5ff30` computes it from the motion (`[W + 0xe0]` + 128 * motion id `[rec + 0x68]`):
+     position plus the linear velocity (`+0x40`) times `t`, orientation advanced by the angular
+     velocity (`+0x50`) times `t`, with `t` = float `[[[body + 0x30] + 8] + 0xe4]` times 1/30
+     (`0x143ad4a2b..0x143ad4a4a`, `0x144a5ff4c..0x144a5ff9b`). What `+0xe4` holds was NOT read.
+   - RigidBody `+0x200` (`0x143ad5d00`, the sync loop's skip test) is false only when the record's
+     flags have `0x8` and not `0x1`. RigidBody `+0x220` (`0x143ad4d50`) acts only on a body with
+     flag `0x2` (`0x143ad4db7`): with 0 (taking a car) it marks the body's entry `0xff` and, without
+     flag `0x8`, queues its island (`0x143ad4de8..0x143ad4e6d`); with 1 (leaving) it clears the mark.
+   - INFERRED, not traced against a symbol: the 144-byte body record, the 128-byte motion and the
+     flags `0x1`, `0x2`, `0x4`, `0x8` match Havok's hknpBody and hknpMotion (static, dynamic,
+     keyframed, active). Under that reading a keyframed chassis reaches a sample in the physics step
+     after the unpack and keeps the velocity that set gave it until the next set; that a keyframed
+     motion keeps its velocity across steps was not traced in the step.
+   - For comparison, GroupRigidBody (`0x142fda7f0`, vtable `0x14208c178`): its `+0x170`
+     (`0x143ad5280`) keyframes under the same call when the wrapper's byte `+0x140` is set and the
+     target is within 5 m (`0x141fa2300` = 25.0 m²), and always stores the target in the wrapper at
+     `+0x80..+0xb0` (`0x143ad53e9..0x143ad540d`); its `+0x168` (`0x143ad49c0`) returns that stored
+     transform, so its pose read follows the sample at once.
+
+**What 2b settles and what it does not.** The slot index is fixed, so the lag question is only
+about schedules. If the chassis is a keyframed RigidBody, a movement sample within about 4 m does
+not move it until the next physics step, and the pose that slot 26 pulls is the body's after that
+step; with a motion that keeps its velocity it also moves on between samples (explanation B). If
+the chassis is not keyframed, or is far from the sample, the set places it at once. Which applies
+needs the chassis data's class and flags; the walk count needs slot 26's caller and where the
+unpack runs against the physics step (`0x143af10e0`, between pass 0 and pass 1 of `0x14391dd40`;
+that the unpack runs in the per-connection update before the level update is INFERRED from the
+round-19 plan, section 1.1). None of the three is read, so no server rule follows from 2b.
 
 ## 3. Not traced, and why each still matters
 
@@ -104,8 +220,9 @@ host, and does the road query read it one walk behind the sample?
   `0x14390fb7f` (a store at `0x14390fb79..0x14390fbb5`, its function not identified),
   `0x143aeab6e` (in `0x143aeaac0`, reached only from `PhysicsProxyEntity`'s slot 25 `0x143aea350`)
   and, by the round-26 review, `0x1437a8681` (in the component setter `0x1437a8630`, which reads the
-  root byte and does not write the root slot). Not read: `0x1436e70f8`, `0x1437f7906` and
-  `0x1438ff56e`. Who calls the vehicle entity's slot 26 was not found. If it runs
+  root byte and does not write the root slot). Not read in round 26: `0x1436e70f8`, `0x1437f7906`
+  and `0x1438ff56e`; round 26b read them (section 2b item 4), and none writes this vehicle's root.
+  Who calls the vehicle entity's slot 26 was not found (section 2b item 1). If it runs
   every tick after the physics step and the chassis body moves in that step, the transform advances
   between samples; if it runs only when a sample sets the bodies, it is held, and its place against
   pass 1 gives the lag.
@@ -114,7 +231,10 @@ host, and does the road query read it one walk behind the sample?
   the sync loop (`0x143ad6fbe`): the command's low byte sets bit 2 or 3 of the body's pending word
   (`0x143ad73b9..0x143ad7402`); bit 2 (`0x302`) calls body virtual `+0x220` with 1, bit 3 (`0x203`)
   with 0 (`0x143ad778c..0x143ad7814`). What `+0x220` and the loop's skip test `+0x200` mean was not
-  read: the body class was not identified.
+  read in round 26: the body class was not identified. Round 26b read both for class RigidBody
+  (section 2b item 5): `+0x220` marks the body and wakes its island only for a body with flag `0x2`,
+  and `+0x200` lets the sync loop process only bodies with flag `0x8` and without `0x1`. Whether
+  the race vehicle's chassis is a RigidBody, and its flags, were not read.
 - **Where the sync sits.** `0x143af10e0`, which the simulation tick calls at `0x14391ddcb` between
   pass 0 and pass 1, calls virtual `+0x10` on each element of the list at `[[sim + 0x68] + 8]`
   (`0x143af1107..0x143af1128`); `0x143adc230`, slot 2 of vtable `0x14208afa0`, holds both calls of the
@@ -184,6 +304,12 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   not started on zeros), D (the lane distance of revision 436700) and B through the pull of section 2 item 7 (traced as
   far as the body; its schedule and the body's motion are not). This round excludes only the listener
   part of B.
+- Round 26b adds a traced mechanism for B (section 2b item 5): if the chassis is a keyframed
+  RigidBody, a sample within about 4 m sets the velocity that moves the body to it in the next
+  physics step, and under the Havok reading (INFERRED) that velocity carries on until the next set.
+  Revision 436700 moved one walk by its own velocity is about 9.90 to 9.96 m from the lane
+  (round-19 plan section 3, CONSTRUCTED). The rule still needs the chassis's class and flags, slot
+  26's caller and the unpack's place against the physics step before it can be built.
 - So the row cannot meet the method decision through the pose rule as it is grounded today. A server
   change would rest on a rule no address shows.
 
@@ -203,8 +329,9 @@ here changes them. To let the case pass without a traced rule, a decision would 
    436729 fits only a read with zero lag (explanation A). Under the server's one-walk pose lag a
    read on 436729 would need receipt on 436728, which the 75 ms acknowledgement floor excludes. The
    sighting alone gives 436738; or
-2. the case stays failing until the caller of the vehicle entity's slot 26 and the chassis body's
-   motion (section 3) are traced, and the Mac chain's
+2. the case stays failing until the caller of the vehicle entity's slot 26, the race vehicle's
+   chassis body data (its class and its keyframed flag, section 2b item 5) and the place of the
+   sample unpack against the physics step are read, and the Mac chain's
    step 4 stays blocked by it.
 
 ## Not built
