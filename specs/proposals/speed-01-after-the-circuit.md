@@ -408,6 +408,22 @@ case fixup and the round 25 fixup):
     above: the unlock row and the installed level thresholds): the official 984132 row was
     recorded at REP level 7, above 100,000; a case that reaches the sprint at or above 100,000
     shows the official member.
+- Guards of fork #9 that no test exercises (round 26b review, written here in round 27):
+  - The start's check (`cli.rs`, the `check_result_latches` chain at about lines 1250-1263) that
+    the fork's lost latches (`result_forks[].lost`), with the won feedback latches, read only
+    state the story catalog holds; the start fails with `ProfileConfig` otherwise. It is inline
+    in the start, so a test needs it extracted into a function (a production refactor, not done).
+  - The port and class parts of the content reader's activation check
+    (`nfs_content::messages::result_fork`, about lines 196-201): the objective's Active input must
+    come from the `Completed` port of a `RaceObjectiveEntityData` whose stable id is the delay
+    objective. The installed graph meets them, and `result_fork_messages` takes no graph a test
+    could edit; the stable-id part is reached only through the delay parameter. A test needs a
+    constructed graph with editing helpers (not built).
+  - `with_result_forks`' `persisted` part is tested since round 27
+    (`messages::result_fork_tests::with_result_forks_refuses_a_known_member_that_is_not_persisted`):
+    no installed message is unpersisted (RAN, a scan of every flat index), so the test rebuilds the
+    installed catalog with the fork's first member marked not persisted (CONSTRUCTED) and expects
+    the refusal.
 - The 60 s reminder of the video (`speed_01_pho_invitefmv01_01`, `reminderswitch` #27 with Float
   #114 = 60 s) has no reader and no official send (build plan section 5 item 14).
 - The sprint's reminder `reminderswitchgated` #15 forks on counted item tags and is not built.
