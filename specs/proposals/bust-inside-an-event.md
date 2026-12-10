@@ -216,6 +216,9 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   minimum, maximum], official [2, 0, 8] (cap 8), ours [2, 0, 4] (cap 4), so the case does not
   assert `pursuit_order` (RAN, `lane-bust/kw26b/run1`, every other compared quantity equal). No
   save in the matrix has Crew 01's time trial active in the outlaw02 era.
+  WATCH ITEM: once such a save exists, the case moves to it, its added messages are restated to
+  the official `outlaw_02_obj01_msg_feedback_lost_busted_01` and its `pursuit_order` assertion
+  (cap 8) is restored.
 
 ## Our bust and leave rows against the official rows (RAN, round 26b)
 
