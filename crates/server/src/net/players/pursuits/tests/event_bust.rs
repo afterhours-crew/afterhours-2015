@@ -86,6 +86,127 @@ fn a_busted_racers_mode_deletion_ends_the_event_it_races_in() {
     );
 }
 
+/// The tick of the busted mode's deletion, run through the world loop
+/// itself (`net::world_ticks`, every pass in its production order): the
+/// event's logics go in the same tick's output as the escape mode's ghosts,
+/// as in the official row 31583 (mro-easy 621.348 s), which deletes the
+/// escape mode and the event's in-game, restart and leave logics together.
+/// The world loop runs the event pass before the pursuit pass; without its
+/// second event pass for a pending bust the event takes the bust only in
+/// the next tick, after this tick's output has gone. The race is
+/// constructed (`running_race`); which logics go is the installed test's
+/// (`busted_in_event`).
+#[test]
+fn the_world_loop_ends_a_busted_racers_event_in_the_tick_of_the_mode_deletion() {
+    use crate::net::players::events::tests::running_race;
+    use crate::traffic_content::population::tests::{add_cop_scenes, fill};
+
+    let (mut listener, racer, _) = running_race(false, false);
+    let (police, content, ..) = hosted(0);
+    add_cop_scenes(&mut listener.players);
+    let scene = listener.players.objects().scene(COPS_SCENE).unwrap();
+    let mut traffic = police.traffic_population.unwrap();
+    let cop = fill(
+        &mut traffic,
+        &mut listener.players,
+        &content,
+        HOST_SELECTOR as u8,
+        listener.persona,
+        1,
+    )[0]
+    .participant;
+    listener.progression = police.progression;
+    listener.pursuit.fine_clock = Some((scene, police.pursuit.fine_clock.unwrap().1));
+    listener.traffic_population = Some(traffic);
+    let (mut listener, _, _, busted) = bust_at_rest(listener, racer, cop, 5_000);
+    // Up to the client's completion of the busted sequence, by hand.
+    for t in (busted + 50..=busted + 12_500).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+    }
+    let released = busted + 12_550;
+    listener
+        .pursuit
+        .inputs
+        .push((released, Claim::Input(ClientInput::SequenceCompleted)));
+    listener.advance_pursuit(released).unwrap();
+    let (_, pursuit_ghosts) = lane_view(&listener).live.expect("the busted mode lives");
+    let (game_mode, _) = listener
+        .event_state
+        .game_mode_event(racer)
+        .expect("the racer's game mode");
+    let alive = |listener: &PlayerListener| -> BTreeSet<u16> {
+        (0..=u16::MAX)
+            .filter(|&g| listener.players.objects().get(g).is_some())
+            .collect()
+    };
+    let before = alive(&listener);
+    listener.outbound.sections.clear();
+    listener.outbound.entries.clear();
+
+    // The client's leave call of the busted mode, and the world loop's tick.
+    let deletion = released + 50;
+    listener
+        .pursuit
+        .inputs
+        .push((deletion, Claim::Input(ClientInput::ModeRoot { method: 0 })));
+    listener.world_tick = Some(released);
+    // A sending session that has received the world: the world loop takes
+    // the event clock's origin from it.
+    let (mut host, _) = crate::net::players::test_wire::session_with_world(&listener);
+    assert!(
+        host.application()
+            .and_then(|a| a.origin_ms())
+            .is_some_and(|origin| origin < busted),
+        "the session's clock origin precedes the race"
+    );
+    let mut timing = crate::net::loop_timing::Timing::new(
+        std::time::Duration::from_millis(50),
+        std::time::Instant::now(),
+    );
+    assert!(
+        crate::net::world_ticks(&mut listener, &mut host, &mut timing, deletion, 1).is_ok(),
+        "the world loop's tick runs"
+    );
+    assert_eq!(listener.world_tick, Some(deletion), "exactly one tick ran");
+    assert!(listener.pursuit.session.is_none(), "busted mode deleted");
+    assert!(busts(&listener).is_empty(), "the bust taken in its tick");
+    assert!(
+        !listener.event_state.racing_in_event(racer),
+        "the busted racer's event ended in the tick of the mode's deletion"
+    );
+    let gone: BTreeSet<u16> = before.difference(&alive(&listener)).copied().collect();
+    let event_gone: Vec<u16> = gone
+        .iter()
+        .copied()
+        .filter(|g| !pursuit_ghosts.contains(g))
+        .collect();
+    assert!(
+        pursuit_ghosts.iter().all(|g| gone.contains(g)),
+        "the escape mode's ghosts go in the tick: {pursuit_ghosts:?} of {gone:?}"
+    );
+    assert!(
+        !event_gone.is_empty(),
+        "the event's logics go in the same tick"
+    );
+    assert!(
+        alive(&listener).contains(&game_mode),
+        "the event's game mode stays for the leave that follows"
+    );
+    // Both in the tick's own output, still in the listener (the world loop
+    // queues a tick's output with the input's pass after it).
+    let queued: BTreeSet<u16> = listener
+        .outbound
+        .sections
+        .iter()
+        .chain(listener.outbound.entries.iter().map(|(s, _)| s))
+        .flat_map(|s| s.deleted.iter().copied())
+        .collect();
+    assert!(
+        gone.iter().all(|g| queued.contains(g)),
+        "every deletion of the tick is in its output: {gone:?} of {queued:?}"
+    );
+}
+
 /// A bust in free roam passes nothing to the events.
 #[test]
 fn a_free_roam_bust_passes_nothing_to_the_events() {

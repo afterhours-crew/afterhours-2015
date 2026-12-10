@@ -25,9 +25,15 @@ const TIME_TRIAL: u64 = 2_654_792_359_488_378_079;
 
 /// A bust after the first checkpoint of `time_trial_027_nar` ends the event
 /// through the leave path: the event logics go in the bust's frame, the
-/// next frame carries the official leave calls (s49 m0, s7 m1, s5 m0 on the
-/// racer, then s0 m1), no result is reported and nothing is queued for the
-/// story, so the installed `Obj02 Time trial` stays active.
+/// next frame carries the leave calls s49 m0, s7 m1, s5 m0 on the racer,
+/// then s0 m1, no result is reported and nothing is queued for the story,
+/// so the installed `Obj02 Time trial` stays active.
+/// The leave calls rest on a server rule, `Race::busted` ("a bust drops
+/// the racer's m3"): the official row (mro-easy 621.551 s) has the same
+/// calls, but its one AI had finished 14 s before the bust, so it fits
+/// "a bust drops the m3", "no m3 once every AI has finished" and "no m3 in
+/// a time trial" alike. Here the AI is still racing (CONSTRUCTED: a
+/// situation no capture shows).
 /// Proposal scenario STY-OBJ-004 (draft,
 /// `specs/proposals/result-filter-objectives-and-result-messages.md`).
 #[test]
@@ -103,7 +109,7 @@ fn a_bust_inside_the_crew01_time_trial_leaves_it_with_no_result() {
     assert_eq!(
         calls,
         [(49, 0, p), (7, 1, p), (5, 0, p), (0, 1, None)],
-        "{id}: the official leave calls of the bust (mro-easy 621.551 s)"
+        "{id}: the leave calls by the server rule a bust drops the racer's m3 (CONSTRUCTED: the AI still racing; official mro-easy 621.551 s, its AI finished, has these calls)"
     );
     assert!(h.race().awaiting_leave, "{id}: departure requested");
     // The client's leave: the mode goes, with no result and no story request.

@@ -949,6 +949,15 @@ impl PlayerListener {
                 })
         })
     }
+    /// Whether a bust inside an event waits for the event pass
+    /// ([`Input::Busted`]); the world loop runs the pass again in the tick
+    /// the pursuit pass queued it (`net::world_ticks`).
+    pub(in crate::net) fn event_bust_pending(&self) -> bool {
+        self.event_state
+            .inputs
+            .iter()
+            .any(|input| matches!(input, Input::Busted { .. }))
+    }
     /// Whether a client call belongs to an owned event: a start-volume or checkpoint
     /// crossing, an event sequence's completion or the game mode's leave.
     pub(super) fn event_claims_rpc(&self, body: BitSpan<'_>) -> bool {
@@ -4262,9 +4271,13 @@ impl PlayerListener {
 
     /// A bust inside an event ends the event through the leave path, with no
     /// result: the participant's event logics go and its cooldown starts in
-    /// the frame of the pursuit mode's deletion, then the DNF-triggered
-    /// leave follows (`Step::Exiting`); nothing is reported, so the story
-    /// objective of the event stays active.
+    /// the world tick of the pursuit mode's deletion (the world loop runs the
+    /// event pass again after the pursuit pass that queued the bust,
+    /// `net::world_ticks`; one tick later only when this tick's earlier
+    /// event output still waits, `event_barrier`), then the DNF-triggered
+    /// leave follows 100 ms later (`Step::Exiting`, officially 203 ms);
+    /// nothing is reported, so the story objective of the event stays
+    /// active.
     ///
     /// OBSERVED, official mro-easy (`ph-mro-easy-tt027-fail.txt`; Crew 01's
     /// time_trial_027_nar, mode 2246 created at world 498.438 s): the
@@ -4278,13 +4291,15 @@ impl PlayerListener {
     /// is deleted at 621.747 s. No event result follows and `Obj02 Time
     /// trial` stays active until the win (telemetry 804 s). The leave
     /// choice's exit (`Exit::Abandon`) without the participant's root `m3`
-    /// (`Race::busted`): the event had one AI racer (2243), which finished
-    /// at 594.947 s, before the bust.
+    /// (`Race::busted`), a server rule: the event had one AI racer (2243),
+    /// which finished at 594.947 s, before the bust, so the official row
+    /// fits "a bust drops the m3", "no m3 once every AI has finished" and
+    /// "no m3 in a time trial" alike; the first is built.
     /// INFERRED: the same for every family and for opponents still racing
-    /// (one official bust inside an event). NOT BUILT:
-    /// the garage return the official host starts in the 621.348 s row
-    /// (waitingforgaragesequence, loading screen), which it also starts
-    /// after a free-roam bust (pursuit-bust.feature, "Not specified here").
+    /// (one official bust inside an event). NOT BUILT, and named in
+    /// `specs/proposals/bust-inside-an-event.md` with the other row
+    /// differences: the garage return the official host starts in the
+    /// 621.348 s row (waitingforgaragesequence, loading screen).
     #[allow(clippy::too_many_arguments)]
     fn event_busted(
         &self,
