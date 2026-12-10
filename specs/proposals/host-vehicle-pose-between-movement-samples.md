@@ -28,9 +28,10 @@ host, and does the road query read it one walk behind the sample?
   step. So the question is narrowed, not settled: "the transform advances between samples"
   (explanation B of the round-19 plan) is excluded for the listener route, still possible through
   that pull, and the lag of the read (zero or one walk) is still open.
-- Round 26b (section 2b): the root slot's index is fixed at allocation, so the lag is a question of
-  schedules only; all seven root-writer sites are read; only client code was found to set bit 22
-  (its value for this entity is INFERRED clear, not read); a RigidBody keyframes a keyframed body
+- Round 26b (section 2b): the root slot's index is written at allocation and no later write of it
+  was found by a heuristic scan (INFERRED fixed, item 3), so the lag is a question of schedules only
+  as far as that scan goes; all seven root-writer sites are read; client code and two unidentified
+  functions were found to set bit 22 (its value for this entity is INFERRED clear, not read); a RigidBody keyframes a keyframed body
   toward a near sample but places any other body at once, and its `+0x168` returns the body's
   transform (TRACED for that class); and in all 57 player-car blueprints read, the host creates only the chassis
   body whose MotionType is Dynamic (READ data, INFERRED realm mapping), so the host places the
@@ -85,7 +86,7 @@ host, and does the road query read it one walk behind the sample?
    entity's `+0x18` (`0x143920204..0x143920216`); when that bit is set it copies nothing and
    tail-calls `+0xf0` (`0x143920218..0x143920222`), which is `ret 0` for this entity. Whether bit 22 is
    set for the host's race vehicle was NOT read, so the write below is conditional (section 2b
-   item 2: only client code was found to set it). When the bit is
+   item 2: client code and two unidentified functions were found to set it). When the bit is
    clear it copies the 64-byte matrix to `T + 0x10 + 32 * (byte [T + 9] + 2 * byte [T + 0xa])` of
    `T = [entity + 0x38]` (`0x143920228..0x143920263`) and, when bit 3 is set, notifies through `+0xe0`
    (`0x143920269..0x143920292`). The road query's reader indexes the same way
@@ -162,12 +163,14 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
    call `0x1437a8150`. The Entity constructor `0x14379df60` (vtable `0x141fd8b18`, class Entity)
    sets `[this + 0x18]` to the creation info's dword `+0x10`, with `0x2000` added when byte `+0x9c`
    is set and bit 9 from `+0x18` (`0x14379df78..0x14379dfd3`). So bit 22 starts as the creation
-   info's flag and only client code was found to change it; its value for the host's race vehicle
+   info's flag and client code and two unidentified functions (`0x1438421f0`, `0x143843d00`) were
+   found to change it; its value for the host's race vehicle
    (the creation info's flags) was NOT read. For client entities slot 30 (`+0xf0`) is `0x1437f78f0`,
    which itself writes the root slot (`0x1437f7901..0x1437f7934`) and then calls `0x1437fd640`; for
    ServerRaceVehicleEntity slot 30 is `ret 0`, so a set bit 22 would drop every setter write. That
    the bit is clear for this entity is INFERRED from that, not read.
-3. **`byte [T + 9]` is a layout constant (TRACED; RAN scan).** The entity allocator `0x1437a4ee0`
+3. **`byte [T + 9]` is a layout constant (allocation TRACED; constancy INFERRED from a heuristic
+   RAN scan).** The entity allocator `0x1437a4ee0`
    places `T` behind the object (allocation plus the object size rounded up to 16,
    `0x1437a4f0c..0x1437a4f1a`, `0x1437a4f82`), stores it in the creation info's `+0xb0`
    (`0x1437a4f8d`) and writes the header once: `byte [T + 8] = 0`, `byte [T + 9]` = the type's
@@ -175,10 +178,14 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
    `byte [T + 8]` counts the 32-byte component records from `T + 0x10` (`0x14391de8a..0x14391deb7`,
    `0x14391e4ca..0x14391e4fb`), so `byte [T + 9]` is the record capacity and the root slot sits
    behind the records. `b9store.py` found no byte store to `[r + 9]` or `[r + 0xa]` through a
-   register loaded from `[r + 0x38]` within the 32 bytes before (a heuristic scan). So the root slot
-   is one fixed slot; no index changes between a write and the pass-1 read, and the read lag
-   depends only on when the writer runs. That `[entity + 0x38]` is the `T` of `+0xb0` was not
-   followed (INFERRED).
+   register loaded from `[r + 0x38]` within the 32 bytes before (a heuristic scan). The scan misses
+   stores through `T` reached another way: through a component's `+8` (`0x1437a8542`, `0x1437a73b0`,
+   `0x14397e215`) or through the creation info's `+0xb0` (`0x1437a4f8d`); of the 35 paired
+   `+9`/`+0xa`/`+8` byte-store sites `b9scan.py` lists (`b9scan.txt`), only the allocator's was read.
+   So that the root slot is one fixed slot, that no index changes between a write and the pass-1
+   read, and that the read lag depends only on when the writer runs, is INFERRED from that
+   heuristic scan, not traced. That `[entity + 0x38]` is the `T` of `+0xb0` was not followed
+   (INFERRED).
 4. **All seven root-writer sites of `rootwrite_scan.txt` are now read (TRACED).** `0x143920236`: the
    setter (item 7). `0x14390fb7f`: in `0x14390fb20`, GameComponentEntity's constructor (vtable
    `0x14201aab8`), which copies the creation transform into the root slot once. `0x143aeab6e`:
@@ -202,8 +209,9 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      target is within the squared distance `0x417d7249` (15.84 m², about 3.98 m) of the body's
      position (`0x143ad5509..0x143ad552f`), it calls `0x144a69b60(W, id, position, rotation,
      1/30)`, which sets the motion's linear velocity from the target position less the motion's `+0x00`, times the
-     reciprocal of 1/30 (`0x144a69b86..0x144a69c63`; the rotation terms before it were not read in detail). The body is then not moved by the set; it is
-     moved by the next physics step. Otherwise it places the body (`0x144a68a60`) and, with flag
+     reciprocal of 1/30 (`0x144a69b86..0x144a69c63`; the rotation terms before it were not read in detail). The body is then not moved by the set (TRACED
+     for this branch); that the next physics step moves it by that velocity is INFERRED (the hknp
+     step was not traced). Otherwise it places the body (`0x144a68a60`) and, with flag
      `0x4`, sets its velocities from `0x142ca3090`, which reads as zero in the image (`0x144a69300`).
    - RigidBody `+0x168` (`0x143ad49f0`) returns the body record's transform
      (`0x143ad4a5a..0x143ad4a7f`), except when `(qword [rec + 0x88] >> 32) & 0xf0` is `0x30`: then
@@ -304,11 +312,21 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      `0x143ad72f0` turns them into pending bits 5 and 4 (`0x143ad73b9..0x143ad7402`) and calls body
      `+0x230` with 2 for bit 5 and with 3 for bit 4 (`0x143ad74bd..0x143ad74eb`,
      `0x143ad7470..0x143ad749e`). RigidBody `+0x230` jumps to `0x143adb3f0`, not read; that it sets
-     the motion type is INFERRED from `+0x228`.
+     the motion type is INFERRED from `+0x228`. In the same branch (nibble `0x10`, `+0x228` not 1)
+     `0x1441caa90` makes a second, direct call after the queue: `0x144a6a320(world, body index, edi,
+     0)` (`0x1441caba4..0x1441cabaf`; `rcx = r15` the world `[body + 0xe0]`, `edx = ebx` the body
+     index `[body + 0x58]`). `edi` is 5 when the second argument is set (`0x1441cab79..0x1441cab81`),
+     otherwise 2, or `0x18` when the dword at `[rsp + 0x8c]` (the second userData read, through body
+     `+0x2c8` at `0x1441cab55`) has flag `0x80000` (`0x1441cab5b..0x1441cab76`). `0x144a6a320` writes
+     the body record's `+0x5c` (record `[world + 0x20] + 144 * index`) when it differs
+     (`0x144a6a33b..0x144a6a341`) and then, with the fourth argument 0, calls `0x144a6b0f0(world,
+     index)` and `0x144a68250(world + 0x450, world, index)` (`0x144a6a34a..0x144a6a365`). What
+     record `+0x5c` means (INFERRED: a body quality or similar per-body setting) and what those two
+     calls do was not read in round 26b.
    - So, if the chassis's userData nibble is `0x10` (not read), the host's chassis, created Dynamic
      (item 6), is switched to Keyframed when the vehicle component's slot 25 runs at the entity's
      init, and item 5's keyframed route applies to the host: a movement sample within about 3.98 m
-     sets the velocity that moves the chassis to it in the next physics step, and, if a keyframed
+     sets the velocity that moves the chassis to it in the next physics step (INFERRED), and, if a keyframed
      motion keeps its velocity across steps (INFERRED, not traced in the step), it moves on by that
      velocity until the next sample.
    - Slot 41 (`0x1441c9e40`) decrements the byte `+0x441` (floored at 0), calls `this +0xe0` and,
@@ -325,8 +343,8 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      plausibly runs when the component's transform record is updated (INFERRED); when that happens
      against the physics step and pass 1 was NOT found.
 
-**What 2b settles and what it does not.** The slot index is fixed, so the lag question is only
-about schedules. The root is pulled from the chassis by the vehicle entity's slot 26, which the
+**What 2b settles and what it does not.** The slot index is fixed as far as a heuristic scan
+finds (INFERRED, item 3), so the lag question is only about schedules under that reading. The root is pulled from the chassis by the vehicle entity's slot 26, which the
 vehicle component calls at init (slot 25) and from its slot 41 (item 8). The chassis is created
 Dynamic (item 6) and switched to Keyframed at init when its userData nibble is `0x10` (item 8, not
 read); if it is, a near sample is reached in the physics step after the unpack and the chassis keeps
@@ -342,7 +360,8 @@ userData nibble. None is read, so no server rule follows from 2b.
   (`0x1446a0bc8..0x1446a0c28`). The writer scan (`rootwrite_scan.py`, output `rootwrite_scan.txt`)
   lists seven sites: `0x1436e70f8`, `0x1437a8681`, `0x1437f7906`, `0x1438ff56e`, `0x14390fb7f`,
   `0x143920236` and `0x143aeab6e`. Read: `0x143920236` (in the setter `0x143920200`, item 7),
-  `0x14390fb7f` (a store at `0x14390fb79..0x14390fbb5`, its function not identified),
+  `0x14390fb7f` (a store at `0x14390fb79..0x14390fbb5` in GameComponentEntity's constructor
+  `0x14390fb20`, section 2b item 4),
   `0x143aeab6e` (in `0x143aeaac0`, reached only from `PhysicsProxyEntity`'s slot 25 `0x143aea350`)
   and, by the round-26 review, `0x1437a8681` (in the component setter `0x1437a8630`, which reads the
   root byte and does not write the root slot). Not read in round 26: `0x1436e70f8`, `0x1437f7906`
@@ -407,10 +426,12 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   are openings by another offence, a pursuit of another racer, or a query not started at the plb's
   creation was not read.
 - **Participants not settled.** `of_table.py` prints the ChaseTargetGoal target of each PursuitInfo
-  but does not check it. In 7 of the 15 ordinary rows the target is None (Manu 977.678, MRO 535.520,
-  MRO 2977.553, Manu 229.650, E1026 580.044, E1026 175.580, MRO 2940.820), so nothing there shows
-  that P is this racer's pursuit; P is the first PursuitInfo frame after the plb, not a pursuit
-  proven to be the racer's.
+  but does not check it. Of the 15 ordinary rows, 13 have a PursuitInfo, and in 5 of those 13 its
+  target is None (Manu 977.678, MRO 535.520, MRO 2977.553, Manu 229.650, E1026 580.044; recounted
+  from `of_table.tsv`, `lane-owalk/r27/recount-target-none.txt`), so nothing there shows that P is
+  this racer's pursuit; P is the first PursuitInfo frame after the plb, not a pursuit proven to be
+  the racer's. The two rows without a PursuitInfo (E1026 175.580, MRO 2940.820) have no target at
+  all; an absent field is not a None value.
 - O exactly needs the age of the mode's first record, as section 11.65 item 6 used for MRO ep3
   (0.101292 s on walk 436739). The timelines used here do not carry it; the decoder that gave that
   value was not identified in this round.
@@ -434,9 +455,10 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   by the set's own velocity. The host's chassis is created Dynamic but its vehicle component
   switches it to Keyframed at init when its userData nibble is `0x10` (not read); if so, the
   keyframed route applies on the host (item 8). Read before item 8: the host's chassis in the
-  57 player-car blueprints read is Dynamic, placed at each sample at once. B is therefore possible only through the
-  host's own physics step moving the dynamic chassis between samples, whose velocity source was not
-  read. Revision 436700 moved one walk by its own velocity is about 9.90 to 9.96 m from the lane
+  57 player-car blueprints read is Dynamic, placed at each sample at once. So, if the userData
+  nibble is not `0x10`, B is possible only through the host's own physics step moving the dynamic
+  chassis between samples, whose velocity source was not read; if it is `0x10`, the keyframed route
+  of item 8 is a second route. Revision 436700 moved one walk by its own velocity is about 9.90 to 9.96 m from the lane
   (round-19 plan section 3, CONSTRUCTED); that the host's step gives the chassis that velocity is
   not shown by anything read. No rule can be built from this yet.
 - So the row cannot meet the method decision through the pose rule as it is grounded today. A server
