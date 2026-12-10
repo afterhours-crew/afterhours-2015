@@ -768,6 +768,31 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
    motion stay INFERRED; the velocity setter's gate (the chassis record's flag `0x2`, item 5) is
    TRACED to the body creation; that the created motion id is not 0 and that no later store clears the flag are INFERRED. The road read is not settled, so no server change was built (the 'Not
    built' change keeps its conditions).
+7. **The pass-2 walk and the other callers of the pull walk (round-27 carried items).**
+   - Pass 2 does not pull (as far as read). The entity's pass-2 slot 43 `0x143a14fc0` calls `0x14397e1f0` for each
+     component of `[entity + 0x1b0]` (`0x143a14fd8..0x143a15024`, call at `0x143a15015`), which takes
+     the component's own record and jumps to `0x14397be40` (`0x14397e1f0..0x14397e203`); a second
+     loop over `[entity + 0x190]` calls it too, on a record found by index (`0x143a15026..0x143a1508b`,
+     call at `0x143a1507f`). That marks the record `0x2000` and calls the component's slot 42
+     (`+0x150`) only when the record's `+8` has `0x400` (`0x14397be57..0x14397be6d`), then walks the
+     children (`0x14397bebb..`). The mask write of section 2c item 4 maps mask bit 0 to record
+     `0x2`, bit 1 to `0x8`, bit 2 to `0x400`, bit 3 to `0x20` and bit 4 to `0x80`
+     (`0x14391a8d9..0x14391a907`), so `0x400` comes from slot 29 (`+0xe8`), which is false for
+     ServerRaceVehicleComponent, and its slot 42 is `ret 0` anyway (`0x142198658` =
+     `0x143293240`). The children walk of `0x14397be40` recurses (`0x14397bf3a`) or calls
+     `0x143913040` (`0x14397bf6b`, not followed), neither through slot 41 in the parts read; so pass
+     2 does not pull as far as read.
+   - The other callers of `0x14397e210`: `0x143a15433` is in `0x143a153b0`, reached only from
+     `0x143a15490`, which is ServerRaceVehicleEntity's slot 80 (pointer `0x14218d2e8`; also in six
+     other vtables); it finds a component record by index and runs the pull walk on it
+     (`0x143a15403..0x143a15433`), so a pull may also happen whenever slot 80 is called, which was
+     NOT found. `0x1439ac3fa` and `0x1439ac54d` are in `0x1439ac240` and `0x1439ac470`, held by the
+     vtables at `0x142036830` and `0x1420371f0`/`0x142037420`/`0x1420376e8`, not
+     ServerRaceVehicleEntity's; `0x1436f5145` is in `0x1436f5050` (held at `0x141fbb848`); and
+     `0x1445f0dbb`'s function `0x1445f0ce0` has no direct reference found (RAN `relxref.py`,
+     `xref-pullcallers.txt`). INFERRED: an extra pull through slot 80 before pass 1 would not
+     change what the road query reads, since the pass-1 pull runs after the physics step and before
+     it; one between the pass-1 pull and the road query would.
 
 ## 3. Not traced, and why each still matters
 
@@ -959,7 +984,8 @@ Round 27, named and not built:
 - Round 28 (section 2d item 6): the reads did not settle the road read (bits 0, 22 and 24, the
   component's membership of `[entity + 0x1b0]`, the keyframe switch's gate and the keyframed
   motion's place in the solver stay INFERRED), so the change above was not built.
-- Carried, not read: the other callers of `0x14397e210` (`0x1436f5145`, `0x1439ac3fa`,
+- Carried from round 27 (round 28 read them, section 2d item 7: pass 2 does not pull as far as read; slot 80
+  `0x143a15490` may pull at a time not found): the other callers of `0x14397e210` (`0x1436f5145`, `0x1439ac3fa`,
   `0x1439ac54d`, `0x143a15433`, `0x1445f0dbb`; of these `0x143a15433` sits in `0x143a153b0`, which
   is reached only by the jump at `0x143a154ae`) and `0x14397be40`, which `0x14397e1f0` reaches
   (`0x14397e203`). Lead: the vehicle entity's pass-2 slot 43, `0x143a14fc0`, calls `0x14397e1f0` at
