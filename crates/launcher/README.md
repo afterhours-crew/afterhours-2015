@@ -119,8 +119,8 @@ strict checker that rejects any property a schema does not describe.
 local builds), whether this platform can launch the game, the current version
 of every record, and `capabilities`: `profile`, `sessions`, `events`, `play`,
 `car-images`, `map-images`, `world-settings` (the `settings` command),
-`map-feed` (live positions in the event stream) and `api` (the session API)
-today. A screen whose capability is missing should say the feature is not
+`map-feed` (live positions in the event stream), `api` (the session API) and
+`mod-packs` (`--mod-pack` on `serve` and `start`) today. A screen whose capability is missing should say the feature is not
 available yet.
 
 Versioning: until the desktop launcher's first release, every record stays at

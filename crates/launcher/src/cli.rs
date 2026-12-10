@@ -110,6 +110,17 @@ pub struct SessionArgs {
     #[arg(long, value_name = "COUNT", value_parser = crate::settings::parse_rivals)]
     pub rivals: Option<crate::settings::Rivals>,
 
+    /// Start the game with this Frosty mod pack: the folder of that name in
+    /// the game's ModData folder, as Frosty Mod Manager built it.
+    ///
+    /// The game is started with `-dataPath` and the pack's folder, as Frosty
+    /// Mod Manager starts it; nothing is changed in the game or the pack. A
+    /// pack that is missing, unfinished or built for another copy of the
+    /// game is refused before anything starts. Every game the session
+    /// starts uses it. Needs a session that starts the game (Windows).
+    #[arg(long, value_name = "NAME")]
+    pub mod_pack: Option<String>,
+
     /// Report the session as JSON lines on stdout instead of console text.
     ///
     /// One object per line: `session` when the session directory exists,
@@ -730,5 +741,27 @@ mod tests {
         assert!(Cli::try_parse_from(["nfs-afterhours", "schema", "event"]).is_ok());
         assert!(Cli::try_parse_from(["nfs-afterhours", "schema", "nothing"]).is_err());
         assert!(Cli::try_parse_from(["nfs-afterhours", "schema"]).is_err());
+    }
+
+    #[test]
+    fn a_mod_pack_is_a_session_option() {
+        for command in ["start", "serve", "setup"] {
+            let cli = Cli::try_parse_from([
+                "nfs-afterhours",
+                command,
+                "--game-dir",
+                "G",
+                "--mod-pack",
+                "Night Drive",
+            ])
+            .unwrap();
+            let session = match cli.command {
+                Command::Start(args) => args.session,
+                Command::Serve(args) => args.session,
+                Command::Setup(args) => args,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(session.mod_pack.as_deref(), Some("Night Drive"));
+        }
     }
 }
