@@ -143,8 +143,11 @@ owner chooses the official amount, GAR-PRT-003's amendment would be a proposal o
 Compared row by row (RAN): official r21 trace-a/out/tl-470.txt 469.823-471.323 (purchase)
 and tl-claim.txt 2245.552-2246.828 (claim) against the decoded rows of the replay cases
 `won-collect-four-garage-buy` and `won-collect-four-claim-part` (the lane report names the
-runs and rows). Each line names one difference; none is fixed here (no server code in this
-change).
+runs and rows: round 24b run, purchase rows 1505-1559 at 38.600-39.550, claim rows
+1505-1586 at 38.600-40.050). Each line names one difference; none is fixed here (no server
+code in this change). Equal: the request (26 and 25 bytes, sequence 3), the reply (70 bytes),
+the change notification (82 bytes) and the balance RPC's shape (Gameplay selector 12,
+component 13, method 0, 37 bits); no balance RPC after a claim, as officially.
 
 - Server finding: the balance RPC is sent in the reply's first tick (ours: the reply's Start
   record and the RPC in the same step); the official host sends it about 100 ms after the
@@ -160,6 +163,13 @@ change).
 - Server finding: the change notification's records go out 100 ms apart, 150 ms after the
   reply's Finish; officially 102 and 199 ms apart, 199 ms after it (470.822 / 470.924 /
   471.123).
+- Server finding (not identified): inside the official notification the host sends one
+  more call, refs [198, 18, 41], selector 0, component 1, method 9, 37 bits (32-bit value
+  10), at 471.023 row 23301; the server sends no such call in the window. It is the only
+  such call in r21 trace-a (tl-470.txt) and none is in trace-b; what it is was not traced.
+- Not a server finding: the official world sends ambient participant creations and
+  deletions in the same rows (for example 470.422 and 470.623); the replay world has none
+  there.
 - Not a server finding: the official client fits the part right after each reply (Equip,
   Dyno, Commit at 470.689 and 2246.586) and the host then sends the car's update (4,434
   bytes at 471.323; 4,742 bytes at 2246.828). The replay sends no fit (not built), so these
