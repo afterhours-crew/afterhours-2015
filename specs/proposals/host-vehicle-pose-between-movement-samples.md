@@ -313,9 +313,17 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      velocity until the next sample.
    - Slot 41 (`0x1441c9e40`) decrements the byte `+0x441` (floored at 0), calls `this +0xe0` and,
      when that returns 0, `0x14391aa00(this, 0)`, then tail-jumps to the pull (`0x1441c9e45..0x1441c9e84`).
-     Who calls slot 41, and when against the physics step and pass 1, was NOT found: its only
-     reference is the vtable qword `0x142198650`, and the `call [reg + 0x148]` site read
-     (`0x14390d5b8`) uses a result, which slot 41 does not give.
+     Its only reference is the vtable qword `0x142198650`. Of the 56 `call [reg + 0x148]` sites (RAN
+     `scan_148.py`), 14 set no argument register in the five instructions before and use no result
+     (`voidfilter148.py`, `c148-void.txt`). One of them, `0x14397c033`, is in `0x14397bfe0`, which
+     takes a component record (`[record + 0x10]` is the component, as in `0x14391de80`), ORs `0x2000`
+     into the record's `+8` and, when bit 3 of it is set, calls the component's slot 41
+     (`0x14397c01a..0x14397c033`), then walks the record's children (`0x14397c07a..`).
+     `0x14397e1f0` reaches it for a component's own record (`0x14397e203` -> `0x14397be40`, not
+     read), and `0x14397e210` is called from `0x1436f5145`, `0x1439ac3fa`, `0x1439ac54d`,
+     `0x143a15176`, `0x143a15433` and `0x1445f0dbb` (not read). So slot 41, and with it the pull,
+     plausibly runs when the component's transform record is updated (INFERRED); when that happens
+     against the physics step and pass 1 was NOT found.
 
 **What 2b settles and what it does not.** The slot index is fixed, so the lag question is only
 about schedules. The root is pulled from the chassis by the vehicle entity's slot 26, which the
