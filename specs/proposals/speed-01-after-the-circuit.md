@@ -123,8 +123,8 @@ telemetry seconds since boot, about 19 s ahead of world time in that capture).
     #   calls (selector, method, references, argument bits) are the same in the three runs. The
     #   official row's sub-level 222 calls, s95 m0 among them, are in ours 50 ms after the result
     #   row, in a split host row (346450; see "Sprint result" below); our s95 m0 carries 37 zero
-    #   bits where the official one carries the value 3 (tail 00011, 979138), and whether it
-    #   carries the place is not traced.
+    #   bits where the official one carries the 37-bit integer 3 (leading 32 bits 0, tail 00011;
+    #   979138, line 19991), and whether it carries the place is not traced.
     @SPD-THR-004
     Scenario Outline: The sprint completes its objective whatever the driver's place
       Given the sprint objective is active and Spike's sprint invitation is read
@@ -196,18 +196,30 @@ progression object; selectors and methods agree on it in every row below.
   s66 m1 `00000`, s56 m0, s18 m0 `00000`, s13 m2 `00000`. No message in either row.
   Round 25 fixup (RAN, lane `outcomes` run1, extracts
   `lane-outcomes/r25/probes/rows-result-won-sprint-001-nar*.txt`, the same in the won, third and
-  lost runs from 346.400 s on; official lines 19979 to 20035): every call of the official result
-  row is sent by ours, split over three host rows. Row 346.450 s (+0.05 s) holds s148 m1, s147
-  m0, s95 m0 and s30 m1 on our object 55 (official sub-level 222), in another order than the
-  official s147 m0, s95 m0, s148 m1, s30 m1; row 346.500 s (+0.10 s) holds s56 m1 `00000` (official `11111`), s5 m0, s0 m1 and s1 m1 and
-  starts the 37-bit block. Differences: the s66 m1 and s56 m1 arguments (`11111` officially,
-  `00000` in ours); the s95 m0 argument (37 bits, the value 3 with tail `00011` officially at
-  979.138 s, 37 zero bits in ours); the 37-bit block on sub-levels 273 to 279 (s9, s19, s29, s39
-  and s49 m0 on 273, s18/s28/s38/s48 m0 and s4/s16/s28/s40 m0 on 274 to 279, in rows 979.230 s
-  and 979.332 s), the value 3 (tail `00011`) in every call officially and 0 in every call of ours
-  (346.500 to 346.600 s); which of our sub-levels stands for which official one, and the
-  selectors on each (ours also sends s8 m0 on sub-levels 107 to 111), were not compared. Not
-  compared at all: the official result row's 9 deletions (3629 participantingamemodelogic, 3630
+  lost runs from 346.400 s on; official lines 19979 to 20036, re-read in round 25c): every call of
+  the official result row is sent by ours, split over three host rows. Row 346.450 s (+0.05 s)
+  holds s148 m1, s147 m0, s95 m0 and s30 m1 on our object 55 (official sub-level 222), in another
+  order than the official s147 m0, s95 m0, s148 m1, s30 m1; row 346.500 s (+0.10 s) holds s56 m1
+  `00000` (official `11111`), s5 m0, s0 m1, s1 m1 on our sub-level 12 (official s1 m1 on 179 at
+  979.138 s, line 19999), then s9 m1 [12] and s1 m1 [13], the counterparts of the official s9 m1
+  on 179 and s1 m1 on 180 at 979.230 s (lines 20003-20004, in the same order), and starts the
+  37-bit block. Differences: the s66 m1 and s56 m1 arguments (`11111` officially, `00000` in
+  ours); the s95 m0 argument (officially the 37-bit integer 3 (leading 32 bits 0, tail `00011`)
+  at 979.138 s, line 19991; 37 zero bits in ours); the 37-bit block on sub-levels 273 to 279,
+  where every official call carries the 37-bit integer 3 (leading 32 bits 0, tail `00011`) and
+  every call of ours carries 0 (346.500 to 346.600 s). The block's selectors, OBSERVED (official
+  lines 20005-20036, rows 979.230, 979.332 and 979.432 s): s9, s19, s29, s39 and s49 m0 on 273;
+  s8, s18 and s28 m0 on 274; s8, s18, s28 and s38 m0 on 275 and on 276; s8, s18, s28, s38 and
+  s48 m0 on 277; s8, s18 and s28 m0 on 278; s4, s16, s28 and s40 m0 on 279 at 979.332 s and s52
+  m0 on 279 at 979.432 s (line 20036). So s8 m0 is sent officially on 274, 275, 276, 277 and 278
+  (lines 20010, 20013, 20017, 20024 and 20029). Laid side by side in order, the selector set of
+  each of our sub-levels 106 to 112 equals the official one of 273 to 279: 106 = 273, 107 = 274,
+  108 = 275, 109 = 276, 110 = 277, 111 = 278 and 112 = 279 (s4, s16, s28, s40 and s52 m0, all at
+  346.600 s in ours), in the same order within each sub-level; the pairing is by order and
+  selector set (which object stands for which is not traced). The host rows split the block at
+  other places (officially inside 276 and 279, ours inside 108). The block goes on past these:
+  officially from 280 at 979.432 s (line 20037 on), ours with 113 and 114 at 346.600 s, where the
+  extract ends; past 279 / 112 the sub-levels were not compared. Not compared at all: the official result row's 9 deletions (3629 participantingamemodelogic, 3630
   gamemodesoundplb, 3631 eventtelemetrylogic, 4625 WanderGoal, 4626 SpeedLimitGoal, 4627, 4628,
   4629 raceeventawardsselectionparticipantlogic, 4630), the creation of 4686
   drivingstylescoringparticipantlogic at 979.230 s, and the deletion of racegamemode 3628 at
@@ -228,10 +240,12 @@ case fixup and the round 25 fixup):
   `00000` in ours.
 - The 37-bit scoring values (s48 m0 in the circuit's result: 3 officially, 0 in ours).
 - The sprint result (round 25 fixup): s56 m1 `11111` officially, `00000` in ours; the s95 m0
-  argument on sub-level 222 (the value 3, tail `00011`, at 979.138 s officially; 37 zero bits in
-  ours at 346.450 s), and whether it carries the place (not traced); the 37-bit block on
-  sub-levels 273 to 279 (rows 979.230 s and 979.332 s: the value 3 in every call officially, 0 in
-  ours at 346.500 to 346.600 s); not compared yet: the result row's 9 deletions, the creation of
+  argument on sub-level 222 (the 37-bit integer 3 (leading 32 bits 0, tail `00011`) at 979.138 s
+  officially; 37 zero bits in ours at 346.450 s), and whether it carries the place (not traced);
+  the 37-bit block on sub-levels 273 to 279 (rows 979.230, 979.332 and 979.432 s: the 37-bit
+  integer 3 (leading 32 bits 0, tail `00011`) in every call officially, 0 in ours at 346.500 to
+  346.600 s; the selector sets of our 106 to 112 equal the official 273 to 279); not compared
+  yet: the block past sub-level 279 / 112, the result row's 9 deletions, the creation of
   drivingstylescoringparticipantlogic at 979.230 s and the deletion of racegamemode 3628 at
   979.332 s.
 - The holding entries' s78 m0 values: 3623 and 3619 each get two (5 then 4, 4 then 5; tails
