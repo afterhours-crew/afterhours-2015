@@ -86,4 +86,28 @@ OBSERVED, official mro-easy, Crew 01's `time_trial_027_nar`, first attempt
   is not traced.
 - NOT BUILT in the replay harness: a race anchor for MRO ep2 on `time_trial_027_nar`'s official
   race clock, its crossings and a race driver that stops on a bust, and so no story case plays
-  this bust (task lane bust, round 25b).
+  this bust. The refplay race driver answers the host's root release with the mode leave only
+  after a client exit (`exit_sent`, an abandon or a Restart), not after a host-started exit.
+
+## Grounding for the replay harness (not built)
+
+OBSERVED, official mro-easy rows (the grounding's decoded `refs/mro/rows.jsonl`, world seconds):
+
+- The race clock: countdownsequence 2304 created at 511.347 (row 25670), in the row that deletes
+  the intro sequence 2252 (the client's intro completion at 511.191).
+- MRO ep2's escape mode 2926 created at 579.451 (row 29293): 68.104 s on that clock. The
+  attempt's first pursuit, escape mode 2517, was created at 535.853 (row 26949) and escaped
+  (deleted 558.950), also inside the event.
+- No client patrol request (`[253, player]` method 0) in 498-622 s: both pursuits came from the
+  district's own cops (LookForLawbreakersGoal targets), unlike TT020's patrols.
+- The client's checkpoint crossings on District scene ghost 254 by car 574 (INFERRED to be the
+  racer's car: it is the car crossing s24 2.344 s after the countdown and then s25 to s39 in
+  route order), ms after the countdown with the last 7 bits of the 71-bit argument: s24 2,344
+  (127), s25 9,975, s26 12,441, s27 14,443, s28 16,077, s41 18,743, s29 20,676, s30 23,774, s31
+  26,141, s32 34,208, s33 37,443, s34 39,943, s35 41,910, s36 45,509, s37 54,476, s66 63,011
+  (127), s38 68,812 (127), s39 77,179 (rows 25791 to 29807; 0 where no tail is named). s41 and
+  s66 also appear between route checkpoints in the winning attempt (from 715.790 s); whether
+  they are course checkpoints of `time_trial_027_nar` is not settled. The last crossing before
+  the bust is s39; s40 is crossed in the winning attempt's window (by which car not settled).
+- The event's AI racer (participant 2243, its car most likely 2255, which crosses s24 at 514.125)
+  finished at 594.947 (INFERRED from its Waypoints m1 and outro s64 m0).
