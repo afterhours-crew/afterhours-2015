@@ -168,9 +168,9 @@ round-31 review that the first write-up had wrong:
   method 2 in row 158519 (3046.981 s, 5.70 s after the creation; ours 5.55 s); 5 bits, 00000,
   no reference. The selector 4 calls now equal the official ones in number, method and
   argument. OBSERVED in the trial's `server.log` (lines 10431-10486): the course's release entry
-  (`notifications=5 records=2`) was taken only when the 135 waiting calls had drained, nine
-  frames later, with every section produced meanwhile behind it; the doubled pair sits in the
-  two frames after that. Which rule of the scoring pass sends selector 4, and why the hold
+  (`notifications=5 records=2`) was taken only after nine frames of fifteen calls each
+  (`RpcNotifications` from `remaining: 129` down to `remaining: 9`), with every section
+  produced meanwhile behind it; the doubled pair sits in the two frames after that. Which rule of the scoring pass sends selector 4, and why the hold
   doubled it, was not read in the code: the link is INFERRED from the timing. Still different
   from the official rows: ours sends selector 9 method 1 right after the creation (the
   official logic gets no selector 9 call in the row's window) and no Fire [57]. Open.
