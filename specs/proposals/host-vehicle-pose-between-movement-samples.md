@@ -36,13 +36,26 @@ host, and does the road query read it one walk behind the sample?
   transform (TRACED for that class); and in all 57 player-car blueprints read, the host creates only the chassis
   body whose MotionType is Dynamic (READ data, INFERRED realm mapping), so the host places the
   chassis at each sample at once, unless the vehicle component's init switches it to Keyframed,
-  which it does when the chassis's userData nibble is `0x10` (TRACED chain, nibble not read; item
+  which it does when the chassis's userData nibble is `0x10` (TRACED chain, nibble not read in round 26b, `0x10` in round 27; item
   8). The root is pulled by the vehicle component's slots 25 (init) and 41 (item 8). Who calls slot
-  41, where the unpack runs against the physics step and the userData nibble are NOT read, so the
-  question is still not settled.
-- So no change of the server's pose rule (`Players::keyframed_pose_at`,
-  `crates/world/src/replication/players/vehicles.rs`, read by `scoring::walk_road`) is grounded by
-  this trace, and none was made.
+  41, where the unpack runs against the physics step and the userData nibble were NOT read in round
+  26b; round 27 read all three (next bullet, section 2c).
+- Round 27 (section 2c): a movement sample is unpacked in the server tick's receive step, before
+  the simulation tick; the chassis userData nibble is `0x10`, so the vehicle component's init makes
+  the chassis keyframed (record flag `0x4`); and the root is pulled in pass 1 by the vehicle
+  entity's own update manager, which runs after the drift, physics, draft and burnout query
+  managers and before the donut and road driving query managers (all priority 1, ordered by name
+  hash). So the road query reads the chassis pose of its own tick: no read lag (two registration
+  links INFERRED, section 2c item 4). Whether a keyframed motion keeps its velocity on a step with
+  no new sample (the hknp step) was NOT read.
+- That does not move won-outlaw-02-stage: its recorded sighting is delivered on walk 436732, and
+  from that walk on every input is on the road above 70 mph, so the case opens on 436739 under any
+  pose rule (section 5). The gap is the sighting call no recording holds.
+- No change of the server's pose rule (`Players::keyframed_pose_at`,
+  `crates/world/src/replication/players/vehicles.rs`, read by `scoring::walk_road`) was made in
+  this round: the zero-lag road read is grounded by section 2c but changes the road and donut
+  inputs of every pursuit and donut case and does not move the failing case; it is named as the
+  next change in 'Not built'.
 
 ## 2. The body listener of the host's race vehicle does nothing (TRACED)
 
@@ -80,8 +93,17 @@ host, and does the road query read it one walk behind the sample?
 6. The vehicle entity (`ServerRaceVehicleEntity`, class info `0x143023030`, whose getter sits in
    slot 0 of the vtable `0x14218d068`) answers the component-transform notification of `0x1437a8530` with slot 29
    (`+0xe8`) `0x1437a6470` and slot 30 (`+0xf0`) `ret 0` (`0x1437a85b1..0x1437a85f4`). The unpack's own
-   call writes an identity local transform for the vehicle component (`0x1441cace0` -> `0x1437a8530`)
-   and does not write the root slot.
+   call writes an identity local transform for the vehicle component (`0x1441cace0` -> `0x1437a8530`).
+   With bit 22 clear, `0x1437a8530` then calls `0x1437a9200` (`0x1437a85d7..0x1437a85da`), which
+   recomputes component transforms from the block (round 27: read only to its index arithmetic, it
+   reads the root slot as a parent), entity slot 29 (`0x1437a85f4`: `0x1437a6470` jumps to the
+   component's `+0xa8`, `0x1437a6f80`, which marks the record and its parents with `0x2000` and
+   calls the owner's slot 27, `0x144168ed0`, `or byte [rcx + 0x638], 1`) and the component's `+0x98`
+   (`0x1437a860e`: `0x143913100`, which sets record flag bits and goes on to `0x143913040`, which
+   calls each child record's component `+0xb0`, not followed). None of the parts read stores to the
+   root slot; `0x1437a9200` past its index arithmetic and the children's `+0xb0` were not read, so
+   'does not write the root slot' holds only for the parts read. Round 27 found the pull's schedule
+   another way (section 2c item 4).
 7. The root slot is written by the generic setter `0x143920200`. It first tests bit 22 of the
    entity's `+0x18` (`0x143920204..0x143920216`); when that bit is set it copies nothing and
    tail-calls `+0xf0` (`0x143920218..0x143920222`), which is `ret 0` for this entity. Whether bit 22 is
@@ -282,8 +304,9 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
    (`0x1441c9781..0x1441c97a2`). The class ServerAuthoritativeComponent (vtable `0x14214b160`) frees a
    vector at the same `+0x98..+0xa8` in its destructor `0x14402fb00` (`0x14402fb40..0x14402fb61`);
    that the object is of that class is INFERRED from that match. The code that walks the vector and
-   calls the unpack was NOT found in `0x14402c000..0x144040000`, so where the sample is applied
-   against the physics step and pass 1 is still not read.
+   calls the unpack was NOT found in `0x14402c000..0x144040000` in round 26b. Round 27 found it: the
+   interface slot `0x1440334e0`, reached from the connection's stream handler in the server tick's
+   receive step (section 2c item 1).
 
 8. **Who pulls the root, and the chassis switched to Keyframed at init (TRACED chain; two
    conditions NOT read).**
@@ -311,8 +334,8 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      the Havok reading of item 5). `0x143adb8c0` queues `0x405` for 2 and `0x504` for 3; the reader
      `0x143ad72f0` turns them into pending bits 5 and 4 (`0x143ad73b9..0x143ad7402`) and calls body
      `+0x230` with 2 for bit 5 and with 3 for bit 4 (`0x143ad74bd..0x143ad74eb`,
-     `0x143ad7470..0x143ad749e`). RigidBody `+0x230` jumps to `0x143adb3f0`, not read; that it sets
-     the motion type is INFERRED from `+0x228`. In the same branch (nibble `0x10`, `+0x228` not 1)
+     `0x143ad7470..0x143ad749e`). RigidBody `+0x230` jumps to `0x143adb3f0`, not read in round 26b; round 27 read it: for
+     motion 2 it sets record flag `0x4` through `0x144a6a760` (section 2c item 3). In the same branch (nibble `0x10`, `+0x228` not 1)
      `0x1441caa90` makes a second, direct call after the queue: `0x144a6a320(world, body index, edi,
      0)` (`0x1441caba4..0x1441cabaf`; `rcx = r15` the world `[body + 0xe0]`, `edx = ebx` the body
      index `[body + 0x58]`). `edi` is 5 when the second argument is set (`0x1441cab79..0x1441cab81`),
@@ -323,7 +346,8 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      index)` and `0x144a68250(world + 0x450, world, index)` (`0x144a6a34a..0x144a6a365`). What
      record `+0x5c` means (INFERRED: a body quality or similar per-body setting) and what those two
      calls do was not read in round 26b.
-   - So, if the chassis's userData nibble is `0x10` (not read), the host's chassis, created Dynamic
+   - So, if the chassis's userData nibble is `0x10` (not read in round 26b; round 27 read it as
+     `0x10`, section 2c item 2), the host's chassis, created Dynamic
      (item 6), is switched to Keyframed when the vehicle component's slot 25 runs at the entity's
      init, and item 5's keyframed route applies to the host: a movement sample within about 3.98 m
      sets the velocity that moves the chassis to it in the next physics step (INFERRED), and, if a keyframed
@@ -341,7 +365,10 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      read), and `0x14397e210` is called from `0x1436f5145`, `0x1439ac3fa`, `0x1439ac54d`,
      `0x143a15176`, `0x143a15433` and `0x1445f0dbb` (not read). So slot 41, and with it the pull,
      plausibly runs when the component's transform record is updated (INFERRED); when that happens
-     against the physics step and pass 1 was NOT found.
+     against the physics step and pass 1 was NOT found in round 26b. Round 27: `0x14397e210` is also
+     reached from the vehicle entity's pass-1 update `0x143a150c0` (`0x143a15176`), which makes the
+     pull part of pass 1 of every simulation tick (section 2c item 4); the 'transform record update'
+     reading above is superseded.
 
 **What 2b settles and what it does not.** The slot index is fixed as far as a heuristic scan
 finds (INFERRED, item 3), so the lag question is only about schedules under that reading. The root is pulled from the chassis by the vehicle entity's slot 26, which the
@@ -351,7 +378,152 @@ read); if it is, a near sample is reached in the physics step after the unpack a
 moving by that velocity between samples (explanation B, INFERRED persistence). The walk count still
 needs: who calls the vehicle component's slot 41 and when (against the physics step `0x143af10e0`
 and pass 1 of `0x14391dd40`), where the unpack runs against the physics step (item 7), and the
-userData nibble. None is read, so no server rule follows from 2b.
+userData nibble. None is read, so no server rule follows from 2b. Round 27 read all three
+(section 2c).
+
+## 2c. Round 27: where the sample is applied, the userData nibble, the keyframed switch and the pull schedule
+
+Listings, scripts and scan outputs: `cache/scratch/post-prologue/lane-owalk/r27/` (`d.sh` and `q.sh`
+are radare2 on the flat image; `relxref.py`, `fstart.py`, `scan_imm.py`, `scan88.py`, `scan8c.py`,
+`scancall.py`, `lea_scan.py`, `hashorder.py` and `qmgr.py` run with `uv run --offline`). TRACED
+unless labelled.
+
+1. **A movement sample is unpacked in the server tick's receive step, before the simulation tick
+   (read iii).**
+   - The server tick `0x143973570` calls `0x143aa3f30([server + 0x70])` at `0x1439735c2`, then the
+     per-connection update `0x1439baa10` (`0x1439735dc`) and, later, the level update `0x1439724c0`
+     (`0x14397363d`) that runs the simulation tick `0x14391dd40` (pass 0, the physics step
+     `0x143af10e0`, pass 1; round-19 plan section 1.1) (`srvtick-143973570.txt`).
+   - `0x143aa3f30` receives on its socket (`0x143a79840`, `0x143aa3f41`) and then, for each
+     connection of its list at `+0x3ee0`, calls `0x143a9d530` and `0x143aa3620` on the connection's
+     `+0x20` (`0x143aa3f65..0x143aa3f8c`). `0x143aa3620` takes packets one by one (`0x143a79690`,
+     `0x143aa365b`), sets its bit stream at `+0x20` from each (`0x143aa36ad`) and calls slot 1 of the
+     handler at its `+0x10` with that stream (`0x143aa3713..0x143aa3723`), until none is left.
+   - The connection set-up `0x143a9f6a0` stores that handler at the connection's `+0x30`: either
+     the connection's `+0x5f0` (`0x143a9f7c2..0x143a9f7c9`) or `+0x6e0`, a wrapper built over `+0x5f0`
+     by `0x143a82970` (`0x143a9f727..0x143a9f77e`; the wrapper was not read, that it delivers inside
+     the same call is INFERRED).
+   - `+0x5f0` is a stream demultiplexer: `0x143a9a570` installs its vtable `0x14207ec98`
+     (`0x143a9a5d1..0x143a9a5d8`), called from `0x143a9a6c0` (`0x143a9a6f3`), which ServerConnection's
+     base `0x1439be9e0` calls (`0x1439bea16`; ServerConnection's constructor `0x14402eab0` calls that
+     base at `0x14402ead8`). Its slot 1 `0x143aa2940` reads a bit mask and calls slot 1 of every
+     registered handler whose bit is set (`0x143aa2980..0x143aa29a8`, `0x143aa29c9..0x143aa29f0`).
+   - `0x144032760` registers the connection's `+0x26a0` with `+0x5f0` (`0x144032798..0x1440327a5`,
+     through `0x143a9d310`). ServerConnection's constructor builds `+0x26a0` with vtable `0x14214a678`
+     (`0x14402eb2b..0x14402eb41`). Its slot 1 `0x144032cc0` reads a 64-bit time, an int and a 6-bit
+     count, and for each entry a 16-bit id, 4 bits and a 16-bit length; it finds the target in its two
+     maps (by key, then by id) and calls the target's slot 2 (`+0x10`) with the stream, the time and
+     the int (`0x144032e54..0x144032e64`).
+   - The targets are ServerAuthoritativeComponent's interface at `+0x30` (vtable `0x14214b2e0`,
+     installed by the factory `0x1440311c0` at `0x14403128d..0x144031294` beside the primary
+     `0x14214b160`). The component's slot 25 `0x144032b50` adds `this + 0x30` to the manager at
+     `[[0x142bf8590] + 0x70] + 0x40b0` (`0x144033560`); that manager's update `0x1440359c0` hands each
+     to its owner connection's `+0x26a0` maps (`0x144030eb0`, `0x144035cb3..0x144035cc1`).
+   - The interface's slot 2 `0x1440334e0` calls every delegate of the `+0x98..+0xa0` vector
+     (`0x1440334fa..0x14403352a`, called as `fn(this, stream)`). The vehicle component registers the
+     unpack `0x1441ca2b0` there (section 2b item 7). So the unpack runs inside the receive step of a
+     server tick, before that tick's physics step and pass 1. That the racer's chassis samples are
+     this stream's entries is INFERRED from the unpack being the delegate the vehicle component
+     registers; the entry decoding was not compared with a capture.
+
+2. **The chassis userData nibble is `0x10` (read ii).**
+   - PartPhysicsComponent's constructor sets a userData pair once before its body loop: dword
+     `[rsp + 0x38] = 1`, dword `[rsp + 0x3c] = 0x08080000` (`0x1441c7364..0x1441c736c`), and passes its
+     address as the fifth argument of every RigidBody creation (`0x1441c74ad..0x1441c74c7`, through
+     `0x143acc990` to `0x143acc520`).
+   - `0x143acc520` writes the body record's `+0x88` at its end (`0x143acc90a..0x143acc951`): low dword
+     the body handle, high dword `0x08080000` (bit 31 under a local flag, `0x143acc912..0x143acc917`,
+     and bit 23 under a flag of the body's data, `0x143acc91b..0x143acc926`) with bits 4..7 replaced
+     by `(1 << 4) & 0xf0`. So the high
+     dword's nibble is `0x10` for every RigidBody this constructor creates, the chassis included.
+   - RigidBody `+0x2c8` (`0x143ad3dd0`, vtable slot at `0x14208c710`) returns that `+0x88` qword
+     (`0x143ad3dea..0x143ad3e24`); `0x1441caa90` tests its high dword (`[rsp + 0x24]`).
+   - Other writers of a record's `+0x88` (RAN `scan88.py`, `scan8c.py`: stores through
+     `[base + index * 8 + 0x88..0x8f]`, a heuristic that misses other address forms): the creators of
+     other body classes (`0x143acb540`, `0x143acb870`, `0x143acd2d0`, `0x143ace220`, `0x143ace8a0`,
+     each called once from its own wrapper), `0x1441caa90` itself (it copies the value back), and
+     `0x143ada440`, a vtable slot (`0x14208b8f0`) whose object keeps the world at `[this - 0x18]` and the
+     index at `[this + 8]`, not RigidBody's layout (`+0x30`, `+0x58`; INFERRED not the chassis);
+     `0x143ac10f0`, `0x143aff570` and the functions at `0x143cf1be0`, `0x144258930`, `0x144258f70`,
+     `0x144c90aa0`, `0x144c914d0` were not read. As far as these scans find, the nibble is still
+     `0x10` when the vehicle component's slot 25 runs.
+
+3. **The chassis is switched to Keyframed at init, and keyframed means record flag `0x4` (read iv,
+   first half).**
+   - With the nibble `0x10`, `0x1441caa90(physics component, 1)` queues command `0x405` (motion 2)
+     and calls `0x144a6a320(world, index, 5, 0)` (section 2b item 8; the hi dword carries `0x80000`,
+     but the second argument sets `edi` to 5 regardless, `0x1441cab79..0x1441cab81`).
+   - RigidBody `+0x230` is `0x143adb3f0`. For motion 2 on a body whose record flag `0x1` is clear (a
+     Dynamic body), it saves the motion's mass terms in a 0x30-byte block at `[body + 0xc8]`
+     (`0x143adb760..0x143adb838`), calls `0x144a6b0f0(world, index)` (`0x143adb842`) and
+     `0x144a6a760(world, index, 0.0)` (`0x143adb847..0x143adb850`). With a mass of 0,
+     `0x144a6a760` clears the motion's `+0x20` qword (its inverse-mass terms), sets the motion's word
+     `+0x36` to 2 and ORs `0x4` into the record's flags (`0x144a6a7c7..0x144a6a7ea`), then calls
+     `0x144a6b0f0` (`0x144a6a7f1`). For motion 3 the same function clears flag `0x4`
+     (`0x143adb561`).
+   - So the host's chassis carries flag `0x4` after the vehicle component's init, and a movement
+     sample within about 3.98 m takes RigidBody `+0x170`'s keyframe branch: `0x144a69b60` sets the
+     velocity that reaches the sample in 1/30 s and does not move the body (section 2b item 5).
+   - NOT read (iv, second half): the hknp step (`0x143af10e0` -> `0x143adc230` -> the solver) for a
+     flag-`0x4` motion: that it moves the body by that velocity in the next step, and whether the
+     velocity is kept on a step with no new sample (both INFERRED from Havok's keyframed motions).
+
+4. **The root is pulled in pass 1 of every simulation tick, between two groups of queries (read
+   i).**
+   - Entity update managers are made by `0x143913a60`, which picks a class by its fourth argument
+     (0 to 3: vtables `0x14201b890`, `0x14201b8d0`, `0x14201b910`, `0x14201b950`,
+     `0x143913c11`/`0x143913bab`/`0x143913b4e`/`0x143913ae6`) and passes that same number to the base
+     `0x143750410` as the pass it registers in (`0x143750509..0x14375050e`, `0x1437ae450`). The
+     base also stores a priority (`0x1437ac5d3`, `[mgr + 0x24]`), the factory's fifth argument, and
+     a name pointer (`[mgr + 0x18]`, read as `[[type]]` from the type object the factory asks its
+     first argument for through slot 0, `0x143913a86..0x143913a89`, `0x143750442..0x14375044f`).
+   - Slot 2 of the pass-1 class, `0x143919f70`, calls each listed entity's slot 40 (`+0x140`) with
+     the update's delta (`0x143919fa8..0x143919fde`, or through `0x14390e5e0` at `0x14390e6e6`). The
+     pass-0, pass-2 and pass-3 classes call slots 37, 43 and 46 (`0x14391a064`, `0x143919f40`,
+     `0x143919eb1`).
+   - ServerRaceVehicleEntity (vtable `0x14218d068`): slot 52 (`+0x1a0`, qword `0x14218d208`) is
+     `0x1439931f0`, which calls the factory with priority 1 (`0x1439931f4`); the default wrapper
+     `0x143913a30`, used by many other classes, passes 10 (`0x143913a34`). `0x143916990(entity,
+     realm, pass)` makes the class's manager for a realm and pass through slot 52 when the class
+     table (slot 53) has none (`0x1439169b0..0x1439169de`). Slot 40 (`0x14218d1a8`) is
+     `0x144169760`, `jmp 0x143a150c0`, which builds an event carrying the delta and calls
+     `0x14397e210` for each component in `[entity + 0x1b0..+0x1b8]` (`0x143a1511c..0x143a15176`).
+     `0x14397e210` jumps to `0x14397bfe0`, which calls the component's slot 41 when bit 3 of the
+     record's `+8` is set (`0x14397c02a..0x14397c033`); ServerRaceVehicleComponent's slot 41
+     `0x1441c9e40` ends in the pull (section 2b item 8). INFERRED, not followed: that the entity
+     registers for realm 1, pass 1 (its init `0x144169540` calls `0x14391a7d0(this, 1)` at
+     `0x14416955f`, which derives pass masks from the component records' flags; the calls from there
+     to `0x143916990` were not read), and that the vehicle component's record has bit 3 of `+8`.
+   - Order within a pass: registration (`0x1437ae480`) appends `{priority, name hash, manager}` to a
+     pending vector at `[list + 0x58]`; the hash is `h = 5381; h = h * 33 ^ byte` over the name
+     (`0x1437ae498..0x1437ae4c1`). The pass runner `0x1437b2260` merges the pending entries into the
+     active vector `[list + 0x30]` in ascending (priority, hash) order (`0x1437af570`: binary search
+     `0x1437af5f1..0x1437af611`; insertion through `0x1437ab9a0`, whose compare at
+     `0x1437ab9f5..0x1437ab9ff` is the same), then calls every manager's slot 1 in vector order
+     (`0x1437b23c2..0x1437b23e3`) and every manager's slot 2 in vector order on the same thread
+     (`0x1437b249d..0x1437b24c6`).
+   - Priorities, realms and passes (`qmgr-getters.txt`; names RAN `qmgr.py`, `hashorder.py`): the
+     road query manager is priority 1, realm 1, pass 1 (`0x14469ceda..0x14469cefa`), name
+     "ServerRaceVehicleRoadDrivingQueryEntity", hash `0xc64ba5cd`. The drift (`0x144733f4a`),
+     physics (`0x14469ce3a`), draft (`0x144733eaa`), burnout (`0x144733d6a`) and donut
+     (`0x144733e0a`) query managers are priority 1, realm 1, pass 1 too, hashes `0x04cdb211`,
+     `0x0d895897`, `0x104cf719`, `0x648acf19` and `0xb3e62978`. The vehicle entity's manager is
+     priority 1; its name is INFERRED to be "ServerRaceVehicleEntity" (the class info `0x143023030`
+     is filled at run time; the string's only pointer is at `0x143022f88`, just before it), hash
+     `0x96256696`.
+   - So pass 1 runs the drift, physics, draft and burnout queries, then the vehicle entity's update
+     (the pull of this tick's chassis pose), then the donut and road driving queries.
+
+5. **What the four reads give for the road query's pose (INFERRED where marked).** In a server tick:
+   the samples received since the last tick are unpacked (the keyframed chassis gets the velocity
+   that reaches each sample in 1/30 s); the physics step moves the chassis (INFERRED: to the
+   sample); in pass 1 the drift, physics and burnout queries read the root pulled in the previous
+   tick, the vehicle entity pulls the chassis's pose, and the road driving and donut queries read
+   it. So the road query reads the pose of the samples applied in its own tick: no read lag. The
+   drift queries' one-tick lag that official drift chains reproduce (`Players::pose_at`, dt023 and
+   dc029) is the same mechanism read before the pull. On a tick with no new sample the road query
+   reads wherever the step left the chassis: on the last sample if the step keeps no velocity, one
+   step past it if it does (iv, NOT read).
 
 ## 3. Not traced, and why each still matters
 
@@ -370,7 +542,9 @@ userData nibble. None is read, so no server rule follows from 2b.
   vehicle component's slots 25 and 41 through the helper `0x1437a73b0` (section 2b item 8). If it runs
   every tick after the physics step and the chassis body moves in that step, the transform advances
   between samples; if it runs only when a sample sets the bodies, it is held, and its place against
-  pass 1 gives the lag.
+  pass 1 gives the lag. Round 27 (section 2c item 4): slot 41 runs in pass 1 of every simulation
+  tick, from the vehicle entity's update manager, after the physics step and before the road query
+  (registration links INFERRED as named there).
 - **What the body command does.** Taking a car queues body command `0x203` and leaving it `0x302`
   (`0x1441c9d65`, `0x1441c9e1d` through `0x143adaaa0`). The reader is `0x143ad72f0`, the first call of
   the sync loop (`0x143ad6fbe`): the command's low byte sets bit 2 or 3 of the body's pending word
@@ -453,7 +627,8 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   part of B.
 - Round 26b (section 2b items 5, 6 and 8): the keyframed route carries the body on between samples
   by the set's own velocity. The host's chassis is created Dynamic but its vehicle component
-  switches it to Keyframed at init when its userData nibble is `0x10` (not read); if so, the
+  switches it to Keyframed at init when its userData nibble is `0x10` (not read in round 26b; `0x10`
+  in round 27, section 2c item 2); if so, the
   keyframed route applies on the host (item 8). Read before item 8: the host's chassis in the
   57 player-car blueprints read is Dynamic, placed at each sample at once. So, if the userData
   nibble is not `0x10`, B is possible only through the host's own physics step moving the dynamic
@@ -461,8 +636,22 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   of item 8 is a second route. Revision 436700 moved one walk by its own velocity is about 9.90 to 9.96 m from the lane
   (round-19 plan section 3, CONSTRUCTED); that the host's step gives the chassis that velocity is
   not shown by anything read. No rule can be built from this yet.
-- So the row cannot meet the method decision through the pose rule as it is grounded today. A server
-  change would rest on a rule no address shows.
+- Round 27 (section 2c): the nibble is `0x10`, the chassis is keyframed after init, the unpack runs
+  before the physics step, and the road query reads the pose pulled in its own tick after that step:
+  explanation A's 'no read lag' is now TRACED except the two registration links named in section 2c
+  item 4. Through the real path with a constructed sighting on walk 436728 or 436729, the road
+  query would first read revision 436702 on the walk whose receive step first holds it: 436729 or
+  436730 (the capture cannot say, section 11.65 item 5), opening on 436736 or 436737 (the tracker
+  test's own counts, `mro_ep3_a_sighting_before_the_recorded_one_opens_on_the_official_walk`). If a
+  keyframed motion keeps its velocity on a step with no new sample (NOT read), the chassis on walk
+  436729 is one step past revision 436700, about 9.90 to 9.96 m from the lane (round-19 plan
+  section 3, CONSTRUCTED), inside 10 m, and the opening is 436736 either way.
+- None of that moves the case. The recorded sighting is delivered on walk 436732, the query starts
+  there, and every input from 436732 on is on the road above 70 mph, so it opens on 436739 under
+  any pose rule (`crates/server/src/pursuit/tracker/tests.rs`, the last assertion of
+  `mro_ep3_a_sighting_before_the_recorded_one_opens_on_the_official_walk`, RAN in round 27,
+  `lane-owalk/r27/test-mro-ep3.log`). What separates 436739 from 436733..436736 is the walk of the
+  sighting call no recording holds (section 11.65 items 1 and 2), not the pose rule.
 
 ## 6. Decision the remaining gap needs (for the owner)
 
@@ -477,16 +666,28 @@ here changes them. To let the case pass without a traced rule, a decision would 
    method 0; section 11.65 items 1 and 2) instead of `0x144699ab0` (lines 784-787), AND the fixture
    may supply the walk on which the host first read revision 436702 (436729, FITTED). The capture
    bounds when the host received or held revision 436702 to walk 436729 or 436730; a READ on walk
-   436729 fits only a read with zero lag (explanation A). Under the server's one-walk pose lag a
-   read on 436729 would need receipt on 436728, which the 75 ms acknowledgement floor excludes. The
-   sighting alone gives 436738; or
-2. the case stays failing until the schedule of the vehicle component's slot 41 (which pulls the
-   root, section 2b item 8), the chassis's userData nibble (which decides the switch to Keyframed),
-   the persistence of a keyframed motion's velocity in the step, and the place of the sample unpack
-   against the physics step are read, and the Mac chain's
-   step 4 stays blocked by it.
+   436729 fits only a read with zero lag (explanation A), which round 27 traced for the road query
+   (section 2c items 4 and 5; two registration links INFERRED). Under the server's one-walk pose lag
+   a read on 436729 would need receipt on 436728, which the 75 ms acknowledgement floor excludes.
+   The sighting alone gives 436738 under that lag; or
+2. the case stays failing, and the Mac chain's step 4 stays blocked by it. Round 27 read the four
+   items this option used to wait for (section 2c) except the persistence of a keyframed motion's
+   velocity in the hknp step; none of them can move the case, because the recorded input starts
+   the query on walk 436732 (section 5). Under this option the case can pass only on an input that
+   holds the sighting call, which no recording does.
 
 ## Not built
 
 No server or harness change. The fixture of the round-19 plan section 4(b) through the real path was
 not written: under today's pose rule it would assert 436738 and fail the official interval.
+
+Round 27, named and not built:
+- The road query's read lag. Section 2c gives the road driving query (and the donut query) the
+  pose pulled in its own tick; the server reads `Players::keyframed_pose_at`, one tick behind, in
+  `scoring::walk_road` and `scoring::walk_hooning`. The change would move every road-query input of
+  the pursuit cases and every donut input one walk earlier; it does not move won-outlaw-02-stage
+  (section 5). It needs the police story cases and the donut cases run on it.
+- The drift, physics, draft and burnout queries read before the pull (section 2c item 4), which
+  agrees with the one-tick lag `Players::pose_at` and `keyframed_pose_at` carry for them today.
+- The persistence of a keyframed motion's velocity on a step with no new sample (hknp step, not
+  read) decides whether the road read on such a walk is the last sample or one step past it.
