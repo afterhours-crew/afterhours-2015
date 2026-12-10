@@ -55,9 +55,14 @@ fn installed_speed01_fork_9_reads_both_branches_and_the_threshold() {
         MEMBERS.map(|m| m.trim_start_matches(MESSAGES).to_owned())
     );
     // OBSERVED spike-easy 984132: the lost at-or-above member is flat 395.
+    // INFERRED (the add's bits hold 395, not traced): spike-easy 984132's
+    // add is the lost at-or-above member, flat 395.
     assert_eq!(name(plan.members[3]).1, 395);
     assert_eq!(plan.threshold, 100_000);
     assert_eq!(plan.objective, OBJ4);
+    // The delay is the caller's input (`fork` above): its duration is read
+    // by `objective_delays`, its objective is checked by the reader to
+    // activate `Obj4` (a wrong one is refused, the test below).
     assert_eq!(
         (plan.delay.objective, plan.delay.duration),
         (OBJ04_DELAY, Duration::from_secs(5))
@@ -123,6 +128,26 @@ fn installed_speed01_fork_9_refuses_swapped_branches() {
         assert!(
             index.result_fork_messages(swapped, delay).is_err(),
             "{swapped:?}"
+        );
+    }
+}
+
+/// A delay whose completion does not activate `Obj4` is refused: `Obj2`
+/// (whose completion activates `Obj04 Delay`, not `Obj4`) and `Obj4`
+/// itself. The installed `Obj04 Delay` is accepted (the tests above).
+#[test]
+fn installed_speed01_fork_9_refuses_a_delay_that_does_not_activate_obj4() {
+    let Some(mut index) = open() else {
+        return;
+    };
+    for objective in [OBJ2, OBJ4] {
+        let wrong = Delay {
+            objective,
+            duration: Duration::from_secs(7),
+        };
+        assert!(
+            index.result_fork_messages(MEMBERS, wrong).is_err(),
+            "{objective}"
         );
     }
 }

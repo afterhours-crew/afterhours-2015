@@ -296,17 +296,21 @@ case fixup and the round 25 fixup):
     979138 to 990000): after the result row, no progression RPC until 984132; the progression
     object has two LOGIC entries at 980131 (events [2] and [86], not decoded). From 980131 to
     983459 the other host rows hold sub-level 169 s49 m0 (each answered by the client's s49 m1),
-    s46 m4 at 981232 and object deletions. Row 984132 holds, in this order, s27 m0 (progression 408, `00000`), s106 m2
-    (sub-level 169, 37 bits `1000000000001000110001011000000000100`, the add of flat 395) and s18
-    m2 (progression 408, `00000`). No creation or deletion is in that row. The client reads the
-    message at 1007218 (s106 m3 on sub-level 169 with participant 362, 31 bits
-    `1000000000001000110001011110000`); the host answers s104 m1 and s105 m0 on sub-level 224 at
-    1007330.
+    s46 m4 at 981232 and object deletions. Row 984132 (lines 20166-20168) holds, in this order,
+    s27 m0 (progression 408, `00000`), s106 m2 (sub-level 169, 37 bits
+    `1000000000001000110001011000000000100`) and s18 m2 (progression 408, `00000`). INFERRED, not
+    traced: the add is flat 395 (`..._lost_highrep_01`), because its bits hold `110001011` (395).
+    No creation or deletion is in that row. The client reads the message at 1007218 (line 20303,
+    s106 m3 on sub-level 169 with participant 362, 31 bits `1000000000001000110001011110000`).
+    The host row 1007330 (lines 20304-20307) is, in this order: s104 m1 (sub-level 224,
+    `00000`), s53 m1 (224, participant 362, `00000`), s105 m0 (224, `00000`) and s6 m0 (224,
+    participant 362, 37 bits `0000000000000000000000000000000000011`).
   - Open: the harness's saves reach the sprint below 100,000 total REP (`won-sprint-001-nar-third`
     commits a total of 65,483, server.log `owned reputation credit committed ... total=65483
     level=4`, round 25 receipt). At that REP the installed fork picks the lost below member
-    (`..._lost_lowrep_01`), which no official row shows. The official 984132 row was recorded at
-    REP level 7, above 100,000. So the third-place case cannot show the official row without a
+    (`..._lost_lowrep_01`), which no official row shows. INFERRED (as for the circuit above: the
+    unlock row and the installed level thresholds): the official 984132 row was recorded at REP
+    level 7, above 100,000. So the third-place case cannot show the official row without a
     case that reaches the sprint at or above 100,000.
   - Not built: the session sender. It has to record the branch at the sprint's result (the gate
     state), run `Obj04 Delay` only when the branch and the REP pick the lost at-or-above member,

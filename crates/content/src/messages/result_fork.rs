@@ -26,13 +26,25 @@
 //! input is `delayedobjectiveisactive` #24 over `Obj4` (slim:381-382): the
 //! installed fallback that sends it when `Obj4` has been active for the
 //! prefab's delay with no member stored.
-//! OBSERVED, official spike-easy (world ms, scratch
-//! `lane-fork/probes/official-979-990.txt`): after the sprint's 3rd place
-//! (result row 979138), `Obj04 Delay`'s expiry row 984132 holds s27 m0
-//! (progression), s106 m2 (sub-level 169, the message add) and s18 m2
-//! (progression), the add carrying `..._lost_highrep_01` (flat 395); the
-//! client reads it at 1007218 (s106 m3) and the host answers s104 m1 and
-//! s105 m0 (sub-level 224) at 1007330.
+//! READ, the delay: `Obj4`'s Active input is exactly `Obj04 Delay`'s
+//! Completed; the reader checks it and refuses a delay whose completion
+//! does not activate the fork's objective.
+//! OBSERVED, official spike-easy (world ms, families-evidence
+//! `tl-spike-easy-all.txt` lines 20155-20168 and 20303-20307, extract in
+//! scratch `lane-fork/probes/official-979-990.txt`): after the sprint's 3rd
+//! place (result row 979138), `Obj04 Delay`'s expiry row 984132 holds, in
+//! this order, s27 m0 (progression 408, 00000), s106 m2 (sub-level 169, 37
+//! bits 1000000000001000110001011000000000100, the message add) and s18 m2
+//! (progression 408, 00000). INFERRED, not traced: the add carries
+//! `..._lost_highrep_01`, because its bits hold 110001011 (395, that
+//! message's flat number). The client reads it at 1007218 (s106 m3,
+//! sub-level 169, participant 362, 31 bits 1000000000001000110001011110000)
+//! and the host row 1007330 is, in this order, s104 m1 (224, 00000), s53 m1
+//! (224, participant 362, 00000), s105 m0 (224, 00000) and s6 m0 (224,
+//! participant 362, 37 bits 0000000000000000000000000000000000011).
+//! INFERRED: the session was at REP level 7, above 100,000 total REP (from
+//! the unlock row and the installed level thresholds; no REP value is in
+//! these rows).
 use super::conditional::*;
 use super::result_latch::Latched;
 use super::*;
@@ -77,7 +89,8 @@ pub struct ResultFork {
     /// The installed fallback of the won at-or-above member: sent once the
     /// objective has been active this long with no member stored.
     pub fallback: Duration,
-    /// The delay objective whose completion activates `objective`.
+    /// The delay objective whose completion activates `objective` (the
+    /// objective's Active input is exactly its Completed; checked).
     pub delay: Delay,
 }
 
@@ -107,9 +120,12 @@ impl ResultFork {
             Branch::Lost => self.members[2 + above],
         }
     }
-    /// The member the server sends: only the lost at-or-above member, the
-    /// one an official row shows (spike-easy 984132, flat 395). Every other
-    /// member is held (None): no official recording sends it.
+    /// The member an official row shows: only the lost at-or-above member
+    /// (spike-easy 984132, flat 395, INFERRED from the add's bits). None for
+    /// every other member: no official recording sends it. A decision was
+    /// made (d8, round 26): the session sends [`Self::installed`] for every
+    /// branch and REP side, and a member this returns None for is labelled
+    /// INSTALLED-ONLY wherever it is asserted.
     pub fn built(&self, branch: Branch, rep: i32) -> Option<u32> {
         (branch == Branch::Lost && rep >= self.threshold).then_some(self.members[3])
     }
@@ -118,8 +134,11 @@ impl ResultFork {
 impl AssetIndex {
     /// Resolve one won-or-lost-and-REP fork from its four member assets
     /// (won below, won at or above, lost below, lost at or above), with the
-    /// delay objective whose completion activates their objective; any
-    /// other wiring is refused.
+    /// delay objective whose completion activates their objective. Refused:
+    /// members in another order, a delay whose Completed is not exactly the
+    /// objective's Active input, and the other wiring the reader checks
+    /// (gates, filters, threshold, fallback). The delay's duration is the
+    /// caller's (`objective_delays`) and is not checked here.
     pub fn result_fork_messages(
         &mut self,
         selected: [&str; 4],
@@ -131,6 +150,8 @@ impl AssetIndex {
         {
             return Err(bad("result fork selection"));
         }
+        let ports = &self.identity.progression.ports;
+        let activation = (ports["active"], ports["completed"]);
         self.with_result_graph(|graph, context| {
             read(
                 graph,
@@ -140,7 +161,7 @@ impl AssetIndex {
                 context.stable,
                 &context.aliases,
                 selected,
-                delay,
+                (delay, activation),
             )
         })
     }
@@ -155,7 +176,7 @@ fn read<S: Source>(
     stable: u32,
     aliases: &BTreeMap<Site, Site>,
     selected: [&str; 4],
-    delay: Delay,
+    (delay, (active, completed)): (Delay, (u32, u32)),
 ) -> Result<ResultFork, Error> {
     let Group {
         senders,
@@ -168,6 +189,15 @@ fn read<S: Source>(
     check(
         objective_id != delay.objective,
         "result fork delay is its own objective",
+    )?;
+    // The objective's Active input is exactly the delay objective's
+    // Completed: the delay's completion activates it.
+    let activator = g.input(&objective, active)?;
+    check(
+        activator.port == completed
+            && g.object(&activator.site)?.class == "RaceObjectiveEntityData"
+            && crate::chapter_notifications::stable(g, stable, &activator.site)? == delay.objective,
+        "result fork delay does not activate its objective",
     )?;
     // The won at-or-above member: an Or of the won latch and the
     // `delayedobjectiveisactive` fallback over the objective.
