@@ -139,7 +139,12 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
    `0x14378e432`, `0x143ab5d31`, `0x143b0d546`, `0x143b1dc23`, `0x143950cd9`, `0x1439df4ce`,
    `d0-sites-core.txt`, `d0-sites-phys.txt`) are calls on objects that are not this entity (a state
    field at `+0x68`, where this entity holds a vtable pointer; physics-side objects; float
-   results), and the rest were not read. The caller of the vehicle entity's slot 26 is still NOT found.
+   results), and the rest were not read. Tail jumps `jmp [reg + 0xd0]` were scanned too (RAN
+   `scan_jd0.py`, 23 sites, `scan_jd0.txt`); of the three read (`jd0-sites.txt`), `0x143a1617c`
+   forwards ServerCharacterEntity's interface slot (vtable `0x142046d08`) to its `[+0x60]` object,
+   `0x1439951ce` jumps through an object at `[rbx + 0x1e0]` in ServerVehicleEntity code, and
+   `0x1437a73ba` sits in bytes r2 does not decode as code; the other 20 were not read. The caller
+   of the vehicle entity's slot 26 is still NOT found.
 2. **Bit 22 of the entity's `+0x18` (TRACED sites, INFERRED value).** The one setter that names it,
    `0x1437a8150`, sets it with `dl = 1` (`0x1437a8157`) or clears it with `dl = 0` (`0x1437a8167`)
    and tail-calls `+0xf8`. Its callers (`xref-bit22.txt`, `fstart-bit22.txt`) are the init (slot
