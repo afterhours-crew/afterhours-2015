@@ -313,6 +313,11 @@ impl Save {
         )
     }
 
+    /// The account worker on this save, for a connection's Items exchanges.
+    pub(super) fn profile(&self) -> crate::net::items::Profile {
+        self.profile.clone()
+    }
+
     /// Commit one queued story request as the account worker does and
     /// return the new committed view.
     pub(super) fn commit(&self, request: &Request) -> Arc<crate::persistent::Loaded> {

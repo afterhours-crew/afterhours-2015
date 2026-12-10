@@ -132,6 +132,28 @@ pub(in crate::net) struct Request {
     pub progression: Arc<crate::progression::Content>,
     pub action: Action,
 }
+impl Request {
+    /// A timer Delay objective's expiry completion (`advance_objective_timers`
+    /// queues `Complete` or `CompleteAndInvite` for a timed objective of the
+    /// progression, plain, opener-gated or REP-level-gated). The connection
+    /// takes it while Items notifications are still queued or in flight
+    /// (`Exchanges::start`): OBSERVED official spike-easy (world time), the
+    /// level-10 crossing's nine Items files start at 1,581.509, 1,581.837,
+    /// 1,582.138, 1,582.438, 1,582.739, 1,583.038, 1,583.349, 1,583.639 and
+    /// 1,583.939 s, and `ThreadStartDelay`'s completion (s253 m2) leaves at
+    /// 1,582.541 s in the frame of the fourth file's blocks, 960 ms after
+    /// the level call, with five files still to start.
+    pub(in crate::net) fn timer_completion(&self) -> bool {
+        match self.action {
+            Action::Complete { objective } | Action::CompleteAndInvite { objective, .. } => self
+                .progression
+                .timer_definitions()
+                .iter()
+                .any(|delay| delay.objective == objective),
+            _ => false,
+        }
+    }
+}
 #[derive(Clone)]
 pub(in crate::net) struct Committed {
     pub loaded: Arc<crate::persistent::Loaded>,

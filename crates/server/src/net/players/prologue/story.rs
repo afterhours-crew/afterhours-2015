@@ -117,6 +117,25 @@ impl PlayerListener {
         }
         self.story_pending.pop_front()
     }
+    /// The next story request when it is a timer Delay completion
+    /// ([`crate::net::items::story::Request::timer_completion`]), which the
+    /// connection takes while Items notifications are still queued or in
+    /// flight. Only the queue's head: a timer completion never passes an
+    /// earlier request.
+    pub(in crate::net) fn take_timer_story(&mut self) -> Option<Request> {
+        if !self.outbound.entries.is_empty() || !self.outbound.sections.is_empty() {
+            return None;
+        }
+        if self
+            .story_pending
+            .front()
+            .is_some_and(Request::timer_completion)
+        {
+            self.story_pending.pop_front()
+        } else {
+            None
+        }
+    }
     pub(in crate::net::players) fn committed_progression_calls(
         &self,
         content: &crate::progression::Content,

@@ -1144,6 +1144,11 @@ pub(super) struct Exchanges {
     award_delivery: Option<(AwardRequest, Credited)>,
     story: JoinSet<(story::Request, Result<story::Committed, Error>)>,
     story_delivery: Option<(story::Request, story::Committed)>,
+    /// The held commit is a timer Delay completion that carried no Items
+    /// notification of its own: it is announced while earlier Items
+    /// notifications are still queued or in flight
+    /// ([`story::Request::timer_completion`]).
+    story_past_items: bool,
     /// The first Items notification of an announced commit waits for the
     /// session to hold the commit's calls (`announce`): everything the
     /// listener produced before this barrier, since this clock time.
@@ -1174,6 +1179,7 @@ impl Exchanges {
             award_delivery: None,
             story: JoinSet::new(),
             story_delivery: None,
+            story_past_items: false,
             announced: None,
             pending: [None, None],
             started: [None, None],
@@ -1198,6 +1204,27 @@ impl Exchanges {
             || !self.garage.is_empty()
             || !self.story.is_empty()
     }
+    /// No Items notification is queued, waiting on a request handler or in
+    /// flight.
+    fn items_idle(&self) -> bool {
+        self.pending.iter().all(Option::is_none)
+            && self.started.iter().all(Option::is_none)
+            && self.notifications.is_empty()
+    }
+    fn spawn_story(&mut self, request: story::Request, utc: Timestamp) {
+        if let Some(profile) = self.profile.clone() {
+            self.story.spawn(async move {
+                let result = profile.story(&request, utc).await;
+                (request, result)
+            });
+        } else {
+            warn!(
+                connection = self.connection,
+                "story persistence service not configured"
+            );
+            self.failed = true;
+        }
+    }
     pub(super) fn start(&mut self, listener: &mut PlayerListener, now: u64, utc: Timestamp) {
         if self.award_delivery.is_some() {
             self.failed = !self.publish_award(listener);
@@ -1205,9 +1232,7 @@ impl Exchanges {
                 return;
             }
         }
-        if self.pending.iter().all(Option::is_none)
-            && self.started.iter().all(Option::is_none)
-            && self.notifications.is_empty()
+        if (self.items_idle() || self.story_past_items)
             && let Some((request, committed)) = &self.story_delivery
             // A commit whose world moment has not come (a result delay's
             // expiry before its deadline, an opening sprint's result
@@ -1220,6 +1245,7 @@ impl Exchanges {
                     // was announced (`announced_first`). The first one's
                     // file is queued behind the announcement's calls
                     // (`announce`); the others follow it one at a time.
+                    self.story_past_items = false;
                     if let Some((_, committed)) = self.story_delivery.take() {
                         if !committed.notifications.is_empty() {
                             self.announced = Some((listener.outbound.barrier(), now));
@@ -1270,27 +1296,20 @@ impl Exchanges {
         if self.failed {
             return;
         }
-        if self.working()
-            || self.story_delivery.is_some()
-            || self.pending.iter().any(Option::is_some)
-            || self.started.iter().any(Option::is_some)
-            || !self.notifications.is_empty()
-        {
+        if self.working() || self.story_delivery.is_some() {
+            return;
+        }
+        if !self.items_idle() {
+            // A timer Delay completion does not wait for Items
+            // notifications (`story::Request::timer_completion`); every
+            // other request does.
+            if let Some(request) = listener.take_timer_story() {
+                self.spawn_story(request, utc);
+            }
             return;
         }
         if let Some(request) = listener.take_story() {
-            if let Some(profile) = self.profile.clone() {
-                self.story.spawn(async move {
-                    let result = profile.story(&request, utc).await;
-                    (request, result)
-                });
-            } else {
-                warn!(
-                    connection = self.connection,
-                    "story persistence service not configured"
-                );
-                self.failed = true;
-            }
+            self.spawn_story(request, utc);
             return;
         }
         if let Some(request) = listener.take_equipment() {
@@ -1537,6 +1556,8 @@ impl Exchanges {
                     // before the world applies the commit; a main objective
                     // completion's offers follow its announced world state
                     // (`announced_first`).
+                    self.story_past_items =
+                        request.timer_completion() && committed.notifications.is_empty();
                     if !announced_first(&request, &committed) {
                         self.notifications.extend(
                             std::mem::take(&mut committed.notifications)
