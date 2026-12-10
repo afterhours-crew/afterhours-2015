@@ -24,7 +24,7 @@ host, and does the road query read it one walk behind the sample?
   vehicle entity's virtual slot 26 hands the first body's transform (that body virtual `+0x168`
   returns the pose is INFERRED) to the generic setter, which copies it into the root slot only when
   bit 22 of the entity's `+0x18` is clear (TRACED, section 2 item 7; whether that bit is clear for
-  this entity was NOT read). What calls that slot, and when, was NOT found, nor whether the body moves in a physics
+  this entity was NOT read). What calls that slot, and when, was NOT found in round 26 (see the round 26b bullet below), nor whether the body moves in a physics
   step. So the question is narrowed, not settled: "the transform advances between samples"
   (explanation B of the round-19 plan) is excluded for the listener route, still possible through
   that pull, and the lag of the read (zero or one walk) is still open.
@@ -34,9 +34,11 @@ host, and does the road query read it one walk behind the sample?
   toward a near sample but places any other body at once, and its `+0x168` returns the body's
   transform (TRACED for that class); and in all 57 player-car blueprints read, the host creates only the chassis
   body whose MotionType is Dynamic (READ data, INFERRED realm mapping), so the host places the
-  chassis at each sample at once. Who calls slot 26, where the unpack runs against the physics step
-  and what velocity the dynamic chassis has between samples are NOT read, so the question is still
-  not settled.
+  chassis at each sample at once, unless the vehicle component's init switches it to Keyframed,
+  which it does when the chassis's userData nibble is `0x10` (TRACED chain, nibble not read; item
+  8). The root is pulled by the vehicle component's slots 25 (init) and 41 (item 8). Who calls slot
+  41, where the unpack runs against the physics step and the userData nibble are NOT read, so the
+  question is still not settled.
 - So no change of the server's pose rule (`Players::keyframed_pose_at`,
   `crates/world/src/replication/players/vehicles.rs`, read by `scoring::walk_road`) is grounded by
   this trace, and none was made.
@@ -101,7 +103,7 @@ host, and does the road query read it one walk behind the sample?
    listener at `0x143ad7105`); the chassis body's class was not identified, so it was not traced on that class (round 26b traced it for class RigidBody, section 2b item 5).
    That `[entity + 0x60]` is this component is INFERRED: slot 28
    (`0x14416a390`) calls the component setter `0x143ae9e90` on the same field. So the root follows
-   the chassis body whenever slot 26 runs and bit 22 is clear. Its callers were not found: the `+0xd0` calls read in the
+   the chassis body whenever slot 26 runs and bit 22 is clear. Its callers were not found in round 26 (round 26b: section 2b item 8): the `+0xd0` calls read in the
    physics component manager (`0x143ae8922`, `0x143ae9515`, `0x143ae6bda`) and the entity core
    (`0x14391e4fb`) are made on components, not on the entity.
 
@@ -143,8 +145,9 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
    `scan_jd0.py`, 23 sites, `scan_jd0.txt`); of the three read (`jd0-sites.txt`), `0x143a1617c`
    forwards ServerCharacterEntity's interface slot (vtable `0x142046d08`) to its `[+0x60]` object,
    `0x1439951ce` jumps through an object at `[rbx + 0x1e0]` in ServerVehicleEntity code, and
-   `0x1437a73ba` sits in bytes r2 does not decode as code; the other 20 were not read. The caller
-   of the vehicle entity's slot 26 is still NOT found.
+   `0x1437a73ba` is the tail jump of the component helper `0x1437a73b0` (a first listing started
+   mid-instruction and was misread as not code); the other 20 were not read. That helper is the
+   caller of the vehicle entity's slot 26 (item 8).
 2. **Bit 22 of the entity's `+0x18` (TRACED sites, INFERRED value).** The one setter that names it,
    `0x1437a8150`, sets it with `dl = 1` (`0x1437a8157`) or clears it with `dl = 0` (`0x1437a8167`)
    and tail-calls `+0xf8`. Its callers (`xref-bit22.txt`, `fstart-bit22.txt`) are the init (slot
@@ -248,7 +251,8 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
    - For a dynamic body the set's flag `0x4` test fails (INFERRED: hknp marks only keyframed
      motions so), so a movement sample places the chassis at once through `0x144a68a60` and leaves
      its velocity as it was. The keyframed route of item 5 is the client-realm body's, not the
-     host's. Between samples the host's physics step moves the dynamic chassis by whatever velocity
+     host's at creation (but see item 8: the vehicle component switches the chassis to Keyframed at
+     init when its userData nibble is `0x10`). Between samples the host's physics step moves the dynamic chassis by whatever velocity
      and forces the host's own simulation gives it; the sample's velocity, which the unpack writes
      to the vehicle component's `+0x3a0` (`0x1441ca366`), was not found applied to the body: its two
      readers in `0x1441c0000..0x1441d0000` copy it into another state block (`0x1441c0400..0x1441c0452`)
@@ -273,15 +277,55 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
    calls the unpack was NOT found in `0x14402c000..0x144040000`, so where the sample is applied
    against the physics step and pass 1 is still not read.
 
+8. **Who pulls the root, and the chassis switched to Keyframed at init (TRACED chain; two
+   conditions NOT read).**
+   - `0x1437a73b0` is a component helper: `mov rax, [rcx + 8]; mov rcx, [rax]; mov rax, [rcx]; jmp
+     [rax + 0xd0]`. A component's `+8` is its owner's block `T` (`0x1437a8542..0x1437a8555`) and
+     `[T]` is the owner itself (the allocator stores the new object there, `0x1437a4fc8..0x1437a4fd7`),
+     so the helper calls the owner entity's slot 26, the pull of item 7. Its callers (RAN `xref.py`,
+     `xref-1437a73b0.txt`): ServerRaceVehicleComponent's slot 25 `0x1441c9f70` (at `0x1441ca20e`) and
+     slot 41 `0x1441c9e40` (tail jump at `0x1441c9e84`), and `0x143983b93`, `0x1439e5e79`,
+     `0x1439e6be4`, `0x1438fbff3`, `0x1438fc05f`, `0x1441a8513`, `0x1441a8543` (not read). This is the
+     caller of slot 26 that the scans of item 1 missed: a tail jump through `+0xd0` inside a helper.
+   - Slot 25 (`0x1441c9f70`, `slot25-1441c9f70.txt`) sets the chassis body through `0x143adc1b0`
+     with flag 0 (`0x1441ca1e9..0x1441ca206`), pulls the root (`0x1441ca20e`), ORs 3 into the bytes
+     `+0x440` and `+0x441` (`0x1441ca213`, `0x1441ca21a`) and calls `0x1441caa90` with the physics
+     component `[this + 0x408]` and 1 (`0x1441ca235..0x1441ca24a`). The entity's init helper
+     `0x14391de80` calls slot 25 (`+0xc8`) of each component whose record has bit 8 of `+4`
+     (`0x14391dea2..0x14391deb7`), and ServerRaceVehicleEntity's init calls that helper
+     (`0x144169555`); that the vehicle component's record has the bit is INFERRED.
+   - `0x1441caa90` (`motionswitch-fn.txt`) copies the chassis's userData (body `+0x2c8`) into the
+     body record's `+0x88` (`0x1441caab9..0x1441cab0a`). When that userData's nibble
+     (`(dword [+4]) & 0xf0`) is `0x10` and body `+0x228` is not 1, it queues a motion-type command
+     through `0x143adb8c0` (`0x1441cab12..0x1441cab9f`): motion 2 when its second argument is set
+     (as slot 25 passes), otherwise 3. RigidBody `+0x228` (`0x143ad0ea0`) returns 1 for record flag
+     `0x1`, 2 for flag `0x4` and 3 otherwise, which makes `0x4` the keyframed flag (TRACED, replacing
+     the Havok reading of item 5). `0x143adb8c0` queues `0x405` for 2 and `0x504` for 3; the reader
+     `0x143ad72f0` turns them into pending bits 5 and 4 (`0x143ad73b9..0x143ad7402`) and calls body
+     `+0x230` with 2 for bit 5 and with 3 for bit 4 (`0x143ad74bd..0x143ad74eb`,
+     `0x143ad7470..0x143ad749e`). RigidBody `+0x230` jumps to `0x143adb3f0`, not read; that it sets
+     the motion type is INFERRED from `+0x228`.
+   - So, if the chassis's userData nibble is `0x10` (not read), the host's chassis, created Dynamic
+     (item 6), is switched to Keyframed when the vehicle component's slot 25 runs at the entity's
+     init, and item 5's keyframed route applies to the host: a movement sample within about 3.98 m
+     sets the velocity that moves the chassis to it in the next physics step, and, if a keyframed
+     motion keeps its velocity across steps (INFERRED, not traced in the step), it moves on by that
+     velocity until the next sample.
+   - Slot 41 (`0x1441c9e40`) decrements the byte `+0x441` (floored at 0), calls `this +0xe0` and,
+     when that returns 0, `0x14391aa00(this, 0)`, then tail-jumps to the pull (`0x1441c9e45..0x1441c9e84`).
+     Who calls slot 41, and when against the physics step and pass 1, was NOT found: its only
+     reference is the vtable qword `0x142198650`, and the `call [reg + 0x148]` site read
+     (`0x14390d5b8`) uses a result, which slot 41 does not give.
+
 **What 2b settles and what it does not.** The slot index is fixed, so the lag question is only
-about schedules. On the host the chassis is a Dynamic RigidBody (item 6), so a movement sample is
-placed at once and the body's pose read (`+0x168`) returns it from then until the host's next
-physics step moves it. Whether that step moves it, and how far, depends on the body's velocity on
-the host, whose source was not read. When the root slot shows it depends on slot 26's caller, not
-found, and on where the unpack runs against the physics step (`0x143af10e0`, between pass 0 and
-pass 1 of `0x14391dd40`; that the unpack runs in the per-connection update before the level update
-is INFERRED from the round-19 plan, section 1.1). So 2b does not give a walk count, and no server
-rule follows from it.
+about schedules. The root is pulled from the chassis by the vehicle entity's slot 26, which the
+vehicle component calls at init (slot 25) and from its slot 41 (item 8). The chassis is created
+Dynamic (item 6) and switched to Keyframed at init when its userData nibble is `0x10` (item 8, not
+read); if it is, a near sample is reached in the physics step after the unpack and the chassis keeps
+moving by that velocity between samples (explanation B, INFERRED persistence). The walk count still
+needs: who calls the vehicle component's slot 41 and when (against the physics step `0x143af10e0`
+and pass 1 of `0x14391dd40`), where the unpack runs against the physics step (item 7), and the
+userData nibble. None is read, so no server rule follows from 2b.
 
 ## 3. Not traced, and why each still matters
 
@@ -295,7 +339,8 @@ rule follows from it.
   and, by the round-26 review, `0x1437a8681` (in the component setter `0x1437a8630`, which reads the
   root byte and does not write the root slot). Not read in round 26: `0x1436e70f8`, `0x1437f7906`
   and `0x1438ff56e`; round 26b read them (section 2b item 4), and none writes this vehicle's root.
-  Who calls the vehicle entity's slot 26 was not found (section 2b item 1). If it runs
+  Who calls the vehicle entity's slot 26 was not found in round 26; round 26b found it: the
+  vehicle component's slots 25 and 41 through the helper `0x1437a73b0` (section 2b item 8). If it runs
   every tick after the physics step and the chassis body moves in that step, the transform advances
   between samples; if it runs only when a sample sets the bodies, it is held, and its place against
   pass 1 gives the lag.
@@ -377,8 +422,10 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   not started on zeros), D (the lane distance of revision 436700) and B through the pull of section 2 item 7 (traced as
   far as the body; its schedule and the body's motion are not). This round excludes only the listener
   part of B.
-- Round 26b (section 2b items 5 and 6): the keyframed route, which would carry the body on between
-  samples by the set's own velocity, belongs to the client-realm body; the host's chassis in the
+- Round 26b (section 2b items 5, 6 and 8): the keyframed route carries the body on between samples
+  by the set's own velocity. The host's chassis is created Dynamic but its vehicle component
+  switches it to Keyframed at init when its userData nibble is `0x10` (not read); if so, the
+  keyframed route applies on the host (item 8). Read before item 8: the host's chassis in the
   57 player-car blueprints read is Dynamic, placed at each sample at once. B is therefore possible only through the
   host's own physics step moving the dynamic chassis between samples, whose velocity source was not
   read. Revision 436700 moved one walk by its own velocity is about 9.90 to 9.96 m from the lane
@@ -403,8 +450,9 @@ here changes them. To let the case pass without a traced rule, a decision would 
    436729 fits only a read with zero lag (explanation A). Under the server's one-walk pose lag a
    read on 436729 would need receipt on 436728, which the 75 ms acknowledgement floor excludes. The
    sighting alone gives 436738; or
-2. the case stays failing until the caller of the vehicle entity's slot 26, the velocity of the
-   host's dynamic chassis between samples (section 2b item 6) and the place of the sample unpack
+2. the case stays failing until the schedule of the vehicle component's slot 41 (which pulls the
+   root, section 2b item 8), the chassis's userData nibble (which decides the switch to Keyframed),
+   the persistence of a keyframed motion's velocity in the step, and the place of the sample unpack
    against the physics step are read, and the Mac chain's
    step 4 stays blocked by it.
 
