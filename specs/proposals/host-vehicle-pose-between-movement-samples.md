@@ -20,10 +20,12 @@ host, and does the road query read it one walk behind the sample?
 - The route by which a physics step writes a body's pose back into its component is switched off for
   the host's race vehicle (TRACED, section 2). A physics step therefore cannot move the racer's car
   entity between two samples through the body listener.
-- What writes the entity's root transform slot (the slot the road query reads) was NOT found. So the
-  question is narrowed, not settled: "the transform advances between samples" (explanation B of the
-  round-19 plan) is excluded for the listener route only, and the lag of the read (zero or one walk)
-  is still open.
+- One writer of the entity's root transform slot (the slot the road query reads) was found: the
+  vehicle entity's virtual slot 26 copies the first body's pose into the root slot (TRACED, section
+  2 item 7). What calls that slot, and when, was NOT found, nor whether the body moves in a physics
+  step. So the question is narrowed, not settled: "the transform advances between samples"
+  (explanation B of the round-19 plan) is excluded for the listener route, still possible through
+  that pull, and the lag of the read (zero or one walk) is still open.
 - So no change of the server's pose rule (`Players::keyframed_pose_at`,
   `crates/world/src/replication/players/vehicles.rs`, read by `scoring::walk_road`) is grounded by
   this trace, and none was made.
@@ -66,16 +68,30 @@ host, and does the road query read it one walk behind the sample?
    (`+0xe8`) `0x1437a6470` and slot 30 (`+0xf0`) `ret 0` (`0x1437a85b1..0x1437a85f4`). The unpack's own
    call writes an identity local transform for the vehicle component (`0x1441cace0` -> `0x1437a8530`)
    and does not write the root slot.
+7. The root slot is written by the generic setter `0x143920200`: unless bit 22 of the entity's
+   `+0x18` is set (then it tail-calls `+0xf0`, `ret 0` for this entity), it copies the matrix into
+   slot `byte [T + 0xa]` of `T = [entity + 0x38]` (`0x143920228..0x143920263`) and, when bit 3 is set,
+   notifies through `+0xe0`. `0x143917fc0` jumps to it with `r8 = 0`. The vehicle entity's slot 26
+   (`+0xd0`, `0x144168ef0`, pointer at `0x14218d138`) asks the component at `[entity + 0x60]` for its
+   transform through `+0x118` and calls `0x143917fc0` with it (`0x144168ef8..0x144168f12`). For
+   `ServerRaceVehiclePhysicsComponent` `+0x118` is slot 35, `0x143ae4b30`, which reads the transform
+   of the component's first body (`[this + 0x30]` handle 0) through body virtual `+0x168`
+   (`0x143ae4b3a..0x143ae4b7c`). That `[entity + 0x60]` is this component is INFERRED: slot 28
+   (`0x14416a390`) calls the component setter `0x143ae9e90` on the same field. So the root follows
+   the chassis body whenever slot 26 runs. Its callers were not found: the `+0xd0` calls read in the
+   physics component manager (`0x143ae8922`, `0x143ae9515`, `0x143ae6bda`) and the entity core
+   (`0x14391e4fb`) are made on components, not on the entity.
 
 ## 3. Not traced, and why each still matters
 
-- **Who writes the root slot.** The road query reads rows 0, 2 and 3 of slot `byte [T + 0xa]` of
-  `T = [entity + 0x38]` (`0x1446a0bc8..0x1446a0c28`). Readers of that slot were found in the vehicle
-  entity (`0x14416978f..0x1441697e9`) and the entity core (`0x1437a9249`, `0x1437a8caa`); no writer for
-  this entity was found. A byte-pattern scan (`rootslot_scan.py`, 106 sites) was not read through. If
-  some per-tick pass pulls the root from the chassis body, and the body moves in the physics step,
-  the transform would advance between samples after all; if the root comes only from the sample, it
-  is held.
+- **When the root is pulled.** The road query reads rows 0, 2 and 3 of slot `byte [T + 0xa]` of
+  `T = [entity + 0x38]` (`0x1446a0bc8..0x1446a0c28`). The writer scan (`rootwrite_scan.py`, seven
+  sites) gave the setters `0x143920200` (item 7), `0x14390fb79..0x14390fbb5` (its function not identified) and `0x143aeab61..0x143aeab98`
+  (the latter in `0x143aeaac0`, reached only from `PhysicsProxyEntity`'s slot 25 `0x143aea350`);
+  the other four were not read. Who calls the vehicle entity's slot 26 was not found. If it runs
+  every tick after the physics step and the chassis body moves in that step, the transform advances
+  between samples; if it runs only when a sample sets the bodies, it is held, and its place against
+  pass 1 gives the lag.
 - **What the body command does.** Taking a car queues body command `0x203` and leaving it `0x302`
   (`0x1441c9d65`, `0x1441c9e1d` through `0x143adaaa0`). The reader is `0x143ad72f0`, the first call of
   the sync loop (`0x143ad6fbe`): the command's low byte sets bit 2 or 3 of the body's pending word
@@ -133,8 +149,9 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   alone opens on 436739.
 - The official walk 436736 needs the root transform inside 10 m at pass 1 of walk 436729. The
   remaining explanations are: A (no read lag and sequence 1016 received on walk 436729), C (the query
-  not started on zeros), D (the lane distance of revision 436700) and the untraced part of B (a pull
-  of the root from a moving body). This round excludes only the listener part of B.
+  not started on zeros), D (the lane distance of revision 436700) and B through the pull of section 2 item 7 (traced as
+  far as the body; its schedule and the body's motion are not). This round excludes only the listener
+  part of B.
 - So the row cannot meet the method decision through the pose rule as it is grounded today. A server
   change would rest on a rule no address shows.
 
@@ -150,7 +167,8 @@ here changes them. To let the case pass without a traced rule, a decision would 
    method 0; section 11.65 items 1 and 2) instead of `0x144699ab0` (lines 706-709), AND the fixture
    may supply the walk on which the host first read revision 436702 (436729, FITTED; the capture
    allows 436729 or 436730), because the sighting alone gives 436738; or
-2. the case stays failing until the root-slot writer of section 3 is traced, and the Mac chain's
+2. the case stays failing until the caller of the vehicle entity's slot 26 and the chassis body's
+   motion (section 3) are traced, and the Mac chain's
    step 4 stays blocked by it.
 
 ## Not built
