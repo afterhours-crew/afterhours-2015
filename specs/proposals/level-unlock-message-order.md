@@ -69,3 +69,32 @@ message carrying the last part's attachment); only the stored pending order chan
   message came first. The server always plans the first part before the controller, so it sends
   the part first at a one-part level. The rule that orders the native changes is not known
   (single-part levels 2, 4, 6, 8 and 17 put the part first).
+
+## Open differences in the same rows (round 32, lane mrotool; nothing built, nothing traced)
+
+Read with the research tool `tools/conformance/nar_level_companion.py` over whole decodes (RAN its
+reader on E1026, mro-easy and our trial decodes of server 56722cea; receipts in the round's
+scratch, `r32/mrotool/levels/scan.out`). Times are world time of the `replevelcalculationlogic
+s5 m0 a37` call; the bundle row follows 6.130 to 6.792 s later in the nine official crossings and
+6.550 to 6.600 s later in ours.
+
+- OBSERVED: the level's bundle agrees with the installed tables at nine official crossings, E1026
+  levels 2 to 6 (218.199, 260.293, 547.594, 1,021.506, 1,659.195) and mro-easy levels 20 to 23
+  (464.115, 1,442.456, 2,308.467, 2,764.187): a 37-bit category message only where
+  `category_unlocks` has a requirement at the level's score, and one 77-bit part message where
+  `item_unlocks` has one or two parts there (levels 21 and 23 one part and no category; level 22
+  two parts, one message, no category).
+- OBSERVED difference, not explained: the last 4 bits of a 37-bit message (13 header bits, 12-bit
+  flat id, 8-bit length 0, then these 4 bits, which the layout above calls the alignment tail) are
+  `0100` in every official row read, 8 of 8: the six category messages of E1026 levels 2 to 6 and
+  mro-easy level 20, and the `s106 m2 a37` story messages at mro-easy 377.443 (flat id 316) and
+  3,041.280 (flat id 749). Ours sends `0000`, 3 of 3: the category messages of our levels 2 and 3
+  (amy-won, bundle rows 691.400 and 864.300) and the `s106 m2 a37` message of
+  won-time-trial-020-nar (227.650, flat id 749). The 77-bit part message ends in `0000` on both
+  sides (9 official, 3 ours). What the client reads there is not traced.
+- OBSERVED difference, not explained: the last 5 bits of the `replevelcalculationlogic s5 m0 a37`
+  argument (its first 32 bits read as the level in all nine official rows) are `00111` (level 2),
+  `01011` (levels 3, 4 and 5), `00000` (level 6), `11111` (levels 20 and 21), `00111` (level 22)
+  and `10010` (level 23) officially; ours sends `00000` at levels 2, 3 and 7. Like for like:
+  level 2 `00111` against `00000`, level 3 `01011` against `00000`. What the bits are is not
+  traced; no rule is proposed for them.
