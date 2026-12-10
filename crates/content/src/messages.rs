@@ -23,6 +23,7 @@ pub mod out_driving;
 pub mod power;
 pub mod reminders;
 pub mod result;
+pub mod result_fork;
 pub mod result_latch;
 pub mod unlocks;
 pub mod won_feedback;
