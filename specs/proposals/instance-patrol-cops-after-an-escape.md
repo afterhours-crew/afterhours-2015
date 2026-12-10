@@ -54,28 +54,50 @@ only to 1699.4 s, before its patrol cars' pursuit ends).
         | cop 7067 | 1     |
         | cop 7287 | 0     |
 
+    # Evidence [TRACED, OBSERVED]: TRACED - the game-mode remove 0x144609e30 takes one hold off
+    #   and, at 0, builds the wander and look-for-lawbreakers orders (dispatch trace, rule S5; the
+    #   draft PUR-DSP-HOLD-002 of police-patrol-and-dispatch.feature). OBSERVED - mro-easy,
+    #   patrol car 7067: at 3012.581, 3.699 s after its code 3 and one row before its pursuit
+    #   (mode 7108) is deleted, its list becomes [WanderGoal 7274 [false, false, true],
+    #   LookForLawbreakers 7275 {0, true}] and its patrol pair 7256, 7257 is deleted. The other
+    #   two patrol cars have no vehicle on the recording client by then (6868 deleted 2.299 s,
+    #   7289 0.299 s after their code 3) and no goal is created for them.
+    @PUR-EVT-COP-010
+    Scenario: An event patrol car is told to wander when its escaped pursuit is removed
+      Given an event patrol car went back to its patrol route when the racer escaped it
+      When that pursuit is removed
+      Then the car is told to wander and to look for lawbreakers with no target
+      And its patrol route order is removed
+
 ## Built
 
 `net::players::pursuits` (`evaded`): at the code 3 a cop of the event instance's own patrols
 takes its patrol pair (`Population::resume_instance_patrol`,
-`Players::resume_ai_patrol_goals`); every other cop keeps the wander pair. Tests:
-`net::players::pursuits::tests::instance_patrol_resume` (the listener, an instance cop and a
-district cop) and `traffic_content::population::tests::instance_resume`.
+`Players::resume_ai_patrol_goals`); every other cop keeps the wander pair. When the pursuit's
+mode is deleted and the cop's hold ends, a cop that took its patrol pair there takes the wander
+pair (`Lane::patrolling`); a cop that took the wander pair at the code 3 gets no second one.
+Tests: `net::players::pursuits::tests::instance_patrol_resume` (the listener: an instance cop
+at the code 3 and at the mode's end, and a district cop at both) and
+`traffic_content::population::tests::instance_resume`.
 
 ## Not built
 
 - The list comes in the code 3's own update for every car. Officially car 7287's list is
   empty in that row and the patrol pair follows one row (0.100 s) later; what decides the
   emptied row is not known (1 of 3).
-- The WanderGoal of car 7067 at 3012.581: 3.699 s after its code 3 and 0.199 s before the car's
-  participant is deleted, with the actor's `flag_a` set in the same row. It is the only
-  WanderGoal of the event's patrol cars, and 7067 is the only one of the three whose car
-  still exists then (6868 was deleted 2.299 s and 7289 0.299 s after their code 3). The
-  server gives no WanderGoal there: what sets `flag_a`, and what deletes a patrol car's
-  vehicle before its participant, are not traced in the client.
+- The wander pair comes in the update that deletes the pursuit's mode. Officially (car 7067)
+  it comes one row (0.199 s) earlier, in the row after the escape's REP award (3012.482), and
+  the same Actor update sends `flag_a` as true, the value it has had since the car's creation;
+  the server's update does not resend that flag.
+- Which patrol cars still have a vehicle on a client when their pursuit is removed. The
+  official host had taken cars 6868 and 7289 off the recording client 2.299 and 0.299 s after
+  their code 3, before their participants (3.700 s after it), and car 6866 got its patrol pair
+  once more (2972.582) after its vehicle was gone. INFERRED: the client's participant view
+  (800 m); the distances were not measured. In the story case all three cars stand where the
+  recording last had them, stay on the client, and all three take the wander pair: three
+  WanderGoals against the official one.
 - The removal's own times. Officially the participant goes 3.700, 3.898 and 3.700 s after the
-  code 3, in the row of the mode's deletion or 0.2 to 0.3 s before it, and car 6866 gets its
-  patrol pair once more (2972.582) after its vehicle is gone. The server deletes the car, the
-  actor and the participant together about 0.25 s after the mode's deletion (4.1 to 4.2 s
-  after the code 3).
+  code 3, in the row of the mode's deletion or 0.2 to 0.3 s before it. The server deletes the
+  car, the actor and the participant together about 0.25 s after the mode's deletion (4.1 to
+  4.2 s after the code 3).
 - The surrendered and busted outcomes of an event patrol car: in no capture; unchanged.

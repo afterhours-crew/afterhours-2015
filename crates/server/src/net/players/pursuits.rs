@@ -231,6 +231,10 @@ pub(super) struct Lane {
     /// The cops the live mode holds in the dispatch manager (S5: added
     /// once, released at a ChaseInterface drop or when the session ends).
     moded: BTreeSet<u16>,
+    /// The cops of an event instance's own patrols that took their patrol
+    /// pair at the live pursuit's code 3 ([`evaded`]): the mode's end gives
+    /// them the wander pair their last hold's end builds (S5).
+    patrolling: BTreeSet<u16>,
     inputs: Vec<(u64, Claim)>,
     /// Each player's illegal-activity record and its plb before a mode
     /// names it (the plb's ids move to the session at the trigger).
@@ -517,11 +521,12 @@ fn goal_steps(pursued: u16, carriers: &[(f64, Carrier)]) -> Vec<(usize, Chasers,
 /// and `[TrafficGoal (68, 5373, 0), LFL]` one row later (3049.781; here in
 /// the outcome's frame, DIVERGENCE by one frame for that cop). None of the
 /// three takes a WanderGoal there. The one WanderGoal of the event's cops
-/// (7274 with LFL 7275, the actor's `flag_a` set, 3012.581) comes 3.699 s
-/// after 7068's code 3, 0.199 s before that cop is deleted, and only for
-/// the cop whose car still exists then (6868 and 7289 were deleted 2.299
-/// and 0.299 s after their code 3): NOT BUILT, what sets `flag_a` and what
-/// deletes a car early are not traced
+/// (7274 with LFL 7275, 3012.581) comes 3.699 s after 7068's code 3, one
+/// row before its mode's deletion: the wander pair of the cop's last
+/// hold's end (S5), which the mode's end gives a cop that took its patrol
+/// pair here (`Lane::patrolling`). The other two cops' cars had left the
+/// recording client before their modes ended (6868 and 7289 deleted 2.299
+/// and 0.299 s after their code 3) and no goal of theirs is created then
 /// (`specs/proposals/instance-patrol-cops-after-an-escape.md`). The
 /// surrendered and busted outcomes of an instance cop are not in a
 /// capture and keep their lists.
@@ -1455,6 +1460,7 @@ impl PlayerListener {
         self.pursuit.referenced.clear();
         self.pursuit.moded.clear();
         self.pursuit.chasers.clear();
+        self.pursuit.patrolling.clear();
         self.pursuit.inputs.clear();
         Ok(())
     }
@@ -1551,6 +1557,7 @@ impl PlayerListener {
         }
         let Some((session, live, pursued)) = self.pursuit.disable() else {
             self.pursuit.chasers.clear();
+            self.pursuit.patrolling.clear();
             if !kept {
                 self.pursuit.referenced.clear();
                 self.pursuit.moded.clear();
@@ -1571,6 +1578,7 @@ impl PlayerListener {
                     self.pursuit.moded.clear();
                 }
                 self.pursuit.chasers.clear();
+                self.pursuit.patrolling.clear();
             }
             Err(error) => {
                 tracing::warn!(
@@ -2921,7 +2929,10 @@ impl PlayerListener {
                             None
                         };
                         let changes = match patrol {
-                            Some(changes) => changes,
+                            Some(changes) => {
+                                lane.patrolling.insert(cop);
+                                changes
+                            }
                             None => players.set_ai_police_goals(
                                 HOST_SELECTOR as u8,
                                 self.persona,
@@ -2967,9 +2978,18 @@ impl PlayerListener {
                 lane.session = None;
                 lane.chasers.clear();
                 // S5: the mode's deletion releases its holds (the chasers
-                // already took the wander pair above).
+                // already took the wander pair above). An instance patrol
+                // cop went back to its route instead ([`evaded`]); its last
+                // hold's end builds its wander pair now (TRACED game-mode
+                // remove 0x144609e30, dispatch trace S5; OBSERVED mro-easy
+                // actor 7068: `[WanderGoal 7274, LookForLawbreakers 7275]`
+                // at 3012.581, one row before its mode 7108 is deleted,
+                // here in the deletion's own update: DIVERGENCE, one row).
+                let patrolling = std::mem::take(&mut lane.patrolling);
                 for cop in std::mem::take(&mut lane.moded) {
-                    lane.dispatch.mode_remove(cop);
+                    if lane.dispatch.mode_remove(cop) && patrolling.contains(&cop) {
+                        dispatch_goals.push((cop, PoliceGoals::Resume));
+                    }
                 }
             }
         }
