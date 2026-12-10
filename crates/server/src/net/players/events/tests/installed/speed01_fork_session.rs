@@ -367,3 +367,31 @@ fn a_sprint_result_with_the_fork_reporter_not_enabled_records_no_branch() {
     assert_eq!(recorded.fork_branch(OBJ4), None);
     assert_eq!(expiry(&story, &recorded, active).0, None);
 }
+
+/// With a branch recorded and `Obj04 Delay` active, a save that already
+/// stores one of the fork's members holds the delay: no completion by
+/// 60 s (server rule, `result_fork.rs` module doc: the delay runs only
+/// while no member of the fork is stored, so a member is never sent twice;
+/// CONSTRUCTED: the save, `Obj04 Delay` active with the won at-or-above
+/// member stored unread). The control, the same save without the member,
+/// completes the delay with the won at-or-above member. Removing the
+/// stored check (`reconcile`'s `stored(fork)`) fails it.
+#[test]
+fn obj04_delay_with_a_fork_member_stored_is_held() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let story = installed_story(&mut installed);
+    let [_, won_high, _, _] = members(&story);
+    let (h, _, _) = sprint(&mut installed, &story, 100_000);
+    let active = [nfs_content::progression::conditions::Fact::Active(
+        OBJ04_DELAY,
+    )];
+    let without = Save::new(&story, &active, &[], 100_000).loaded();
+    assert_eq!(
+        expiry(&story, &h.listener.active_invitations, without).0,
+        Some(won_high)
+    );
+    let with = Save::new(&story, &active, &[won_high], 100_000).loaded();
+    assert_eq!(expiry(&story, &h.listener.active_invitations, with).0, None);
+}
