@@ -136,6 +136,13 @@ enum Phase {
     Racing,
     Outro,
 }
+/// Which part of the event step a pass runs: all of it, or only the busts
+/// the pursuit pass queued after it (`advance_event_busts`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Pass {
+    Full,
+    Busts,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Exit {
     Completed,
@@ -950,8 +957,8 @@ impl PlayerListener {
         })
     }
     /// Whether a bust inside an event waits for the event pass
-    /// ([`Input::Busted`]); the world loop runs the pass again in the tick
-    /// the pursuit pass queued it (`net::world_ticks`).
+    /// ([`Input::Busted`]); the world loop takes it in the tick the pursuit
+    /// pass queued it (`advance_event_busts`, `net::world_ticks`).
     pub(in crate::net) fn event_bust_pending(&self) -> bool {
         self.event_state
             .inputs
@@ -984,12 +991,45 @@ impl PlayerListener {
     /// Advance owned events: free-roam membership, queued client inputs, due host
     /// steps, cooldowns and DNF deadlines. Runs between frames on the committed world.
     pub(in crate::net) fn advance_events(&mut self, now_ms: u64) -> Result<(), replication::Error> {
-        self.advance_event_discovery()?;
-        self.advance_world_volumes(now_ms)?;
-        self.advance_mode_notifications()?;
+        self.event_pass(now_ms, Pass::Full)
+    }
+
+    /// The world loop's second event pass in a tick, after the pursuit pass
+    /// (`net::world_ticks`): only the busts that pass queued
+    /// ([`Input::Busted`]). Every other part of the event step (discovery,
+    /// world volumes, mode notifications, invitations, membership, other
+    /// inputs, due steps, deadlines, AI, restarts, scene membership, held
+    /// Alive) ran in the tick's first pass and runs again in the next tick's,
+    /// not twice in one tick. Nothing to do without a pending bust.
+    pub(in crate::net) fn advance_event_busts(
+        &mut self,
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
+        if !self.event_bust_pending() {
+            return Ok(());
+        }
+        self.event_pass(now_ms, Pass::Busts)
+    }
+
+    fn event_pass(&mut self, now_ms: u64, pass: Pass) -> Result<(), replication::Error> {
+        let full = pass == Pass::Full;
+        if full {
+            #[cfg(test)]
+            {
+                self.full_event_passes += 1;
+            }
+            self.advance_event_discovery()?;
+            self.advance_world_volumes(now_ms)?;
+            self.advance_mode_notifications()?;
+        }
         let Some(catalog) = self.events.clone() else {
             return Ok(());
         };
+        // A failed event state is torn down by the next full pass, which
+        // drops its inputs.
+        if !full && self.event_state.failed {
+            return Ok(());
+        }
         // A full section queue alone does not stop the event step: its commit
         // reserves room for its own sections and retries otherwise, while a
         // step that only answers with notifications (checkpoint progress,
@@ -1022,7 +1062,7 @@ impl PlayerListener {
         let mut completions = Vec::new();
         // This event path implements normal-mode humans; AI
         // racers and roaming rivals are outside the authored invitation set.
-        for content in catalog.iter() {
+        for content in catalog.iter().filter(|_| full) {
             let eligible_humans = players
                 .player_participants()
                 .filter(|&p| self.event_available(content, p))
@@ -1078,6 +1118,25 @@ impl PlayerListener {
             state.inputs.clear();
             for mut teardown in std::mem::take(&mut state.teardowns) {
                 self.event_teardown_end(&mut players, &mut teardown, &mut out)?;
+            }
+        } else if !full {
+            // Only the busts; any other input waits for the next full pass.
+            let (busts, rest): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut state.inputs)
+                .into_iter()
+                .partition(|input| matches!(input, Input::Busted { .. }));
+            state.inputs = rest;
+            for input in busts {
+                if let Input::Busted { participant } = input {
+                    self.event_busted(
+                        &catalog,
+                        &mut players,
+                        &mut state,
+                        &mut suspended,
+                        participant,
+                        now_ms,
+                        &mut out,
+                    )?;
+                }
             }
         } else {
             let mut left: BTreeSet<_> = state.active.difference(&active).copied().collect();
@@ -1433,52 +1492,62 @@ impl PlayerListener {
                 )?;
             }
         }
-        for participant in restart::advance(
-            self,
-            &mut players,
-            &mut participants,
-            &mut state,
-            now_ms,
-            &mut out,
-        )? {
-            suspended.remove(&participant);
-            state.resumed.insert(participant);
-        }
-        let scene_membership = self.stage_scene_membership(&mut players, &mut participants)?;
-        out.records.extend(scene_membership.records);
-        out.deleted.extend(scene_membership.deleted);
-        let mut world_volumes = self.world_volumes.clone();
-        world_volumes.forget(
-            |p| players.objects().get(p).is_none(),
-            |s| {
-                players
-                    .objects()
-                    .scene_endpoint(s.scene_key, s.serializer)
-                    .is_some()
-            },
-        );
-        // The published view as queued before this pass: STARTUP calls this
-        // pass produces are entries that rank after its calls, so the
-        // volumes they release follow them in the next pass (E994: the
-        // Alive families' Enters after c2 m0, 3/3).
-        self.project_world_spots(
-            &mut world_volumes,
-            &players,
-            self.published_membership.as_ref(),
-            &state,
-        )?;
-        if let Some(content) = self.prologue.as_deref() {
-            // These calls follow the mode transition in this transaction and
-            // precede later mode joins. Capacity failure below rolls back both.
-            out.rpcs
-                .extend(world_volumes.reserve_normal(&content.volumes, &players)?);
+        // The restarts, scene membership, world volumes and held Alive: the
+        // full pass only.
+        let mut world = None;
+        if full {
+            for participant in restart::advance(
+                self,
+                &mut players,
+                &mut participants,
+                &mut state,
+                now_ms,
+                &mut out,
+            )? {
+                suspended.remove(&participant);
+                state.resumed.insert(participant);
+            }
+            let scene_membership = self.stage_scene_membership(&mut players, &mut participants)?;
+            out.records.extend(scene_membership.records);
+            out.deleted.extend(scene_membership.deleted);
+            let mut world_volumes = self.world_volumes.clone();
+            world_volumes.forget(
+                |p| players.objects().get(p).is_none(),
+                |s| {
+                    players
+                        .objects()
+                        .scene_endpoint(s.scene_key, s.serializer)
+                        .is_some()
+                },
+            );
+            // The published view as queued before this pass: STARTUP calls this
+            // pass produces are entries that rank after its calls, so the
+            // volumes they release follow them in the next pass (E994: the
+            // Alive families' Enters after c2 m0, 3/3).
+            self.project_world_spots(
+                &mut world_volumes,
+                &players,
+                self.published_membership.as_ref(),
+                &state,
+            )?;
+            if let Some(content) = self.prologue.as_deref() {
+                // These calls follow the mode transition in this transaction and
+                // precede later mode joins. Capacity failure below rolls back both.
+                out.rpcs
+                    .extend(world_volumes.reserve_normal(&content.volumes, &players)?);
+            }
+            world = Some((
+                scene_membership.session,
+                scene_membership.published,
+                world_volumes,
+            ));
         }
         // A held Alive follows the participant's event subscriptions.
         let released: Vec<u16> = self
             .held_alive
             .keys()
             .copied()
-            .filter(|p| active.contains(p))
+            .filter(|p| full && active.contains(p))
             .collect();
         out.rpcs
             .extend(released.iter().map(|p| self.held_alive[p].0));
@@ -1555,14 +1624,22 @@ impl PlayerListener {
             let before = population.registrations().clone();
             population.update_registrations(&before, registrations)?;
         }
-        state.active = active;
+        if full {
+            state.active = active;
+        }
         self.players = players;
         if let Some(ghosts) = out.logic_ghosts {
             self.logic_ghosts = ghosts;
         }
         self.participants = participants;
-        self.scene_membership = scene_membership.session;
-        self.published_membership = scene_membership.published;
+        let world_volumes = match world {
+            Some((session, published, world_volumes)) => {
+                self.scene_membership = session;
+                self.published_membership = published;
+                Some(world_volumes)
+            }
+            None => None,
+        };
         self.event_state = state;
         // A new race's driving-style logic may reuse the ghost of the last
         // event's retired one; its banked totals must not stand in for the
@@ -1571,9 +1648,11 @@ impl PlayerListener {
         for participant in &out.raced {
             self.scoring_state.retired_event.remove(participant);
         }
-        self.world_volumes = world_volumes;
-        self.activity_inside
-            .retain(|(p, s), _| self.world_volumes.member(*p, *s));
+        if let Some(world_volumes) = world_volumes {
+            self.world_volumes = world_volumes;
+            self.activity_inside
+                .retain(|(p, s), _| self.world_volumes.member(*p, *s));
+        }
         if self.event_state.failed {
             self.events = None;
         }
@@ -4271,8 +4350,9 @@ impl PlayerListener {
 
     /// A bust inside an event ends the event through the leave path, with no
     /// result: the participant's event logics go and its cooldown starts in
-    /// the world tick of the pursuit mode's deletion (the world loop runs the
-    /// event pass again after the pursuit pass that queued the bust,
+    /// the world tick of the pursuit mode's deletion (the world loop's
+    /// second event pass takes the bust after the pursuit pass that queued it,
+    /// `advance_event_busts`,
     /// `net::world_ticks`; one tick later only when this tick's earlier
     /// event output still waits, `event_barrier`), then the DNF-triggered
     /// leave follows 100 ms later (`Step::Exiting`, officially 203 ms);

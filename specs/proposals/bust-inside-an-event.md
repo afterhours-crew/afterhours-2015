@@ -66,10 +66,14 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   client's leave call) and the pursued racer is racing in an event, it queues
   `events::Input::Busted` for that racer.
 - `net::world_ticks`: the world loop runs the event pass before the pursuit pass in each 50 ms
-  tick, so when the pursuit pass has queued a bust it runs the event pass again in the same tick
-  (`PlayerListener::event_bust_pending`). The event's logics then go in the output of the tick
-  that deletes the escape mode. Only when that tick's first event pass left output that still
-  waits (`event_barrier`) does the bust wait for a later tick.
+  tick, so after the pursuit pass it runs a second event pass that takes only the busts the
+  pursuit pass queued (`PlayerListener::advance_event_busts`; nothing without a pending bust).
+  The rest of the event step (discovery, world volumes, mode notifications, invitations,
+  membership, other inputs, due steps, deadlines, AI, restarts, scene membership, held Alive)
+  runs once per tick, in the first pass; an input other than a bust waits for the next tick's
+  full pass. The event's logics then go in the output of the tick that deletes the escape mode.
+  Only when that tick's first event pass left output that still waits (`event_barrier`) does
+  the bust wait for a later tick.
 - `net::players::events::event_busted`: the event's leave path (`Exit::Abandon`: the event logics
   go, the cooldown starts, `Step::Exiting` 100 ms later), with `Race::busted` set so the exit row
   has no s0 m3 on the racer. Nothing is reported to the story.
@@ -77,7 +81,9 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   `time_trial_027_nar`: exit row `[(49,0,p),(7,1,p),(5,0,p),(0,1,None)]`, no story request,
   `Obj02 Time trial` active) and `net::players::pursuits::tests::event_bust` (the mode's deletion
   queues the bust; a free-roam bust queues nothing; through `net::world_ticks` itself, the
-  event's logics go in the tick that deletes the escape mode, on a constructed race).
+  event's logics go in the tick that deletes the escape mode, and that tick and the next run one
+  full event step each, on a constructed race; the second pass runs nothing without a pending
+  bust and takes only the bust when one is pending, leaving another queued input).
 - The leave calls without the racer's s0 m3 rest on a server rule (`Race::busted`, "a bust drops
   the m3"). The one official row (621.551) fits three rules alike, because the event's only AI
   (2243) had finished at 594.947, 14 s before the bust: (1) a bust drops the racer's m3; (2) no

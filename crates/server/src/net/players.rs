@@ -359,6 +359,10 @@ pub(super) struct PlayerListener {
     /// The event step's last emission of entries or Speedwall progress: the
     /// next step waits only for that output, not for unrelated backlog.
     event_barrier: Option<outbound::Stamp>,
+    /// How many full event steps ran (`Pass::Full`): the world loop runs
+    /// one per tick (tests only).
+    #[cfg(test)]
+    pub(in crate::net) full_event_passes: u64,
     /// World activation waits for the output queued before it was first due.
     activation_barrier: Option<outbound::Stamp>,
     /// Stamp of the last notification reported as waiting too long, and how
@@ -1421,6 +1425,8 @@ impl PlayerListener {
             pending_content: VecDeque::new(),
             outbound: outbound::Outbound::default(),
             event_barrier: None,
+            #[cfg(test)]
+            full_event_passes: 0,
             activation_barrier: None,
             long_wait: (None, 0),
             refusals: BTreeMap::new(),
