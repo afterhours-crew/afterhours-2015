@@ -95,6 +95,19 @@ shows 750), as in the DRAFT file's Background.
   5,000 ms apart and their rows leave 100 ms and 50 ms later), official 5,000 ms.
 - The official post-intro activations are spread over two rows (7 calls at 1,247.825 s, 5 calls
   and the intro's completion at 1,247.925 s); ours are one row.
+- Order against the nine completion-gated tutorial logics (`TUT-PRM-002`): officially they are
+  created in row 62223 (1,252.826 s), one host row BEFORE the delay's row; ours creates them in
+  the row AFTER it (1,242.300 s against 1,242.250 s). Measured from the customization Enter
+  (official 1,247.625 s, ours 1,237.000 s): tutorials 5.2 s official and 5.3 s ours, the delay's
+  row 5.3 s official and 5.25 s ours.
+- The official row 62228 holds three more calls and one creation, none of them ours: `sublevel`
+  (ghost 240) selector 24 method 0, `gameplay/challenges/logic/hitxtrafficcars` (ghost 7127)
+  selector 3 method 0 and `sublevel` (ghost 248) selector 1 method 0, each with the second
+  reference 7130, and the creation of `Actor` 7132. OBSERVED: 7130 is a `Participant` created in
+  row 62218 (1,252.727 s) and deleted at 1,258.326 s, not the player's participant (454); the
+  same three calls occur 498, 2,927 and 2,904 times in the capture with other participants. They
+  register another participant of the official world (other activity; the challenge logic is the
+  daily-challenge gap), not the objective's transition. What that participant is was not traced.
 - The 60 s sibling `TravisIntroDelay` completes officially 59,900 ms after its own activation
   row (1,247.925 to 1,307.825 s) while `Obj01 Delay` completes 5,100 ms after its own
   (1,247.825 to 1,252.925 s). Both fit "the delay counted from the frame in which the intro
