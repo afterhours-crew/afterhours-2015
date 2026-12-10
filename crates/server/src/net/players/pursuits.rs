@@ -1659,6 +1659,9 @@ impl PlayerListener {
         // Where the bust row's second batch starts (records, calls, deleted).
         let mut bust_split: Option<(usize, usize, usize)> = None;
         let mut changed_event = None;
+        // The race courses' roadblock reservations and releases of this pass
+        // (`update_roadblock_courses`), queued as notifications.
+        let mut course_calls: Vec<nfs_world::participants::HostRpc> = Vec::new();
 
         // The trackers: sightings, the plb's calls, the road query and the
         // update, in that order (the traffic advanced first in this tick: a
@@ -2292,8 +2295,54 @@ impl PlayerListener {
                     forward: f.forward,
                 })
                 .collect();
-            let mut roadblock_events =
-                self.update_roadblock_courses(manager, &participants, &positions, now)?;
+            // A race course's reservations and releases belong to the event's
+            // start and end, and name only the district's `D?_Cops` scene: they
+            // leave as notifications in production order (`course_calls`
+            // below), never as an entry of this pass.
+            let state_call = |district: usize, serializer: usize, state: u32| {
+                let scene = content.districts[district].scene;
+                let call = players
+                    .objects()
+                    .scene_endpoint(scene, serializer)
+                    .ok_or(replication::Error::UnknownObject)
+                    .and_then(|(ghost, selector)| {
+                        crate::event_logic::call(
+                            players.objects(),
+                            ghost,
+                            selector,
+                            0,
+                            None,
+                            nfs_world::game_mode::Arguments::Word(state),
+                        )
+                    });
+                match call {
+                    Ok(call) => {
+                        tracing::info!(district, serializer, state, "roadblock state");
+                        Some(nfs_world::participants::HostRpc::GameMode(call))
+                    }
+                    Err(error) => {
+                        tracing::info!(
+                            ?error,
+                            district,
+                            serializer,
+                            state,
+                            "roadblock state not sent"
+                        );
+                        None
+                    }
+                }
+            };
+            for event in self.update_roadblock_courses(manager, &participants, &positions, now)? {
+                if let pursuit::roadblocks::Event::State {
+                    district,
+                    serializer,
+                    state,
+                } = event
+                {
+                    course_calls.extend(state_call(district, serializer, state));
+                }
+            }
+            let mut roadblock_events = Vec::new();
             // RECORDED INPUT (a replay only, `pursuit::roadblocks::recorded`):
             // a pursuit with the official host's decisions takes each
             // candidate's outcome from them, not from the roll or from this
@@ -2337,37 +2386,7 @@ impl PlayerListener {
                         district,
                         serializer,
                         state,
-                    } => {
-                        let scene = content.districts[district].scene;
-                        let call = players
-                            .objects()
-                            .scene_endpoint(scene, serializer)
-                            .ok_or(replication::Error::UnknownObject)
-                            .and_then(|(ghost, selector)| {
-                                crate::event_logic::call(
-                                    players.objects(),
-                                    ghost,
-                                    selector,
-                                    0,
-                                    None,
-                                    nfs_world::game_mode::Arguments::Word(state),
-                                )
-                            });
-                        match call {
-                            Ok(call) => {
-                                tracing::info!(district, serializer, state, "roadblock state");
-                                out.calls
-                                    .push(nfs_world::participants::HostRpc::GameMode(call));
-                            }
-                            Err(error) => tracing::info!(
-                                ?error,
-                                district,
-                                serializer,
-                                state,
-                                "roadblock state not sent"
-                            ),
-                        }
-                    }
+                    } => out.calls.extend(state_call(district, serializer, state)),
                     pursuit::roadblocks::Event::Fine { racer, action, .. } => {
                         let Some((session, _, pursued)) = &mut lane.session else {
                             continue;
@@ -2928,8 +2947,16 @@ impl PlayerListener {
             lane.referenced.clear();
         }
         lane.record_deleted(&out.deleted);
+        // The pass is taken whole or not at all: without room for the course
+        // calls nothing is committed, and the next pass finds the same change.
+        if course_calls.len()
+            > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
+        {
+            return Ok(());
+        }
         if out.records.is_empty() && out.calls.is_empty() && out.deleted.is_empty() {
             self.pursuit = lane;
+            self.queue_course_calls(course_calls);
             self.report_pursuit(finished);
             return Ok(());
         }
@@ -2968,9 +2995,29 @@ impl PlayerListener {
         }
         self.players = players;
         self.pursuit = lane;
+        self.queue_course_calls(course_calls);
         self.queue_entries(entries);
         self.report_pursuit(finished);
         Ok(())
+    }
+
+    /// Queue a race course's roadblock state calls (reservations at the
+    /// mode's start, releases at its end) as notifications.
+    ///
+    /// They name only the district's `D?_Cops` scene and order against no
+    /// record of the pursuit pass. As an entry they waited for every earlier
+    /// notification and held every later section behind them
+    /// (`players::outbound`): at a Restart the exit's volume memberships
+    /// (about 130 calls, fifteen a frame) kept the old mode's deletion back
+    /// for 550 ms after the client's leave (chain trial of 10 December,
+    /// won-restart-007 host frame 9305; bound 334 ms). The official host
+    /// deletes the mode in the frame after the leave, in the middle of those
+    /// memberships, and sends the releases after them (OBSERVED E994 run 02:
+    /// leave row 7022 at 137.698 s, deletion row 7025 at 137.782 s,
+    /// memberships rows 7021-7060, releases rows 7066-7070 at 138.581 s and
+    /// 138.682 s).
+    fn queue_course_calls(&mut self, calls: Vec<nfs_world::participants::HostRpc>) {
+        self.outbound.extend_rpcs(calls);
     }
 }
 

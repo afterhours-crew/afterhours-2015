@@ -2961,6 +2961,7 @@ fn gauge_readings(section: &Section, mode: u16, field: usize) -> impl Iterator<I
 mod arrest_announcements;
 mod arrest_meter;
 mod cooldown_progress;
+pub(in crate::net::players) mod course_focus;
 mod distance;
 mod event_bust;
 mod outlaw_heat;
