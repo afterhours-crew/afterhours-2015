@@ -46,7 +46,7 @@ host, and does the road query read it one walk behind the sample?
   entity's own update manager, which runs after the drift, physics, draft and burnout query
   managers and before the donut and road driving query managers (all priority 1, ordered by name
   hash). So the road query reads the chassis pose of its own tick: no read lag (the entity's realm
-  bit is INFERRED, section 2c item 4). Whether a keyframed motion keeps its velocity on a step with
+  bit and its bit 22, the setter's guard of section 2 item 7, are INFERRED, section 2c item 4). Whether a keyframed motion keeps its velocity on a step with
   no new sample (the hknp step) was NOT read.
 - That does not move won-outlaw-02-stage: its recorded sighting is delivered on walk 436732, and
   from that walk on every input is on the road above 70 mph, so the case opens on 436739 under any
@@ -544,8 +544,9 @@ unless labelled.
    the samples received since the last tick are unpacked (the keyframed chassis gets the velocity
    that reaches each sample in 1/30 s); the physics step moves the chassis (INFERRED: to the
    sample); in pass 1 the drift, physics and burnout queries read the root pulled in the previous
-   tick, the vehicle entity pulls the chassis's pose, and the road driving and donut queries read
-   it. So the road query reads the pose of the samples applied in its own tick: no read lag. The
+   tick, the vehicle entity pulls the chassis's pose (written to the root only while bit 22 of the
+   entity's `+0x18` is clear, INFERRED, section 2 item 7), and the road driving and donut queries
+   read it. So the road query reads the pose of the samples applied in its own tick: no read lag. The
    drift queries' one-tick lag that official drift chains reproduce (`Players::pose_at`, dt023 and
    dc029) is the same mechanism read before the pull. On a tick with no new sample the road query
    reads wherever the step left the chassis: on the last sample if the step keeps no velocity, one
@@ -570,7 +571,7 @@ unless labelled.
   between samples; if it runs only when a sample sets the bodies, it is held, and its place against
   pass 1 gives the lag. Round 27 (section 2c item 4): slot 41 runs in pass 1 of every simulation
   tick, from the vehicle entity's update manager, after the physics step and before the road query
-  (the entity's realm bit INFERRED, as named there).
+  (the entity's realm bit and its bit 22 INFERRED, as named there).
 - **What the body command does.** Taking a car queues body command `0x203` and leaving it `0x302`
   (`0x1441c9d65`, `0x1441c9e1d` through `0x143adaaa0`). The reader is `0x143ad72f0`, the first call of
   the sync loop (`0x143ad6fbe`): the command's low byte sets bit 2 or 3 of the body's pending word
@@ -664,14 +665,18 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   not shown by anything read. No rule can be built from this yet.
 - Round 27 (section 2c): the nibble is `0x10`, the chassis is keyframed after init, the unpack runs
   before the physics step, and the road query reads the pose pulled in its own tick after that step:
-  explanation A's 'no read lag' is now TRACED except the entity's realm bit (INFERRED, section 2c
+  explanation A's 'no read lag' is now TRACED except the entity's realm bit and its bit 22 (INFERRED, section 2c
   item 4). Through the real path with a constructed sighting on walk 436728 or 436729, the road
   query would first read revision 436702 on the walk whose receive step first holds it: 436729 or
   436730 (the capture cannot say, section 11.65 item 5), opening on 436736 or 436737 (the tracker
   test's own counts, `mro_ep3_a_sighting_before_the_recorded_one_opens_on_the_official_walk`). If a
-  keyframed motion keeps its velocity on a step with no new sample (NOT read), the chassis on walk
-  436729 is one step past revision 436700, about 9.90 to 9.96 m from the lane (round-19 plan
-  section 3, CONSTRUCTED), inside 10 m, and the opening is 436736 either way.
+  keyframed motion keeps its velocity on a step with no new sample (NOT read), the chassis read on
+  walk 436729 without revision 436702 has moved on from revision 436700 by one or two steps of the
+  keyframe velocity (436700 applied on walk 436727 or 436728; acknowledged in the frame of 436727).
+  One step of 436700's own velocity puts it about 9.90 to 9.96 m from the lane (round-19 plan
+  section 3, CONSTRUCTED), inside 10 m; two steps were not computed, and that the keyframe velocity
+  equals the revision's own was not shown. Under those conditions the opening is 436736 either way
+  (CONSTRUCTED).
 - None of that moves the case. The recorded sighting is delivered on walk 436732, the query starts
   there, and every input from 436732 on is on the road above 70 mph, so it opens on 436739 under
   any pose rule (`crates/server/src/pursuit/tracker/tests.rs`, the last assertion of
@@ -693,7 +698,7 @@ here changes them. To let the case pass without a traced rule, a decision would 
    may supply the walk on which the host first read revision 436702 (436729, FITTED). The capture
    bounds when the host received or held revision 436702 to walk 436729 or 436730; a READ on walk
    436729 fits only a read with zero lag (explanation A), which round 27 traced for the road query
-   (section 2c items 4 and 5; the entity's realm bit INFERRED). Under the server's one-walk pose lag
+   (section 2c items 4 and 5; the entity's realm bit and its bit 22 INFERRED). Under the server's one-walk pose lag
    a read on 436729 would need receipt on 436728, which the 75 ms acknowledgement floor excludes.
    The sighting alone gives 436738 under that lag; or
 2. the case stays failing, and the Mac chain's step 4 stays blocked by it. Round 27 read the four
