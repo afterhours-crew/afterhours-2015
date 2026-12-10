@@ -443,10 +443,30 @@ impl State {
     }
 
     /// A participant admitted to a running mode keeps its course clear until
-    /// the host releases the mode, including through its results sequence.
+    /// the mode has ended, through its results sequence and the root's
+    /// release: until the client's leave deletes the mode, and at a Restart
+    /// until the relocation has left free roam (`restart::Instance::course`).
+    ///
+    /// OBSERVED, official E994 run 02, three ends of one course (roadblock
+    /// states on the district's Cops scene 296, value 1, selectors 26, 29,
+    /// 32, 41, 72, 106, 145, 155): no state between the root's release and
+    /// the mode's deletion in any of them. Restart: root's release row 7021,
+    /// deletion row 7025, the eight states in rows 7066 and 7070 after the
+    /// free-roam Leave (STARTUP selector 1 method 1, Gameplay selector 45
+    /// method 4) and before Gameplay selector 18 method 1. Abandon: release
+    /// row 10026, deletion row 10031, the states in rows 10085 and 10091.
+    /// Finish: release row 23617, deletion row 23623, the states in row
+    /// 27031 with the route's checkpoint disables. Ours: at a Restart the
+    /// release follows the STARTUP Leave and precedes the Gameplay call
+    /// (the world activation pass runs after the pursuit pass); a finished
+    /// or abandoned course is released at the leave. Both differences are
+    /// open in proposal `restart-mode-deletion-follows-the-leave.md`.
     pub(super) fn roadblock_course(&self, participant: u16) -> Option<(u16, u32)> {
-        let race = self.entries.get(&participant)?.race.as_ref()?;
-        (race.started && race.flags).then_some((race.game_mode, race.event_id))
+        if let Some(race) = self.entries.get(&participant).and_then(|e| e.race.as_ref()) {
+            return race.started.then_some((race.game_mode, race.event_id));
+        }
+        let restart = self.restarts.get(&participant)?;
+        Some((restart.course?, restart.event_id?))
     }
     /// Racing in its event: past the countdown and before its own finish
     /// (the pursuit plb's Racing input, `net::players::pursuits`).
@@ -4609,11 +4629,14 @@ impl PlayerListener {
             .ok_or(replication::Error::Shape)?;
         let mut race = entry.race.take().ok_or(replication::Error::Shape)?;
         if race.exit == Some(Exit::Restart) {
-            // The relocation was recorded at the choice; it starts now.
+            // The relocation was recorded at the choice; it starts now, and
+            // keeps the old mode's course until it has left free roam
+            // (`State::roadblock_course`).
+            let course = race.started.then_some(race.game_mode);
             if !state
                 .restarts
                 .get_mut(&participant)
-                .is_some_and(restart::Instance::promote)
+                .is_some_and(|restart| restart.promote(course))
             {
                 return Err(replication::Error::Shape);
             }

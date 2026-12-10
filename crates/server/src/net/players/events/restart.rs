@@ -58,6 +58,16 @@ pub(super) struct Instance {
     /// The Leaves of the world AI participants the choice deleted, held
     /// until the teleport has been sent (`clear_world_ai`).
     leaves: Vec<HostRpc>,
+    /// The left race mode whose course is still held: from the client's
+    /// leave until this relocation has sent its STARTUP Leave. The official
+    /// host releases the course's roadblocks right after the free-roam Leave
+    /// (OBSERVED E994 run 02 row 7066: STARTUP selector 1 method 1, Gameplay
+    /// selector 45 method 4 with the participant, then the Cops scene's
+    /// states, value 1; three more in row 7070 before Gameplay selector 18
+    /// method 1). Ours queues them after the STARTUP call and before the
+    /// Gameplay call, which the world activation pass sends later in the
+    /// tick (won-restart-007 row 9300 on server 1ad0a6e9); open.
+    pub(super) course: Option<u16>,
 }
 /// How long the choice waits for the client to leave the game mode before
 /// the host leaves it itself (local policy; E994: the client's leave came
@@ -96,6 +106,7 @@ impl Instance {
             committed: true,
             barrier: None,
             leaves: Vec::new(),
+            course: None,
         }
     }
 
@@ -108,10 +119,12 @@ impl Instance {
     }
 
     /// The client (or the bound) left the game mode: the relocation starts.
-    pub(super) fn promote(&mut self) -> bool {
+    /// `course` is the left mode when it held a course.
+    pub(super) fn promote(&mut self, course: Option<u16>) -> bool {
         if matches!(self.phase, Phase::Chosen { .. }) {
             self.phase = Phase::Requested;
             self.barrier = None;
+            self.course = course;
             true
         } else {
             false
@@ -252,6 +265,7 @@ pub(super) fn choose(
             committed: false,
             barrier: None,
             leaves: Vec::new(),
+            course: None,
         },
     );
     Ok(())
@@ -332,6 +346,7 @@ pub(super) fn map_travel(
             committed: true,
             barrier: None,
             leaves: Vec::new(),
+            course: None,
         },
     );
     Ok(())
@@ -1234,6 +1249,10 @@ pub(super) fn advance(
                 participants.publish_calls(participant, &chain);
                 out.rpcs.extend(calls(participant, &chain));
                 instance.phase = Phase::Left(now.saturating_add(FOLLOW_MS));
+                // Free roam is left: the old mode's course ends here, and
+                // this tick's pursuit pass queues its roadblocks' releases
+                // after this STARTUP Leave (`State::roadblock_course`).
+                instance.course = None;
                 tracing::info!(participant, event = ?instance.event_id, "owned relocation leaving world");
             }
             Phase::Left(at) if now >= at => {

@@ -31,6 +31,25 @@ leave.
 The server now queues a course's reservation and release calls as notifications
 (`net::players::pursuits::queue_course_calls`); they name only the district's Cops scene.
 
+Since round 32 the course is also held past the root's release
+(`net::players::events::State::roadblock_course`): until the client's leave deletes the mode,
+and at a Restart until the relocation has sent its STARTUP Leave
+(`restart::Instance::course`), so that the releases no longer precede the free-roam Leave.
+OBSERVED, ours on server `1ad0a6e9`, won-restart-007 row 9300 (206.350 s): STARTUP selector 1
+method 1 with the participant, the ten states (value 1), Gameplay selector 45 method 4 with
+the participant, Gameplay selector 18 method 1, then the volume leaves; before, the states
+went in row 9294, ahead of the bank, the poll and the 22 checkpoint disables. OBSERVED, official
+E994 run 02, three ends of the same course (states on the Cops scene 296, 32-bit value 1,
+selectors 26, 29, 32, 41, 72, 106, 145, 155 in that order each time):
+
+| End | Root's release | Client's leave | Deletion | The eight states, value 1 |
+| --- | --- | --- | --- | --- |
+| Restart (mode 697) | row 7021, 137.684 s | row 7022 | row 7025, 137.782 s | rows 7066 and 7070 (138.581 s, 138.682 s), right after the free-roam Leave; three of them before Gameplay selector 18 method 1 |
+| Abandon (mode 963) | row 10026, 196.685 s | row 10027 | row 10031, 196.787 s | rows 10085 and 10091 (197.686 s, 197.787 s), right before the route's checkpoint disables (scene 313, method 1) |
+| Finish (mode 1503) | row 23617, 458.402 s | row 23619 | row 23623, 458.498 s | row 27031 (525.704 s), one frame after the racers' participants are deleted (row 27024), right before the checkpoint disables |
+
+No roadblock state lies between a root's release and the mode's deletion in any of the three.
+
 ## Proposed scenario
 
     # Evidence [OBSERVED, READ]: OBSERVED - official E994 run 02 (decode of the chain trial,
@@ -62,33 +81,99 @@ The server now queues a course's reservation and release calls as notifications
       When the player chooses Restart
       And the game leaves the old race mode
       Then the server deletes the old race mode in its next frame
-      And the roadblocks of the course are released after the volume memberships of the exit
+      And the roadblocks of the course are released right after the player has left free roam
 
 Tests: `net::players::events::tests::restart_roadblocks::
 a_restarted_modes_deletion_is_not_held_behind_its_courses_roadblock_release` (the event step,
 the pursuit step, the world loop's flush and a real session: with 130 earlier calls waiting,
 the mode's deletion reaches the session in the pass of the leave, and the course's
-reservation and release are notifications). Story case `won-restart-007` with
-`tools/story_restart_transition.py --mode ours` in the research repository.
+reservation is a notification, the root's pass releases nothing, and the release is a
+notification of the pass that sends the relocation's STARTUP Leave, directly after that call);
+`restart_roadblocks::with_output::
+a_release_in_a_pass_with_other_output_is_a_notification_produced_before_that_passes_entries`
+(the pursuit pass's second queueing site: a release in a pass that also creates a pursuit);
+`net::players::events::tests::ai::joining_and_leaving_the_mode_reserves_and_releases_its_roadblocks`
+(an abandoned race: nothing at the root's release, the release at the client's leave). Story
+case `won-restart-007` with `tools/story_restart_transition.py --mode ours` in the research
+repository.
 
 ## Not built, and differences that stay open
 
-- The official host sends the course's releases right after the free-roam Leave (row 7066:
-  Gameplay selector 45 method 4, then the roadblock states). Ours queues them at the root's
-  release, so they leave after the memberships and before the free-roam Leave. INFERRED from
-  the official order: the official host releases the course when the mode ends, not at the
-  root's release. Not built.
+- At a Restart the official host sends the eight states after both calls of the free-roam
+  Leave (row 7066: STARTUP selector 1 method 1, Gameplay selector 45 method 4, then the
+  states; Gameplay selector 18 method 1 after the last three in row 7070). Ours sends them
+  between the two: after the STARTUP call, which the relocation queues in the event pass, and
+  before Gameplay selector 45 method 4, which the world activation pass
+  (`net/players/activation.rs`) queues with selector 18 method 1 after the pursuit pass. One
+  call early. Not built.
+- A finished or abandoned race: the official host releases the course with the route's
+  checkpoint disables, right before them (abandon rows 10085-10091, 0.9 s after the deletion;
+  finish row 27031, 67.2 s after the deletion, when the racers' participants have gone). Ours
+  releases at the client's leave, and after the disables it sends in that pass. Not built:
+  the course would have to be held by the event's teardown
+  (`net::players::events::teardown`).
+- At a Restart ours sends the route's 22 checkpoint disables (scene 154, method 1, selectors
+  106, 78, 73, 107-112, 136-138, 79, 74, 75, 104, 113, 80, 76, 81, 77, 105) before the
+  free-roam Leave (won-restart-007 rows 9298-9300). The official Restart rows 7021-7074 hold no
+  call on that scene (313 there); the official host sends those disables at the abandon (row
+  10091 on) and at the finished race's teardown (row 27031 on). Open.
 - Ours releases ten roadblocks for this course, the official host eight (ours also selectors
-  64 and 94). The reservation itself (`reserve_route`) is outside this change.
-- The official memberships carry the value `...011`, ours 0. Not examined here.
+  64 and 94). This is not the official host's random draw: the official host reserves the same
+  eight in 3 of 3 starts of the course (value 4: rows 4891 and 4896, 7901 and 7905, 14176, in
+  the order 41, 26, 29, 72, 106, 32, 155, 145) and releases the same eight in 3 of 3 ends.
+  The reservation itself (`reserve_route`) is outside this change. Open.
+- The last five bits of the 37-bit calls. Ours always sends 00000. Official: the eight states
+  at the Restart 00000, and the same eight again 1.2 s later with 10010 (row 7128, 139.783 s;
+  ours sends no second set); at the abandon and at the finish 00011; the 126 memberships
+  00011 with the 32-bit value 0 (the "value `...011`" of the first report is these five bits,
+  not the word). What the five bits carry is not traced. Open.
+- The deletion's frame. Official host rows are 100 ms apart and the mode goes in the frame
+  after the leave (row 7022 at 137.698 s, row 7025 at 137.782 s: 84 ms). Ours are 50 ms apart:
+  the leave is client row 9271 (205.850 s), host row 9272 (205.900 s) carries no deletion and
+  the mode goes in row 9274 (205.950 s), the second host frame, 100 ms. Inside the bound
+  (334 ms); whether the pass that reads the leave could reach the frame of row 9272 is not
+  examined. Open.
+- From the Restart request to the teleport ours takes 1,850 ms, the official host 3,882 ms
+  (milestones of `tools/story_restart_transition.py`: ours choice-frame 100, local-exits 400,
+  client-leave 450, mode-deleted 550, free-roam-leave 950, teleport 1,850; official 105, 383,
+  498, 582, 1,381, 3,882). Open.
 - The official host deletes the racers' participants one frame after the mode (row 7030);
   ours deletes them in the mode's frame, as `events.rs` records for E1023 (4 of 4). The two
   records disagree; neither is changed here.
 - The official host's first six bank calls precede the memberships (rows 7016-7021) and carry
-  values; ours follow the memberships (row 9296). Unchanged since 1 December.
+  values; ours follow the memberships (row 9296 in the trial). Unchanged since 1 December.
 - Other calls of the pursuit pass (a live pursuit's) still leave as entries. A Restart during
   a pursuit can hold the mode's deletion behind such an entry in the same way; no decoded
   official Restart has a pursuit (`restart-during-a-pursuit.md`).
+
+## Effect of the queueing change on other cases (round 31)
+
+Every case with a race whose course holds roadblocks moved on the wire. Two findings of the
+round-31 review that the first write-up had wrong:
+
+- circuit-and-time-trial: the ghost events are the same multiset, with 4 of 1,165 out of
+  place: an ambient traffic car's deletion (wander goal, vehicle, actor, participant) now
+  follows the time trial's countdown creation (1173.600 s then 1173.750 s; before 1173.700 s
+  then 1174.000 s).
+- won-time-trial-020-nar: two calls fewer on the free-roam
+  `drivingstylescoringparticipantlogic` created at the result (object 514, created 227.600 s).
+  OBSERVED, trial of 10 December (server `56722cea`): selector 9 method 1 at 227.650 s;
+  selector 4 method 1 and method 2 together in row 12771 (228.300 s); selector 4 method 1 again
+  at 228.400 s; selector 4 method 2 at 233.150 s. OBSERVED with the queueing change (round 31
+  review; again on server `1ad0a6e9`, rows 12721-13084): selector 9 method 1 at 227.650 s, one
+  selector 4 method 1 at 228.350 s, selector 4 method 2 at 233.150 s; every call 5 bits, 00000,
+  no reference. OBSERVED, official mro-easy, the logic created after time trial 020 (object
+  7422, row 158220, 3041.280 s): selector 4 method 1 in row 158268 (3042.179 s, 0.90 s after
+  the creation; ours 0.75 s), a Fire [57] on entity 12 in row 158509 (3046.780 s), selector 4
+  method 2 in row 158519 (3046.981 s, 5.70 s after the creation; ours 5.55 s); 5 bits, 00000,
+  no reference. The selector 4 calls now equal the official ones in number, method and
+  argument. OBSERVED in the trial's `server.log` (lines 10431-10486): the course's release entry
+  (`notifications=5 records=2`) was taken only after nine frames of fifteen calls each
+  (`RpcNotifications` from `remaining: 129` down to `remaining: 9`), with every section
+  produced meanwhile behind it; the doubled pair sits in the two frames after that. Which rule of the scoring pass sends selector 4, and why the hold
+  doubled it, was not read in the code: the link is INFERRED from the timing. Still different
+  from the official rows: ours sends selector 9 method 1 right after the creation (the
+  official logic gets no selector 9 call in the row's window) and no Fire [57]. Open.
 
 ## The server's own bound
 

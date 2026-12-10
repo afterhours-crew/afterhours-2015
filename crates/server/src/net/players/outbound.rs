@@ -92,6 +92,14 @@ pub(in crate::net) struct Stamp {
     rank: u8,
     seq: u64,
 }
+impl Stamp {
+    /// The item's place in the listener's production order, whatever its
+    /// epoch and kind.
+    #[cfg(test)]
+    pub(in crate::net) fn produced(self) -> u64 {
+        self.seq
+    }
+}
 const SECTION: u8 = 0;
 const RPC: u8 = 1;
 const ENTRY: u8 = 2;

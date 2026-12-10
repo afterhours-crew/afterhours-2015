@@ -101,8 +101,32 @@ fn joining_and_leaving_the_mode_reserves_and_releases_its_roadblocks() {
     let leave = h.race().logics[&Logic::Leave];
     h.run(2400, vec![logic(LEAVE, leave)]);
     h.run(2500, vec![]);
-    assert_eq!(frame(&h, 2.5), [event(REMOVED)]);
-    assert!(frame(&h, 2.6).is_empty());
+    // The root's release does not end the course: it is held until the
+    // client's leave deletes the mode (OBSERVED official E994 run 02, the
+    // abandon: root's release row 10026 at 196.685 s, the client's leave row
+    // 10027, the deletion row 10031 at 196.787 s, and the course's eight
+    // states, value 1, only in rows 10085 and 10091, 197.686 s on).
+    let mut now = 2500;
+    while !h.race().awaiting_leave {
+        assert!(frame(&h, now as f64 / 1000.).is_empty());
+        now += 100;
+        assert!(now < 10_000, "the mode never asked for the leave");
+        h.run(now, vec![]);
+    }
+    assert!(
+        frame(&h, now as f64 / 1000.).is_empty(),
+        "no release at the root's release"
+    );
+    let left = h.leave();
+    h.run(now + 100, vec![left]);
+    assert!(
+        h.listener.event_state.entries[&h.participant]
+            .race
+            .is_none(),
+        "the client's leave ends the mode"
+    );
+    assert_eq!(frame(&h, (now + 100) as f64 / 1000.), [event(REMOVED)]);
+    assert!(frame(&h, (now + 200) as f64 / 1000.).is_empty());
 }
 
 pub(super) fn race(h: &mut Harness) {
