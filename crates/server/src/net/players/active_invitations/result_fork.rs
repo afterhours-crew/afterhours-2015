@@ -44,9 +44,9 @@ use nfs_content::progression::conditions::Fact;
 pub(in crate::net::players) struct State {
     /// Each fork's last recorded branch, by the fork's objective.
     branches: BTreeMap<u64, Side>,
-    /// Each armed delay: the world ms it runs from and whether its expiry is
-    /// queued, by delay objective.
-    armed: BTreeMap<u64, (u64, bool)>,
+    /// Each armed delay: the world ms it runs from, whether its expiry is
+    /// queued and the branch recorded when it was armed, by delay objective.
+    armed: BTreeMap<u64, (u64, bool, Side)>,
     /// The committed generation the delays were last reconciled against.
     generation: Option<u64>,
 }
@@ -121,9 +121,9 @@ impl State {
         for fork in forks {
             let id = fork.delay.objective;
             let (active, completed) = state(id).ok_or(replication::Error::UnknownObject)?;
-            if active && !completed && self.branches.contains_key(&fork.objective) && !stored(fork)
-            {
-                self.armed.entry(id).or_insert((since_ms, false));
+            let branch = self.branches.get(&fork.objective).copied();
+            if let (true, false, Some(branch), false) = (active, completed, branch, stored(fork)) {
+                self.armed.entry(id).or_insert((since_ms, false, branch));
             } else {
                 self.armed.remove(&id);
             }
@@ -132,7 +132,7 @@ impl State {
         Ok(())
     }
     /// The forks whose delay is due at `world_ms`, each once, at most
-    /// `capacity`, with the branch recorded for each.
+    /// `capacity`, with the branch recorded when each was armed.
     fn due<'a>(
         &mut self,
         forks: &'a [ResultFork],
@@ -144,16 +144,13 @@ impl State {
             if out.len() >= capacity {
                 break;
             }
-            let Some(&branch) = self.branches.get(&fork.objective) else {
-                continue;
-            };
-            let Some((since, queued)) = self.armed.get_mut(&fork.delay.objective) else {
+            let Some((since, queued, branch)) = self.armed.get_mut(&fork.delay.objective) else {
                 continue;
             };
             let after = u64::try_from(fork.delay.duration.as_millis()).unwrap_or(u64::MAX);
             if !*queued && world_ms >= since.saturating_add(after) {
                 *queued = true;
-                out.push((fork, branch));
+                out.push((fork, *branch));
             }
         }
         out
