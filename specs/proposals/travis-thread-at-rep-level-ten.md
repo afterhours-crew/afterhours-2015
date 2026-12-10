@@ -92,13 +92,15 @@ telemetry seconds, about 19 s ahead of world time in that capture).
     #   431 `dragracing_01_pho_advice_3`, attachment length 0, flag 0, then 3 bits 100) and s252 m2
     #   01000 (`TravisIntroDelay`'s completion, supported by telemetry 1721). The client's s49 m1
     #   1000000 follows at 1,702.353 s; no other row lies within 100 ms. The row lies 119.797 s
-    #   after s253 m2 (`ThreadStartDelay`'s completion, 1,582.541 s). INFERRED: the trailing 3
-    #   bits are alignment padding (a 51-bit call header plus 37 = 88 bits; the 51 comes from the
-    #   server's own comment, `crates/world/src/messages.rs:79-80`, not a client trace). The
-    #   official tail is systematic, not arbitrary: 100 on every 37-bit category add and on this
-    #   advice, 000 on the 77-bit unlockmessage in row 78736 (1,588.040 s); padding alone does not
-    #   explain that pattern. The driver was inside the ordinary `time_trial_032`
-    #   (telemetry 1701 to 1812). The client read the message at 1,751.889 s (client s106 m3, 31
+    #   after s253 m2 (`ThreadStartDelay`'s completion, 1,582.541 s). The trailing 3 bits are not
+    #   explained. Alignment padding was proposed (a 51-bit call header plus 37 = 88 bits; the 51
+    #   comes from the server's own comment, `crates/world/src/messages.rs:79-80`, not a client
+    #   trace). The official tail is systematic, not arbitrary, and follows the attachment, so
+    #   padding alone does not explain it: of the official host's 37-bit s106/s107 m2 adds (no
+    #   attachment) 53 of 54 end 0100 and one ends 0011; all 19 of its 77-bit adds (with an
+    #   attachment, as the unlockmessage in row 78736 at 1,588.040 s) end 0000 (RAN,
+    #   `mgr-calls-{e1026,manu-easy,mro-easy,spike-easy}.txt`). What the tail carries is not
+    #   traced. The driver was inside the ordinary `time_trial_032` (telemetry 1701 to 1812). The client read the message at 1,751.889 s (client s106 m3, 31
     #   bits 1000000000001000110101111110000). `TravisIntro` completes in no official capture,
     #   though drag races were run afterwards.
     #   RAN - `dragrace01_session`: the 120 s expiry's job carries the advice for `TravisIntro`
@@ -168,12 +170,12 @@ within 100 ms of each compared row is listed, in wire order inside its row.
 
 The level call (round 24c: the whole official row and every row within 100 ms of it, against
 ours; ours RAN, lane travfix run1, case `won-travis-advice`, server 5c3958c8, decode digest-equal
-to lane travcases run4; official OBSERVED, `tl-spike-easy-all.txt` lines 31490-31530; ghost
+to lane travcases run4; official OBSERVED, `tl-spike-easy-all.txt` lines 31489-31535; ghost
 numbers are each session's own):
 
 | Official, in row order | Ours, in row order | Difference |
 | --- | --- | --- |
-| 1,581.509 s (72 ms before), host: CREATE SpeedLimitGoal, DELETEs of the race's restart and leave logics and 6 other objects, s7 m1 00000 and s78 m0 (37 bits) on the race game mode, s58/s66/s67/s65/s63/s64 m0 (69 bits each) on SubLevel 169 with Participant 362, s71 m0 00000, s71 m1 11111 and s66 m0 00000 on the race game mode, s84 m0 00000 and s87 m0 00000 on SubLevel 236, s146 m0 00000 on SubLevel 247 | 790.200 s client s105 m2 (71 bits); 790.250 s host: s8 m0 (69 bits) and s7 m2 (133 bits) on the race game mode, s58/s66/s67/s65/s63/s64 m0 (69 bits each) on SubLevel 2 with Participant 181 | ours has no s7 m1, s78 m0, s71 m0, s71 m1 11111 or racegamemode s66 m0 in this row and no creation or deletion; the race-end rows are outside this thread (named, not compared further) |
+| 1,581.509 s (72 ms before), host: CREATE WanderGoal and SpeedLimitGoal, DELETEs of the race's restart and leave logics and 6 other objects, s7 m1 00000 and s78 m0 (37 bits) on the race game mode, s58/s66/s67/s65/s63/s64 m0 (69 bits each) on SubLevel 169 with Participant 362, s71 m0 00000, s71 m1 11111 and s66 m0 00000 on the race game mode, s84 m0 00000 and s87 m0 00000 on SubLevel 236, s146 m0 00000 on SubLevel 247 | 790.200 s client s105 m2 (71 bits); 790.250 s host: s8 m0 (69 bits) and s7 m2 (133 bits) on the race game mode, s58/s66/s67/s65/s63/s64 m0 (69 bits each) on SubLevel 2 with Participant 181 | ours has no s7 m1, s78 m0, s71 m0, s71 m1 11111 or racegamemode s66 m0 in this row. Ours does create and delete in its 790.250 s row: it creates 6 objects (ghosts 541-543 of blueprint 502, 544 of blueprint 2, a WanderGoal with allocation_serial 41 and a SpeedLimitGoal with allocation_serial 42, the same goal pair the official row creates) and deletes 7 (531, 510, 511, 526, 527, 528, 529) (RAN by the round 24c review on lane travfix run1); the race-end rows are outside this thread (named, not compared further) |
 | 1,581.581 s: CREATE `gameplay/raceeventawardsselectionparticipantlogic` | 790.300 s: no creation; an Items file row starts (handler 4) | ours creates no awards-selection logic here |
 | (in the 1,581.509 s row) | 790.300 s: s84 m0 00000, s87 m0 00000 on SubLevel 69, s146 m0 00000 on SubLevel 80, positions 0-2 | ours puts these three calls in the level call's row; officially they close the row 72 ms earlier |
 | s149 m0 00000 on SubLevel 247 | s149 m0 00000 on SubLevel 80, position 3 | none |
@@ -206,7 +208,7 @@ The advice row:
 | --- | --- | --- |
 | s49 m0 00000 on a SubLevel (periodic, about every 1.1 s) | none in the row | ours sends its periodic s49 m0 at other times; not part of this thread |
 | s251 m0 00000 on the progression object | s251 m0 00000 on the progression object, position 0 | none |
-| s106 m2, 37 bits 1000000000001000110101111000000000100 | s106 m2, 37 bits 1000000000001000110101111000000000000, position 1 | the trailing 3 bits: official 100, ours 000 (INFERRED padding, see the evidence above) |
+| s106 m2, 37 bits 1000000000001000110101111000000000100 | s106 m2, 37 bits 1000000000001000110101111000000000000, position 1 | the trailing 3 bits: official 100, ours 000 (unexplained; the official tail follows the attachment, not padding alone, see the evidence above) |
 | s252 m2 01000 on the progression object | s252 m2 00000 on the progression object, position 2 | the argument: official 01000, ours 00000 (unexplained; s253 m2 carried 00000 in both) |
 | 119,797 ms after s253 m2 | 120,000 ms after s253 m2 | 203 ms (installed Delay #8 is 120 s) |
 | within 100 ms: client s49 m1 1000000 at 1,702.353 s | within 100 ms: no other call or file row (ghost state updates and empty rows only) | the client's answer to s49 m0 |
@@ -226,7 +228,15 @@ the in-row order of the advice row and the read's bits.
 At level 10 the level's own rows (`won-travis-advice` and `won-rep-level-10`) now send the
 unlockmessage (77 bits) before rearfenders (37 bits), the official order of row 78736
 (1,588.040 s); until lane lvrows (10 December) ours sent rearfenders first. The rule and its
-evidence are in `level-unlock-message-order.md`.
+evidence are in `level-unlock-message-order.md`. The rest of that row and its 100 ms
+neighbourhood still differ. Officially the row also deletes an Actor and sends s24 m0 00000 on
+SubLevel 169 with Participant 7970 before the two adds (OBSERVED, `tl-spike-easy-all.txt`
+1,588.040 s; the round 24c review also reads an s3 m1 at the end of the row from
+`r21/trace-b/spike-win.jsonl`, not in that decode), and 100 ms later the host creates three
+Participants and two Actors and sends s24 m0 on SubLevel 169 at 1,588.240 s (the next racers).
+Ours holds only the two adds in its 796.850 s row and no other row within 150 ms of it (RAN by
+the round 24c review on `won-travis-advice`). The 37-bit add's tail also differs: ours 0000,
+official 0100. Each of these is a named difference, not built.
 
 Sessions restored at level 10 or more (RAN run3): a save that holds `TravisIntroDelay` active
 (`won-rep-level-11`, `rep-level-10-drift-trial-025`, `rep-level-10-time-trial-020`, each from the

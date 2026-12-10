@@ -57,6 +57,12 @@ between them only updates the attachment. This reproduces levels 3, 5, 8 and 10 
 catalog (`net::players::events::tests::installed::level_unlock_order`). It is a fit to the four
 official rows, not a traced mechanism.
 
+The rule also changes two other installed levels: 25 (12 parts, the last 6 filtered out) and 40
+(16 parts, the last 8 filtered out). Neither grants a category, so the wire is unchanged (one part
+message carrying the last part's attachment); only the stored pending order changes (0 instead of
+5 or 7). Every other installed level is unchanged (RAN by the round 24c review over the prepared
+`item-content.json` with the object-26 exclusion set).
+
 ## Not built
 
 - Level 20 (mro-easy): the native controller change came before the part, so the category
