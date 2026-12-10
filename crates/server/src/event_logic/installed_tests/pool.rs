@@ -24,7 +24,10 @@ fn a_second_installation_held_at_once_is_a_fork_not_a_second_load() {
     );
     assert_eq!(first.generated, second.generated);
     let id = "gameplay/gamemodes/sprint_race_007";
-    let (a, b) = (first.prepare(&[id]), second.prepare(&[id]));
+    let (a, b) = (
+        first.prepare_unshared(&[id]),
+        second.prepare_unshared(&[id]),
+    );
     assert_eq!(a.refused(), b.refused());
     let events = |p: &prepare::Prepared| {
         p.contents()

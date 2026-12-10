@@ -14,7 +14,7 @@ use std::{
     collections::BTreeMap,
     ops::{Deref, DerefMut},
     path::PathBuf,
-    sync::{Condvar, Mutex, MutexGuard},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock},
 };
 
 pub(crate) struct Installed {
@@ -56,6 +56,22 @@ static RETURNED: Condvar = Condvar::new();
 
 fn pool() -> MutexGuard<'static, Pool> {
     POOL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One id list's preparation, made once per test process.
+#[derive(Default)]
+struct Memo {
+    value: OnceLock<Arc<prepare::Prepared>>,
+    /// How many times this list was prepared (at most once with the memo).
+    runs: std::sync::atomic::AtomicUsize,
+}
+
+/// Prepared batches by their exact id list (test speed only; see
+/// [`Installed::prepare`]).
+static PREPARED: Mutex<BTreeMap<Vec<String>, Arc<Memo>>> = Mutex::new(BTreeMap::new());
+
+fn prepared() -> MutexGuard<'static, BTreeMap<Vec<String>, Arc<Memo>>> {
+    PREPARED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// One loaded installation, held by one test; returned to the pool when the
@@ -170,8 +186,35 @@ impl Installed {
             roster: self.roster.clone(),
         }
     }
+
     /// Prepare every listed variant; refusals are returned, never fatal.
-    pub fn prepare(&mut self, ids: &[&str]) -> prepare::Prepared {
+    ///
+    /// The same id list is prepared once per test process: every pooled
+    /// installation is the first one or a fork of it (the same installation,
+    /// categories, vehicles and items), so a list's preparation is the same
+    /// in every test, and many tests prepare the same lists (for example
+    /// `sprint_race_007` beside the event under test). A later call with the
+    /// same list shares the first call's result ([`PREPARED`]); a call made
+    /// while that list is being prepared waits for it.
+    pub fn prepare(&mut self, ids: &[&str]) -> Arc<prepare::Prepared> {
+        let roster = self.authored(ids);
+        let key = ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let memo = prepared().entry(key).or_default().clone();
+        memo.value
+            .get_or_init(|| {
+                memo.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Arc::new(self.roster_with_workers(roster))
+            })
+            .clone()
+    }
+    /// [`Installed::prepare`] without the per-process memo: a preparation
+    /// on this installation's own reader.
+    pub fn prepare_unshared(&mut self, ids: &[&str]) -> prepare::Prepared {
+        let roster = self.authored(ids);
+        self.roster_with_workers(roster)
+    }
+    /// The authored entries of `ids`, in roster order.
+    fn authored(&self, ids: &[&str]) -> Vec<Entry> {
         let roster: Vec<_> = self
             .roster
             .iter()
@@ -179,6 +222,9 @@ impl Installed {
             .cloned()
             .collect();
         assert_eq!(roster.len(), ids.len(), "every requested id is authored");
+        roster
+    }
+    fn roster_with_workers(&mut self, roster: Vec<Entry>) -> prepare::Prepared {
         prepare::roster_with_workers(
             &mut self.index,
             roster,
@@ -1254,4 +1300,5 @@ fn the_drag_tutorial_boolean_is_the_drag_voice_tutorial_set_by_a_drag_result() {
     );
 }
 
+mod memo;
 mod pool;
