@@ -680,7 +680,13 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      (`0x144168f46`; slot at `0x14218d218`) and directly from `0x14399a667` and `0x143a11ab8` (RAN
      `relxref.py`, `xref-fill.txt`). Slot 54 is reached through `0x1439a5560` (`mov rax, [rdx]; mov
      rcx, rdx; mov rdx, r8; jmp [rax + 0x1b0]`), slot 13 (`+0x68`, `0x14218d6c8`) of the same
-     factory vtable as the creator; when the creation path calls that factory slot was NOT read. Of the 82 `call [reg +
+     factory vtable as the creator. The factory's slot 14, the allocator `0x1437a4ee0`, calls slot 8
+     (the creator, `0x1437a4fc8`), then `0x1437a5100` for each entry of the entity data's list
+     `[data + 0x60]` (`0x1437a502d..0x1437a506c`), then slot 13 (`0x1437a507a`), so the fill runs
+     after that loop (TRACED order; that the loop creates the vehicle component is INFERRED,
+     `0x1437a5100` not read). The allocator is reached through `0x1437a4110` (`0x1437a4164`), a
+     virtual slot of many classes (RAN `relxref.py`, `xref-1437a4110.txt`); who builds the info it
+     passes was not read. Of the 82 `call [reg +
      0x1b0]` and 2 `jmp [reg + 0x1b0]` sites (RAN `scan1b0.py`, a heuristic), the one read in the
      entity core, `0x1439e1930`, uses a returned flag and is not that call.
    - Flag `0x8000` of a component record's `+8`: the vehicle component's constructor `0x1441c7730`
@@ -692,8 +698,8 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      turns data booleans at `+0x5c..+0x62` of its second argument into flags of its first; that this
      is not a component record is INFERRED. So the record lacks `0x8000` from construction (TRACED)
      and the component is collected into `[entity + 0x1b0]` when the fill runs after its
-     construction (the fill's time against the component's construction INFERRED, as is the
-     absence of a later set).
+     construction (the fill runs after the allocator's component loop, above; that the loop
+     constructs the vehicle component and that nothing sets `0x8000` later are INFERRED).
 4. **The server's step length (TRACED getter; the value OBSERVED through the walk grid).**
    - The tick loop `0x143975420` (called at `0x143973f13`) has two branches. With its `dl` argument
      set it calls the server tick `0x143973570` once with the frame's delta as the update's float
