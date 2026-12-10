@@ -55,6 +55,16 @@ results logics to the departure, as before. The rule is the time trial's only: t
 result row creates no set logic (DriftTrial_023_NAR 477.747 and 477.848), and no official sprint
 row was compared in this round.
 
+Ours after the change (RAN the story case `won-time-trial-020-nar` on server 29d174a5): the result
+calls at 227.650 as before; 515 created and 503, 504 and 505 deleted at 227.800, three host rows
+later and after the client's leave (227.700), because the section queues behind the replication
+already waiting in that tick; 515 deleted with the mode at 228.200 (the mode's deletion was at
+228.350 before). DIFFERENCE, named, not closed: officially the creation and the three deletions
+are in the result calls' own row. RAN the keyed MRO row `timetrial-020-nar-pursuit-overlap` on
+that decode: the class `entity gameplay/addsetparticipantnoevent` no longer fails (13 failing
+classes to 12 with the round 31 comparison tools of research 872568f2f, 22 to 21 with the tools of
+research cc52c6dc6); no class was added.
+
 Not built, named: (a) with an AI racer still in the world the official set logic outlives the mode:
 3166 (created 621.348 in the bust row) is deleted at 624.946 with the racer's participant 2243 and
 actor 2242, not at 621.747 with mode 2246; ours deletes it with the mode. (b) An exit without a
