@@ -172,7 +172,7 @@ telemetry seconds since boot, about 19 s ahead of world time in that capture).
       Given the driver has finished the sprint <place>
       And the driver's total REP is <rep>
       When 5 seconds of world time pass
-      Then the next sprint objective becomes active
+      Then Obj4 becomes active
       And the driver receives Spike's <member> invitation with it
 
       Examples:
