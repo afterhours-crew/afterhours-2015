@@ -101,20 +101,30 @@ telemetry seconds since boot, about 19 s ahead of world time in that capture).
     #   READ - reporter #173's result -> Obj2 Complete, with no filter (its only link is the
     #   DetailsReferer #103); Obj2 COMPLETED -> Obj04 Delay Active.
     #   OBSERVED - spike-easy: the sprint ended 3rd of 7 with one racer unfinished (telemetry 998
-    #   to 999 s; world ms: racegamemode 3628 holding entries s7 m1, each with s78 m0 carrying the
-    #   held place in its leading 32 bits, 3622 at 953430 (1), 3624 at 956832 (2), the human 362 at
-    #   958031 (3), 3623 at 960430 (4), 3619 at 960630 (5), 3625 at 965831 (6); racer 3620,
-    #   registered like the others, ran in place 7 from 814833 on, had 32 of the holders' 35 s8 m0
-    #   calls and no holding entry before the result; the build-plan inventory's "3rd of 6" left it
-    #   out); at 979.138 s s18 m0 and s13 m2 on the progression object, no message in that row.
+    #   to 999 s; world ms: racegamemode 3628 holding entries s7 m1 in the order 3622 at 953430,
+    #   3624 at 956832, the human 362 at 958031, 3623 at 960430, 3619 at 960630, 3625 at 965831;
+    #   each is followed by s78 m0 (37 bits), whose leading 32 bits read as the place only by an
+    #   INFERRED decode (not traced): 3622, 3624 and 3625 one value each, 1, 2 and 6 (tail 00001),
+    #   the human one, 3 (tail 01010, line 19790); 3623 and 3619 two each with an s71 m0 between,
+    #   3623 5 (00001) then 4 (01010), 3619 4 (00001) then 5 (01010) (lines 19841-19845,
+    #   19854-19858); the 01010 values follow the holding order, the two 00001 values contradict
+    #   it and are not explained. Registration: s0 m2, s51 m0, s52 m0/m1 and s59 m0 (800438 to
+    #   800632) go to the six AI only (3619, 3620, 3622 to 3625); the human enters through s59 m1
+    #   and s3 m0 at 811434 and s3 m1 and s7 m0 at 811833; s78 m0 is the running place (INFERRED),
+    #   not a registration call. Racer 3620, one of the six AI, has its last s78 m0 at 814833 with
+    #   a value of 7, had 32 of the holders' 35 s8 m0 calls and no holding entry before the result;
+    #   the build-plan inventory's "3rd of 6" left it out); at 979.138 s s18 m0 and s13 m2 on the
+    #   progression object, no message in that row.
     #   RAN - story cases `won-sprint-001-nar` (won), `won-sprint-001-nar-third` (third, the
     #   harness's `:place-3` with the official holding gaps above; the installed third tier, cash
     #   +1,500 and REP +7,500 plus the 1,000 driving-style awards) and `won-sprint-001-nar-lost`
     #   (last, behind the prepared event's 6 opponents: the harness's constructed `:lose` placing):
     #   Obj2 completes in all three and Obj04 Delay is active, no message stored. The result rows'
-    #   calls (selector, method, references, argument bits) are the same in the three runs; the
-    #   official row's s95 m0 on sub-level 222 (37 bits, leading 32 bits 0, tail 00011) is among
-    #   the sub-level 222 calls listed missing below, and whether it carries the place is not traced.
+    #   calls (selector, method, references, argument bits) are the same in the three runs. The
+    #   official row's sub-level 222 calls, s95 m0 among them, are in ours 50 ms after the result
+    #   row, in a split host row (346450; see "Sprint result" below); our s95 m0 carries 37 zero
+    #   bits where the official one carries the value 3 (tail 00011, 979138), and whether it
+    #   carries the place is not traced.
     @SPD-THR-004
     Scenario Outline: The sprint completes its objective whatever the driver's place
       Given the sprint objective is active and Spike's sprint invitation is read
@@ -183,8 +193,25 @@ progression object; selectors and methods agree on it in every row below.
 - Sprint result. Official 979.138 s: s66 m1 `11111` and s56 m0 on the race object, s147 m0, s95 m0,
   s148 m1 and s30 m1 on sub-level 222 (the sprint events' sub-level), s18 m0 `00000`, s13 m2
   `00000`, s56 m1 `11111`, s5 m0, s0 m1, s1 m1. Ours (won-sprint-001-nar row 16330, 346.400 s):
-  s66 m1 `00000`, s56 m0, s18 m0 `00000`, s13 m2 `00000`. Differences: the s66 m1 argument, and
-  the other official calls of that row are not in ours. No message in either row.
+  s66 m1 `00000`, s56 m0, s18 m0 `00000`, s13 m2 `00000`. No message in either row.
+  Round 25 fixup (RAN, lane `outcomes` run1, extracts
+  `lane-outcomes/r25/probes/rows-result-won-sprint-001-nar*.txt`, the same in the won, third and
+  lost runs from 346.400 s on; official lines 19979 to 20035): every call of the official result
+  row is sent by ours, split over three host rows. Row 346.450 s (+0.05 s) holds s148 m1, s147
+  m0, s95 m0 and s30 m1 on our object 55 (official sub-level 222), in another order than the
+  official s147 m0, s95 m0, s148 m1, s30 m1; row 346.500 s (+0.10 s) holds s56 m1 `00000` (official `11111`), s5 m0, s0 m1 and s1 m1 and
+  starts the 37-bit block. Differences: the s66 m1 and s56 m1 arguments (`11111` officially,
+  `00000` in ours); the s95 m0 argument (37 bits, the value 3 with tail `00011` officially at
+  979.138 s, 37 zero bits in ours); the 37-bit block on sub-levels 273 to 279 (s9, s19, s29, s39
+  and s49 m0 on 273, s18/s28/s38/s48 m0 and s4/s16/s28/s40 m0 on 274 to 279, in rows 979.230 s
+  and 979.332 s), the value 3 (tail `00011`) in every call officially and 0 in every call of ours
+  (346.500 to 346.600 s); which of our sub-levels stands for which official one, and the
+  selectors on each (ours also sends s8 m0 on sub-levels 107 to 111), were not compared. Not
+  compared at all: the official result row's 9 deletions (3629 participantingamemodelogic, 3630
+  gamemodesoundplb, 3631 eventtelemetrylogic, 4625 WanderGoal, 4626 SpeedLimitGoal, 4627, 4628,
+  4629 raceeventawardsselectionparticipantlogic, 4630), the creation of 4686
+  drivingstylescoringparticipantlogic at 979.230 s, and the deletion of racegamemode 3628 at
+  979.332 s.
 - No world-channel `ChallengeProgress` message is in any of the official rows above (the
   timeline prints host message kinds; the nearest is at 642.729 s, outside them).
 
@@ -194,12 +221,22 @@ progression object; selectors and methods agree on it in every row below.
 ## Live-run watch list
 
 Items a live run of this thread must look at (round 23 lane `speed` report, extended by the round 23
-case fixup):
+case fixup and the round 25 fixup):
 
 - The 5-bit arguments `11111` on the result rows' s64 m1 (circuit) and s66 m1 (sprint), on s54 m1
   (circuit) and on s55 m1 at the video's end; `01000` on Obj02 Delay's completion (s26 m2); all
   `00000` in ours.
 - The 37-bit scoring values (s48 m0 in the circuit's result: 3 officially, 0 in ours).
+- The sprint result (round 25 fixup): s56 m1 `11111` officially, `00000` in ours; the s95 m0
+  argument on sub-level 222 (the value 3, tail `00011`, at 979.138 s officially; 37 zero bits in
+  ours at 346.450 s), and whether it carries the place (not traced); the 37-bit block on
+  sub-levels 273 to 279 (rows 979.230 s and 979.332 s: the value 3 in every call officially, 0 in
+  ours at 346.500 to 346.600 s); not compared yet: the result row's 9 deletions, the creation of
+  drivingstylescoringparticipantlogic at 979.230 s and the deletion of racegamemode 3628 at
+  979.332 s.
+- The holding entries' s78 m0 values: 3623 and 3619 each get two (5 then 4, 4 then 5; tails
+  `00001` then `01010`), the `00001` values against the holding order; the decode of the leading
+  32 bits as the place is INFERRED.
 - The missing s81 m0 and the result rows' marker calls; the split of each official result row and of
   the video-end row over three of ours.
 - The sprint invitation row's s46 m3 (twice), s49 m0 and driverdetails s2 m0 / s3 m0, missing from
