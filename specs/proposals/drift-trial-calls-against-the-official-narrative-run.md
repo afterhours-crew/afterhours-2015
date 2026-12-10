@@ -15,7 +15,10 @@ mode 1737 created 362.151 and deleted 478.047; P is participant 377, the AI is p
 Ours: the story case `won-drift-trial-023-nar` on server 56722cea, game mode 325 created 85.700
 and deleted 210.950; P is 181, the AI is 321. RAN: the round 31 lane's dump of both keyed streams
 (`cache/scratch/post-prologue/r31/mrorows/dump-drift/`, `order.py`, `rawc.py`); the classes are
-listed in `CLASSES.md` and `GAPS.md` beside it. No selector below is traced in the client; they
+listed in `CLASSES.md` and `GAPS.md` beside it. A second official drift trial of the same capture
+is used where it is named: DriftTrial_025_NAR (telemetry string READ from the anchor scan), game
+mode 2718, 1988.280 to 2126.668, P and two AI opponents (2714, 2715); RAN `order_all.py` over the
+whole decode (`order-all-official-mro.txt`). No selector below is traced in the client; they
 are written as the decode gives them (game-mode ghost, selector, method, argument bits).
 
 ## 1. The DNF refresh comes before the progress call, for both racers
@@ -23,7 +26,8 @@ are written as the decode gives them (game-mode ghost, selector, method, argumen
 OBSERVED: in every update row of the run the host sends `s6 m0 a69` and then `s5 m2 a133` with the
 same racer reference: 37 of 37 `s5 m2` calls follow an `s6 m0` of the same racer in the same row
 (RAN `order.py`, `order.out`). First rows: the AI at 377.042, P at 377.841. Two further `s6 m0`
-calls stand in the countdown-end row (373.242) before `s5 m3`.
+calls stand in the countdown-end row (373.242) before `s5 m3`. DriftTrial_025_NAR shows the same
+order in 49 of 49 rows, for all three racers: 86 of 86 in the two official drift trials decoded.
 
 Ours: `s5 m2 a133` and then `s6 m0 a69` in all 38 update rows (first 102.450).
 
@@ -46,6 +50,9 @@ Scenario: A drift trial refreshes the DNF deadline before it announces a crossin
 OBSERVED: P finishes at 468.544 (`s5 m1`, `s68 m0`, both `[1737, 377]`; the score logic 1774 is
 deleted in that row). The AI goes on: `s6 m0`, `s5 m2` `[1737, 1734]` at 470.046 and 473.245. No
 `s5 m1` or `s68 m0` names the AI before the result row (477.848) or the mode's deletion.
+DriftTrial_025_NAR: P finishes at 2115.868 (`s5 m1` `[2718, 377]`); neither opponent gets an
+`s5 m1` before the mode's end call at 2126.467. So 3 of 3 opponents in the two runs get no finish
+call.
 
 Ours: P at 200.850; at 201.650, 0.800 s later, one row gives the AI `s5 m2`, `s6 m0`, `s5 m1`
 and `s68 m0`. Where the server decides the opponent's finish was not read in this round.
@@ -69,19 +76,19 @@ Ours, rows 210.250 and 210.350: `s68 m1` (argument 00000), `s16 m0`, `s16 m1`, `
 There is no `s0 m3`.
 
 READ `crates/server/src/net/players/events.rs` lines 3415 to 3432: a completed event never sends
-the participant release (root method 3). The comment there lists three rules that fit the one
-official bust row, among them "no m3 once every AI has finished". INFERRED: this row fits that
-rule from the other side (the AI had not finished, and the release is sent). One official row;
-the official narrative time trial 020 (no opponent) has no `s0 m3` in its result row (3041.280).
+the participant release (root method 3).
 
-Proposed scenario:
+The official rows do not agree on when it is sent, so no rule and no scenario is proposed:
 
-```gherkin
-Scenario: A drift trial result releases the driver while an opponent is still running
-  Given a drift trial whose opponent has not finished
-  When the result ends the event for the driver
-  Then the server sends the driver's participant release before the game mode's end call
-```
+- DriftTrial_023_NAR (one opponent, not finished): `s0 m3` `[1737, 377]`, then `s0 m1` (477.848).
+- DriftTrial_025_NAR (two opponents, neither finished): `s0 m1` `[2718]` only (2126.467), no
+  `s0 m3` on the mode in its whole life.
+- The narrative time trial 020 (no opponent): no `s0 m3` in its result row (3041.280).
+
+So "the release is sent while an opponent is still running" fits the first row and is contradicted
+by the second. The comment at lines 3415 to 3424 lists "no m3 once every AI has finished" among
+three rules that fit the one official bust row; the second row above does not support reading it
+the other way round. What decides the release at a completed drift trial is not known.
 
 ## 4. The score logic's drift calls
 
@@ -110,5 +117,5 @@ car. No scenario is proposed for this point until that is traced.
 ## Not built
 
 All four points. Point 1 is a change of one branch; it still needs a test on the installed
-catalog and the story case run again. Points 2 and 3 depend on how the opponent's run is ended.
-Point 4 needs a trace first.
+catalog and the story case run again. Point 2 depends on how the server ends the opponent's run.
+Point 3 has no rule yet (two official rows that differ). Point 4 needs a trace first.
