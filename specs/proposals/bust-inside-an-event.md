@@ -88,8 +88,10 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   event's logics go in the tick that deletes the escape mode, and that tick and the next run one
   full event step each, on a constructed race; the second pass runs nothing without a pending
   bust and takes only the bust when one is pending, leaving another queued input);
-  `net::players::events::tests::bust_pass` (the second pass writes no invitation and advances no
-  restart, each failing when only its gate in `event_pass` is reverted); and
+  `net::players::events::tests::bust_pass` (the second pass writes no invitation, advances no
+  restart, releases no held Alive, stores no active set and takes nothing from a failed event
+  state; each test fails when only its own gate in `event_pass` is reverted, RAN round 26b,
+  `lane-bust/r26b/mut-*.log`); and
   `busted_in_event::a_bust_taken_by_the_second_event_pass_on_the_installed_time_trial` (the bust
   taken by `advance_event_busts` on the installed `time_trial_027_nar`).
 - The leave calls without the racer's s0 m3 rest on a server rule (`Race::busted`, "a bust drops
