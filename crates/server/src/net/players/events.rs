@@ -3843,16 +3843,21 @@ impl PlayerListener {
             // drift-prestige runs 1-3, against a DNF refresh per crossing);
             // its DNF refresh goes alone.
             out.rpcs.push(dnf);
-        } else if racer == participant
-            && matches!(
-                content.family(),
-                event_logic::Family::Sprint
-                    | event_logic::Family::TimeTrial
-                    | event_logic::Family::Drag
-            )
+        } else if content.family() == event_logic::Family::DriftTrial
+            || (racer == participant
+                && matches!(
+                    content.family(),
+                    event_logic::Family::Sprint
+                        | event_logic::Family::TimeTrial
+                        | event_logic::Family::Drag
+                ))
         {
             // The human's sprint and time-trial checkpoint refresh the DNF
             // deadline before announcing that crossing (including the finish).
+            // A drift trial does so for every racer (official mro-easy
+            // DriftTrial_023_NAR: s6 m0 then s5 m2 in 37 of 37 rows, the
+            // driver's from 377.841 s and the AI opponent's from 377.042 s;
+            // DriftTrial_025_NAR, two opponents: 49 of 49).
             out.rpcs.extend([dnf, waypoint]);
         } else {
             out.rpcs.extend([waypoint, dnf]);

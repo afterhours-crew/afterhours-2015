@@ -3,9 +3,10 @@
 Proposed for the owner's approval as an addition to `specs/events/drift-trials-and-contests.feature`
 (APPROVED 2026-12-07), which is unchanged; no APPROVED scenario states the order or presence of
 these calls today (its two scenarios are about the reward tier and the contest placing). Until a
-decision is made, no test cites a scenario for it. Nothing in this proposal is built: the server
-is unchanged, and the keyed MRO comparison row `drifttrial-023-nar` reports each point as a
-failing class.
+decision is made, no test cites a scenario for it. Point 1 is built (a server rule from the
+official rows below; test `net::players::events::tests::installed::drift_trial_order`). Points 2
+to 4 are not built, and the keyed MRO comparison row `drifttrial-023-nar` reports them as failing
+classes.
 
 Labels: TRACED (address), OBSERVED (capture, world time in seconds, row), READ (file and
 line, or asset and node), RAN (script and output), INFERRED, CONSTRUCTED.
@@ -29,12 +30,16 @@ same racer reference: 37 of 37 `s5 m2` calls follow an `s6 m0` of the same racer
 calls stand in the countdown-end row (373.242) before `s5 m3`. DriftTrial_025_NAR shows the same
 order in 49 of 49 rows, for all three racers: 86 of 86 in the two official drift trials decoded.
 
-Ours: `s5 m2 a133` and then `s6 m0 a69` in all 38 update rows (first 102.450).
+Ours before this change (server 56722cea): `s5 m2 a133` and then `s6 m0 a69` in all 38 update
+rows (first 102.450). The crossing sender in `crates/server/src/net/players/events.rs` sent the
+DNF refresh first only for the human of a sprint, a time trial or a drag; every other racer and
+family got the progress call first.
 
-READ `crates/server/src/net/players/events.rs`, the crossing sender (lines 3836 to 3858):
-the DNF refresh goes first only for the human of a sprint, a time trial or a drag; every other
-racer and family gets the progress call first. The drift trial is not among the first group.
-That branch states official rows for the drag and the touge only.
+Built: that branch now also takes the drift trial, for every racer. The installed-catalog test
+drives drifttrial_023_nar and requires every crossing row of the driver to be the DNF refresh
+(installed selector 6) and then the progress call (installed selector 5); it fails on the old
+branch. The harness drives the driver's crossings only; the opponent's row comes from the same
+branch.
 
 Proposed scenario:
 
@@ -116,6 +121,5 @@ car. No scenario is proposed for this point until that is traced.
 
 ## Not built
 
-All four points. Point 1 is a change of one branch; it still needs a test on the installed
-catalog and the story case run again. Point 2 depends on how the server ends the opponent's run.
+Points 2 to 4. Point 2 depends on how the server ends the opponent's run.
 Point 3 has no rule yet (two official rows that differ). Point 4 needs a trace first.
