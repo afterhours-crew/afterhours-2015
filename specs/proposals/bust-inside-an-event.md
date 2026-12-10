@@ -71,7 +71,11 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   The rest of the event step (discovery, world volumes, mode notifications, invitations,
   membership, other inputs, due steps, deadlines, AI, restarts, scene membership, held Alive)
   runs once per tick, in the first pass; an input other than a bust waits for the next tick's
-  full pass. The event's logics then go in the output of the tick that deletes the escape mode.
+  full pass. That ordering is a SERVER RULE, grounded in no official row: when the tick's first
+  full pass deferred its inputs on capacity ("Retry the same inputs"), a bust taken by the second
+  pass overtakes a client input queued before it, and by the next full pass the bust's exit may
+  already have ended the race (the old full second pass kept arrival order). The event's logics
+  then go in the output of the tick that deletes the escape mode.
   Only when that tick's first event pass left output that still waits (`event_barrier`) does
   the bust wait for a later tick.
 - `net::players::events::event_busted`: the event's leave path (`Exit::Abandon`: the event logics
@@ -113,12 +117,17 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
 - The addset logic: the official bust row 31583 deletes the old addsetparticipantnoevent 2298 AND
   creates a new one, 3166 (blueprint 2246), in the same row; 3166 lives until 624.946. Ours
   deletes its `Logic::AddSet(0)` and creates none; at a bust it creates the cooldown logic only.
-- The official bust row 31583 carries 16 host calls, all with refs [target, 377] except 186 s18:
+- The official bust row 31583 carries 15 host calls (1 + 2 + 6 + 4 + 2), all with refs [target, 377] except 186 s18:
   194 s1 m1; 186 s45 m4 and 186 s18 m1 [186] (both forwarded); 206 s3, s8, s12, s16, s20 and s24
   m1, each with the 5-bit argument 11111 (the row before, 31569 at 621.147, has the matching 206
   m0 calls with the 37-bit argument ...011); 202 s56, s57, s58 and s59 m1 (forwarded); 324 s9 m1
-  and 325 s9 m1 (forwarded). Ours sends none of these 16 calls in the bust tick (RAN, the
-  round-25c review's probe through `net::world_ticks`: no RPC in the bust tick).
+  and 325 s9 m1 (forwarded). Ours sends none of these 15 calls in the bust tick. In a race with no
+  AI racer our bust tick sends no RPC at all (RAN, the round-25c review's probe through
+  `net::world_ticks` on the constructed `running_race(false, false)`). With an AI still racing it
+  sends nine GameMode calls on each AI, in this order: s5 m1, s10 m0 (EventPosition), s12 m0, s12
+  m1, s3 m0, s0 m3, s3 m1, s2 m0 and s0 m4 (RAN, the round-26 review's probe of the narrowed
+  `advance_event_busts` on the constructed `running_race(true, false)` at 338798ec,
+  `r26/review-bust/probe2-run.log`: 18 calls on two AI racers).
 - Ours also deletes, in the bust tick, a scene ghost of the event (record 215 in the round-25b
   review's probe) and the event's AiPacingGroup, which the tick's first event pass updates and
   the second pass deletes (record 59 in the round-25c review's probe, constructed race). The
@@ -131,7 +140,7 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   2250, 2251, 2255 and 2298-2300; the escape mode 2926 with PursuitInfo 2924 and plbs 2927 and
   2928; the post-bust goals 3161-3164; and traffic and cop participants, actors, vehicles and
   goals (2636, 2637, 2811, 2880, 2881, 2886, 2887, 2905, 2906, 2916, 2917, 2964, 2965, 2973,
-  2974, 3020, 3021, 3036, 3037, 3096, 3097, 3131, 3156-3159). 573 and 1531-1536 were created
+  2974, 3020, 3021, 3036, 3037, 3096, 3097, 3131, 3156-3159). 573, 1531, 1532 and 1534-1536 were created
   before 498 s (not printed here). The rows around it are
   not built either: 621.246 (row 31576) creates illegalactivityplb 3165; 621.449 (row 31589)
   deletes the human's car 574, 1755 (the parent of 2255) and 11 other ghosts and sends 15
@@ -144,7 +153,14 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   377]; before the GM calls, s21 m1 on 334 and s9 m1 and s21 m1 on 335 (refs with 377); after
   them 196 s1 m1 and 196 s9 m1; and two Participants (3174, 3175) with their Actors are created
   and 2970 deleted. Row 31599 (621.646) then has 197 s1 m1, 203 s1 m1, 213 s0 m1, the 194
-  s61/s63 calls and eight 37-bit calls on 322. Ours sends the four GM calls plus 12 s1 m1, 12 s9
+  s61/s63 calls and eight 37-bit calls on 322, and deletes 2602, 2610, 2611, 2619 and 2969:
+  Participants 2602 and 2610 with their Actors 2611 and 2619 (created at 544.350-544.849, rows
+  27417-27446) and Participant 2969 (created at 584.248, row 29564); what ours deletes then is not
+  compared.
+  Between the bust row and the leave row, the client's row 31584 (621.359) carries three logic
+  events on the new Vehicle 3168 (entity 2, index 82, events 21578436, 14703462 and 28404286);
+  the client sends the same three on earlier new vehicles (2255, 2314 and 2349; decoded excerpt
+  lines 39-41, 608-610 and 764-765). Not built or checked: ours creates no Vehicle 3168. Ours sends the four GM calls plus 12 s1 m1, 12 s9
   m1 and 13 s1 m1 (the leave path's), and none of the 186, 334/335 or 322 calls. The installed
   test asserts only the calls on the game mode.
 - The client's row 31572 (621.195) carries tgt=194 s9 m0 refs=[194, 377] (194 is the world-role
@@ -199,3 +215,10 @@ OBSERVED, official mro-easy rows (the grounding's decoded `refs/mro/rows.jsonl`,
   24478), so the official session follows `won-drift-trial-023-nar-met`, not
   `won-drift-trial-023-nar` (READ: the case notes in `tools/conformance/story-cases.json`,
   research), as `won-time-trial-027-nar-left` already does.
+
+## History
+
+- Round 26 (server 95e2da64): first named the bust row's host calls. The count there, and in that
+  commit's title ("the bust row's 16 host calls"), is wrong: row 31583 carries 15 host calls
+  (recounted in round 26b from the decoded excerpt `lane-bust/probes/mro-498-622.txt`, the R lines
+  of row 31583: 1 + 2 + 6 + 4 + 2). The commit title is not rewritten; this file says 15.
