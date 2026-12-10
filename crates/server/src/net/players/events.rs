@@ -451,13 +451,16 @@ impl State {
     /// states on the district's Cops scene 296, value 1, selectors 26, 29,
     /// 32, 41, 72, 106, 145, 155): no state between the root's release and
     /// the mode's deletion in any of them. Restart: root's release row 7021,
-    /// deletion row 7025, the eight states in rows 7066 and 7070 right after
-    /// the free-roam Leave (Gameplay selector 45 method 4). Abandon: release
+    /// deletion row 7025, the eight states in rows 7066 and 7070 after the
+    /// free-roam Leave (STARTUP selector 1 method 1, Gameplay selector 45
+    /// method 4) and before Gameplay selector 18 method 1. Abandon: release
     /// row 10026, deletion row 10031, the states in rows 10085 and 10091.
     /// Finish: release row 23617, deletion row 23623, the states in row
-    /// 27031 with the route's checkpoint disables (not built: ours releases
-    /// a finished or abandoned course at the leave, proposal
-    /// `restart-mode-deletion-follows-the-leave.md`).
+    /// 27031 with the route's checkpoint disables. Ours: at a Restart the
+    /// release follows the STARTUP Leave and precedes the Gameplay call
+    /// (the world activation pass runs after the pursuit pass); a finished
+    /// or abandoned course is released at the leave. Both differences are
+    /// open in proposal `restart-mode-deletion-follows-the-leave.md`.
     pub(super) fn roadblock_course(&self, participant: u16) -> Option<(u16, u32)> {
         if let Some(race) = self.entries.get(&participant).and_then(|e| e.race.as_ref()) {
             return race.started.then_some((race.game_mode, race.event_id));

@@ -33,8 +33,12 @@ The server now queues a course's reservation and release calls as notifications
 
 Since round 32 the course is also held past the root's release
 (`net::players::events::State::roadblock_course`): until the client's leave deletes the mode,
-and at a Restart until the relocation has left free roam (`restart::Instance::course`), so
-that the releases follow the free-roam Leave as the official host's do. OBSERVED, official
+and at a Restart until the relocation has sent its STARTUP Leave
+(`restart::Instance::course`), so that the releases no longer precede the free-roam Leave.
+OBSERVED, ours on server `1ad0a6e9`, won-restart-007 row 9300 (206.350 s): STARTUP selector 1
+method 1 with the participant, the ten states (value 1), Gameplay selector 45 method 4 with
+the participant, Gameplay selector 18 method 1, then the volume leaves; before, the states
+went in row 9294, ahead of the bank, the poll and the 22 checkpoint disables. OBSERVED, official
 E994 run 02, three ends of the same course (states on the Cops scene 296, 32-bit value 1,
 selectors 26, 29, 32, 41, 72, 106, 145, 155 in that order each time):
 
@@ -84,7 +88,7 @@ a_restarted_modes_deletion_is_not_held_behind_its_courses_roadblock_release` (th
 the pursuit step, the world loop's flush and a real session: with 130 earlier calls waiting,
 the mode's deletion reaches the session in the pass of the leave, and the course's
 reservation is a notification, the root's pass releases nothing, and the release is a
-notification of the pass that sends the free-roam Leave, directly after that Leave);
+notification of the pass that sends the relocation's STARTUP Leave, directly after that call);
 `restart_roadblocks::with_output::
 a_release_in_a_pass_with_other_output_is_a_notification_produced_before_that_passes_entries`
 (the pursuit pass's second queueing site: a release in a pass that also creates a pursuit);
@@ -95,6 +99,13 @@ repository.
 
 ## Not built, and differences that stay open
 
+- At a Restart the official host sends the eight states after both calls of the free-roam
+  Leave (row 7066: STARTUP selector 1 method 1, Gameplay selector 45 method 4, then the
+  states; Gameplay selector 18 method 1 after the last three in row 7070). Ours sends them
+  between the two: after the STARTUP call, which the relocation queues in the event pass, and
+  before Gameplay selector 45 method 4, which the world activation pass
+  (`net/players/activation.rs`) queues with selector 18 method 1 after the pursuit pass. One
+  call early. Not built.
 - A finished or abandoned race: the official host releases the course with the route's
   checkpoint disables, right before them (abandon rows 10085-10091, 0.9 s after the deletion;
   finish row 27031, 67.2 s after the deletion, when the racers' participants have gone). Ours

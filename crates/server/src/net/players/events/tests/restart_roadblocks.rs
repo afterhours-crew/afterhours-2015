@@ -10,8 +10,10 @@
 //! the root's release, the pass that also queues the exit's volume
 //! memberships (126 calls in won-restart-007, fifteen a frame); since round
 //! 32 the course is held until the relocation has left free roam, and the
-//! release follows the free-roam Leave, as the official host's does (row
-//! 7066). OBSERVED, official E994 run 02: the client's leave is
+//! release follows the relocation's STARTUP Leave (the official host's
+//! follows the whole free-roam Leave, row 7066: ours is one call early
+//! against Gameplay selector 45 method 4, which the world activation pass
+//! sends; open). OBSERVED, official E994 run 02: the client's leave is
 //! row 7022 (137.698 s), the mode's deletion row 7025 (137.782 s, 84 ms
 //! later) in the middle of the memberships (rows 7021-7066), and the
 //! course's releases follow them (rows 7066 and 7070, 138.581 s and
@@ -301,10 +303,11 @@ fn a_restarted_modes_deletion_is_not_held_behind_its_courses_roadblock_release()
 
     // The relocation keeps the old mode's course until it has left free
     // roam: the release is a notification, never an entry, of the pass that
-    // sends the free-roam Leave, and follows that Leave directly (official
-    // E994 run 02 row 7066: STARTUP selector 1 method 1 and Gameplay
-    // selector 45 method 4 with the participant, then the Cops scene's
-    // states, value 1).
+    // sends the relocation's STARTUP Leave, and follows that call directly
+    // (official E994 run 02 row 7066: STARTUP selector 1 method 1 and
+    // Gameplay selector 45 method 4 with the participant, then the Cops
+    // scene's states, value 1; the Gameplay call is the world activation
+    // pass's and is not part of this harness).
     let released = loop {
         assert!(
             h.listener.event_state.restarts[&h.participant]
