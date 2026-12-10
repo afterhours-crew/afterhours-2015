@@ -467,6 +467,12 @@ unless labelled.
    - NOT read (iv, second half): the hknp step (`0x143af10e0` -> `0x143adc230` -> the solver) for a
      flag-`0x4` motion: that it moves the body by that velocity in the next step, and whether the
      velocity is kept on a step with no new sample (both INFERRED from Havok's keyframed motions).
+     Read so far: `0x144a69b60` ends by handing the computed velocities to `0x144a69300`
+     (`0x144a6a098`), the same velocity setter the placement branch calls with zeros, and returns at
+     `0x144a6a0c4` without storing any other per-sample state, so no expiry of the keyframe velocity
+     is set up by the sample itself. The physics update `0x143adc230` was listed to its call sites
+     (`physupd-143adc230.txt`); which of them is the hknp step, and what that step does to a flag-`0x4`
+     motion's velocity, was not identified.
 
 4. **The root is pulled in pass 1 of every simulation tick, between two groups of queries (read
    i).**
