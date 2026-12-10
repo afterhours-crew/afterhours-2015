@@ -471,8 +471,12 @@ unless labelled.
      (`0x144a6a098`), the same velocity setter the placement branch calls with zeros, and returns at
      `0x144a6a0c4` without storing any other per-sample state, so no expiry of the keyframe velocity
      is set up by the sample itself. The physics update `0x143adc230` was listed to its call sites
-     (`physupd-143adc230.txt`); which of them is the hknp step, and what that step does to a flag-`0x4`
-     motion's velocity, was not identified.
+     (`physupd-143adc230.txt`). Its solve is a loop around `0x144a5e720([physics + 0xe0], ...)` that
+     runs task batches named "physSolveSrv" on the server (`0x143adc5b0..0x143adc622`, the name
+     chosen at `0x143adc5c3..0x143adc5e2`); `0x144a5e720` calls `0x144a65490`, `0x144a99bf0` and
+     `0x144aa1da0` (`0x144a5e7b2..0x144a5e7df`), not read. What the solve does to a flag-`0x4`
+     motion's velocity, and so whether it is kept on a step with no new sample, was not identified;
+     that is the read still missing for item 5's last sentence.
 
 4. **The root is pulled in pass 1 of every simulation tick, between two groups of queries (read
    i).**
