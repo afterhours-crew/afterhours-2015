@@ -204,10 +204,10 @@ as s252 m2, all on the progression object: the official selectors of the same ro
 `won-travis-advice` asserts these selectors, targets and bits (`world_calls`), the 120 s interval,
 the in-row order of the advice row and the read's bits.
 
-At level 10 the level's own rows (`won-travis-advice` and `won-rep-level-10`, 796.850 s) also
-differ in order: ours adds rearfenders (37 bits) before the unlockmessage (77 bits), officially
-the unlockmessage comes first (row 78736, 1,588.040 s). That is the level rows' order, a finding
-for a server lane, not part of this thread.
+At level 10 the level's own rows (`won-travis-advice` and `won-rep-level-10`) now send the
+unlockmessage (77 bits) before rearfenders (37 bits), the official order of row 78736
+(1,588.040 s); until lane lvrows (10 December) ours sent rearfenders first. The rule and its
+evidence are in `level-unlock-message-order.md`.
 
 Sessions restored at level 10 or more (RAN run3): a save that holds `TravisIntroDelay` active
 (`won-rep-level-11`, `rep-level-10-drift-trial-025`, `rep-level-10-time-trial-020`, each from the
@@ -231,4 +231,4 @@ it) receives nothing.
 5. `TravisIntro` stays active after drag races; nothing further from Travis.
 6. A session loaded at level 10 with the intro delay running: the advice about 120 s after the
    load (our timer restore rule; note when the game sends it).
-7. The level-10 rows' order (rearfenders before the unlockmessage in ours).
+7. The level-10 rows' order: the unlockmessage before rearfenders, as officially (see level-unlock-message-order.md).
