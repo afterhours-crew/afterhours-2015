@@ -168,8 +168,13 @@ racing creates the area's external-set filter and its linked filters and no star
 and the leave deletes them (test `neighboring_filters_follow_owned_crossings_without_disturbing_the_race`).
 READ installed start-volume programs (RAN `avail2.py`): none of the twelve start volumes of these
 three scenes has a REP range in its program (they turn on story missions and the prestige mode),
-so the account's level does not decide their subscription. Which variant's volume each official
-report names was not mapped (wire selector to serializer).
+so the account's level does not decide their subscription. READ the comparison's selector map
+(`scene-selectors.json`, built from the installed scenes): the four reported selectors are each a
+`VolumeParticipantSetFilterEntityData eventlogic(set)#81`, the class of an event's start volume,
+in district05_drifttrains2 (134 and 47), district05_circuitraces_patch03 (6) and district05_touge
+(71). Which event's volume each one is was not mapped (selector to serializer); INFERRED from the
+nearest volume serializers (138, 49, 7, 73): the ordinary drifttrain_018, drifttrain_015,
+circuitrace_019 and touge_010.
 
 RAN `extract.py` on our decode: the case's client sends no start-volume report between the
 countdown and the finish (its `:mro` race replays the 21 checkpoint crossings and three patrol
