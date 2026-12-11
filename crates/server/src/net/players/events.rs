@@ -52,6 +52,7 @@ pub(super) mod discovery;
 mod drag_race;
 mod drift;
 mod finish;
+mod instance_mode;
 mod packing;
 mod reporting;
 mod restart;
@@ -380,6 +381,12 @@ pub(in crate::net) struct State {
     /// a scene. Map visibility alone does not initialize all its UI outputs.
     eligible: BTreeSet<(u16, u32)>,
     entries: BTreeMap<u16, Entry>,
+    /// Each participant's event pursuit instance game modes (`instance_mode`).
+    instances: instance_mode::Instances,
+    /// Participants a test holds as pursued for the instance modes' pursuit
+    /// state (a live pursuit session needs the whole pursuit lane).
+    #[cfg(test)]
+    instance_pursued: BTreeSet<u16>,
     pub(in crate::net) inputs: VecDeque<Input>,
     steps: VecDeque<(u64, u16, Step)>,
     cooldowns: VecDeque<(u64, u16)>,
@@ -991,6 +998,9 @@ impl PlayerListener {
     /// Whether a client call belongs to an owned event: a start-volume or checkpoint
     /// crossing, an event sequence's completion or the game mode's leave.
     pub(super) fn event_claims_rpc(&self, body: BitSpan<'_>) -> bool {
+        if self.event_state.instance_leave(body).is_some() {
+            return true;
+        }
         self.events
             .as_deref()
             .and_then(|catalog| {
@@ -1138,6 +1148,7 @@ impl PlayerListener {
                 .collect();
             players.remove_entities(&gone)?;
             out.deleted.extend(gone);
+            instance_mode::clear(&mut players, &mut state.instances, &mut out)?;
             state.inputs.clear();
             for mut teardown in std::mem::take(&mut state.teardowns) {
                 self.event_teardown_end(&mut players, &mut teardown, &mut out)?;
@@ -1251,6 +1262,21 @@ impl PlayerListener {
                     )?;
                     continue;
                 }
+                // The client's leave of an ended instance mode.
+                if let Input::Rpc(bytes, bits) = &input
+                    && let Some((participant, mode)) = BitSpan::new(bytes, 0, *bits)
+                        .ok()
+                        .and_then(|body| state.instance_leave(body))
+                {
+                    instance_mode::left(
+                        &mut players,
+                        &mut state.instances,
+                        participant,
+                        mode,
+                        &mut out,
+                    )?;
+                    continue;
+                }
                 let Some(content) = input_content(&catalog, &state, &players, &input) else {
                     continue;
                 };
@@ -1306,6 +1332,20 @@ impl PlayerListener {
                     &mut out,
                 )?;
             }
+            // The instance modes' block states, after the tick's leaves and
+            // steps.
+            #[cfg(test)]
+            let held = state.instance_pursued.clone();
+            #[cfg(not(test))]
+            let held = BTreeSet::new();
+            self.advance_instances(
+                &catalog,
+                &mut players,
+                &mut state.instances,
+                &held,
+                now_ms,
+                &mut out,
+            )?;
             // A chosen restart whose client never left the game mode: the
             // input lock and the loading screen exist from the choice, so the
             // host leaves the mode itself and the relocation proceeds
@@ -2664,6 +2704,17 @@ impl PlayerListener {
         let intro = players
             .spawn_entities(vec![intro], content.creation_content())?
             .remove(0);
+        // The start area's pursuit instance game mode, one frame after the
+        // event's own (official TT020: 2899.198 and 2899.277).
+        instance_mode::create(
+            content,
+            players,
+            &mut state.instances,
+            participant,
+            game_mode,
+            now,
+            out,
+        )?;
         let entry = state
             .entries
             .get_mut(&participant)
@@ -2888,6 +2939,17 @@ impl PlayerListener {
                     race.logics.insert(logic, record.id);
                 }
                 out.records.extend(gm_logics);
+                // The instance launcher learns its mode first (official
+                // TT020 2900.077: `s3 m4` then `s60 m4`).
+                if let Some(call) = instance_mode::launcher_call(
+                    content,
+                    players.objects(),
+                    &state.instances,
+                    participant,
+                    game_mode,
+                )? {
+                    out.rpcs.push(HostRpc::GameMode(call));
+                }
                 // The launcher learns its game mode; the route's checkpoints enable.
                 out.rpcs.push(HostRpc::GameMode(event_logic::call(
                     players.objects(),
@@ -4661,7 +4723,22 @@ impl PlayerListener {
         let call = |state: Gm, method: u32, reference: Option<u16>| {
             content.state_call(world, game_mode, state, method, reference, Arguments::None)
         };
-        let mut calls = Vec::new();
+        // The racer leaves the instance mode's external block state in the
+        // leave's row; with an instance mode a completed event's root gets
+        // its end call there too (official TT020 3041.381: `s10 m1`, `s2 m0`
+        // on the instance mode, then `s0 m7` on the time trial mode, which
+        // is deleted one row later; `instance_mode`).
+        let mut calls = instance_mode::released(
+            content,
+            world,
+            &mut state.instances,
+            participant,
+            game_mode,
+            now_ms,
+        )?;
+        if !calls.is_empty() && race.exit == Some(Exit::Completed) {
+            calls.push(call(Gm::Root, 7, None)?);
+        }
         // A mode without the root's secondary state (time trial) sends no
         // departure calls: the official host only deletes its game mode.
         match race.exit {

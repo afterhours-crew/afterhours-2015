@@ -2874,6 +2874,7 @@ mod drift_trial_order;
 mod level_unlock_order;
 mod ordinary_story_category;
 mod outlaw02_tail;
+mod pursuit_instance_mode;
 mod speed01;
 mod speed01_fork_session;
 mod speed01_session;

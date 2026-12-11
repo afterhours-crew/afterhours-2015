@@ -692,6 +692,7 @@ pub(crate) fn event() -> Event {
         game_mode_notifications: FLAGS.to_vec(),
         dnf_timeout: 80.,
         pursuit_instance: None,
+        instance_mode: None,
         drag: None,
     }
 }
