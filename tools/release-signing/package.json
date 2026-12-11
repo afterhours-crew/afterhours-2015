@@ -1,0 +1,8 @@
+{
+  "name": "afterhours-release-signing",
+  "private": true,
+  "description": "The tool the release job signs SHA256SUMS.txt with; installed with npm ci from the lockfile.",
+  "dependencies": {
+    "@tauri-apps/cli": "2.12.3"
+  }
+}
