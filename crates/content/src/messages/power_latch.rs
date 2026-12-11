@@ -194,3 +194,6 @@ fn plain_bool<S: Source>(g: &mut Graph<S>, site: &Site) -> Result<(), Error> {
     ports(g, site, &[])?;
     events(g, site, &[SET_TRUE])
 }
+
+#[cfg(test)]
+mod tests;

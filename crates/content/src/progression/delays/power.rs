@@ -142,3 +142,6 @@ pub(crate) fn comparison<S: Source>(
     c::events(graph, &stats, &[])?;
     Ok(power)
 }
+
+#[cfg(test)]
+mod tests;
