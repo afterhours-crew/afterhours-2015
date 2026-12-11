@@ -252,6 +252,24 @@ impl PlayerListener {
                 .get(&u64::from(participant))
                 .is_some_and(|p| p.eligible.contains(&content.event().game_mode_id))
     }
+    /// Whether the participant holds this event's start area (its start-volume
+    /// subscription): the event's installed start-volume program, not its map
+    /// visibility. OBSERVED (#409 round 36, official mro-easy, P 377): the
+    /// host subscribed P to 93 of the 99 ordinary start volumes at
+    /// 2866.777-2867.180 s, among them sprint_race_042, circuitrace_019 and
+    /// drag_race_005, whose visibility notifications (146, 13, 43) it never
+    /// enabled in the whole session (READ: REP level 999 / 32 or a patch-3
+    /// mission's completion, at level 23); it answered P's reports of those
+    /// volumes in the race (circuitrace_019 filters 2982.606, sprint_race_042
+    /// 467.344). Starting a race still needs the event's visibility
+    /// ([`Self::event_available`]).
+    pub(super) fn event_area_open(&self, content: &event_logic::Content, participant: u16) -> bool {
+        self.events
+            .as_ref()
+            .and_then(|c| c.availability())
+            .is_none()
+            || self.holds_start_volume(content, participant)
+    }
     pub(super) fn map_owns_notification(
         &self,
         content: &event_logic::Content,
@@ -384,7 +402,7 @@ impl PlayerListener {
                 .map(|content| {
                     let id = content.record_id();
                     let joined = areas.is_some_and(|a| a.contains_key(&id));
-                    (id, self.event_available(content, participant), joined)
+                    (id, self.event_area_open(content, participant), joined)
                 })
                 .filter(|&(_, available, joined)| available != joined)
                 .map(|(id, available, _)| (id, available))
