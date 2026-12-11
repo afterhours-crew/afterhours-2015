@@ -4588,6 +4588,15 @@ impl PlayerListener {
                 awards: awards.as_ref(),
             },
         )?;
+        // A time attack's results present the human's best completed lap on
+        // the analysis channel's lap property (official flow 9 row 85283:
+        // field 24 = 24934, the final first-slot sorter value). A human
+        // without a completed lap presents zero like every absent property
+        // (no official lapless finish; open).
+        let mut properties = properties;
+        if let (Some(lap), Some(best)) = (content.presented_lap(), race.laps.best_ms(participant)) {
+            properties.insert(lap.clone(), best);
+        }
         race.pending_outro = Some(finish::Presentation { properties, awards });
         state.completed = state
             .completed

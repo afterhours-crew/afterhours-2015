@@ -30,6 +30,28 @@ fn crossing(h: &Harness, vehicle: u16, checkpoint: usize, seconds: f64) -> Input
     )
 }
 
+/// The I32 fields of the creation of `id` that `delivered` carries (None
+/// for other kinds and unsent values).
+fn i32_fields(delivered: &Delivered, id: u16) -> Vec<Option<i32>> {
+    let record = delivered
+        .sections
+        .iter()
+        .chain(delivered.entries.iter().map(|e| &e.0))
+        .flat_map(|s| s.records.iter())
+        .find(|r| r.id == id)
+        .expect("created in this frame");
+    match &record.initial {
+        Some(nfs_world::replication::Initial::Entity { fields, .. }) => fields
+            .iter()
+            .map(|f| match f {
+                nfs_world::replication::entity::Initial::I32Property(v) => *v,
+                _ => None,
+            })
+            .collect(),
+        other => panic!("{id}: {other:?}"),
+    }
+}
+
 /// The blueprint the race creates for `logic`.
 fn blueprint(h: &Harness, logic: Logic) -> Option<&'static str> {
     logic.name(h.content.family()).map(|(name, _)| name)
@@ -248,6 +270,14 @@ fn the_build02_story_time_attack_tracks_laps_and_presents_results_at_its_180_s_t
     let award = t.h.listener.scoring_state.pending_awards.back().unwrap();
     assert_eq!(award.event.as_ref().unwrap().cash, 7_000);
     assert_eq!(t.h.content.rewards_for_finish(finish).unwrap().rep, 18_000);
+    // The result analysis presents the place, the place's cash and the
+    // human's best lap (official 7484 at row 85283: field 3 = 1, field 4 =
+    // 7000, field 24 = 24934, the best lap driven; fields 25 and 32 = 0).
+    let fields = i32_fields(&delivered, analysis);
+    assert_eq!(fields[3], Some(1), "place");
+    assert_eq!(fields[4], Some(7_000), "cash");
+    assert_eq!(fields[24], Some(20_000), "best lap");
+    assert_eq!((fields[25], fields[32]), (Some(0), Some(0)));
     eprintln!(
         "timer frame at {} ms: created {created:?} deleted {deleted:?}",
         t.now
@@ -292,7 +322,7 @@ fn a_build02_time_attack_lapless_human_places_after_lapped_opponents_and_the_ord
         t.drive(&plans);
         assert_eq!(t.h.race().laps.best_ms(t.h.participant), None);
         let due = t.countdown_ms + 180_000;
-        t.step_to(due);
+        let delivered = t.step_to(due);
         let finish = t.h.race().finish.unwrap();
         assert_eq!(finish.race_ms, 180_000, "{id}");
         assert_eq!(
@@ -300,6 +330,13 @@ fn a_build02_time_attack_lapless_human_places_after_lapped_opponents_and_the_ord
             opponents.len() + 1,
             "{id}: lapless human last"
         );
+        // The results present that place and its tier's cash (the
+        // official field roles of row 85283; the lapless lap display is
+        // open).
+        let analysis = t.h.race().logics[&Logic::Outro];
+        let fields = i32_fields(&delivered, analysis);
+        let cash = t.h.content.rewards_for_finish(finish).unwrap().cash;
+        assert_eq!((fields[3], fields[4]), (Some(finish.position), Some(cash)), "{id}");
     }
 }
 

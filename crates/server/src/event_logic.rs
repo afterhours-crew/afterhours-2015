@@ -994,8 +994,24 @@ enum Presented {
     TargetScore,
     /// A bonus or multiplier this host does not offer [0].
     Zero,
+    /// A time attack's best completed lap in milliseconds: the participant
+    /// property the field mirrors, written at the timer (official flow 9 row
+    /// 85283: result analysis 7484 field 24 = 24934, the human's last
+    /// first-slot sorter value on tracking 6478).
+    Lap,
 }
-const RESULTS: [(&str, usize, Presented); 38] = [
+const RESULTS: [(&str, usize, Presented); 43] = [
+    // The time attack's own result analysis fields (OBSERVED official Amy
+    // Medium flow 9, `timeattack_014_nar` human win, analysis 7484 at row
+    // 85283: field 3 (object 1) = 1, field 4 (object 8) = 7000, the first
+    // tier's cash, field 24 (object 4) = 24934 the best lap, fields 25
+    // (object 6) and 32 (object 3) = 0). Its score, REP and group-play
+    // fields come from the shared prefabs below.
+    (TIME_ATTACK_ANALYSIS, 1, Presented::Position),
+    (TIME_ATTACK_ANALYSIS, 8, Presented::Cash),
+    (TIME_ATTACK_ANALYSIS, 4, Presented::Lap),
+    (TIME_ATTACK_ANALYSIS, 6, Presented::Zero),
+    (TIME_ATTACK_ANALYSIS, 3, Presented::Zero),
     // Drift result analyses, from full decodes of the official creations
     // (contest 027 E1026 manu and 029_nar lost/won, trial 023_nar mro).
     (
@@ -1420,7 +1436,10 @@ impl Content {
             .game_mode_logics
             .iter()
             .flat_map(|l| &l.fields)
-            .any(|f| presented(f) == Some(Presented::Category) && f.mirrors.is_none())
+            .any(|f| {
+                matches!(presented(f), Some(Presented::Category | Presented::Lap))
+                    && f.mirrors.is_none()
+            })
         {
             return Err(Error::Shape);
         }
@@ -1746,6 +1765,16 @@ impl Content {
             .filter_map(|f| f.mirrors.as_ref())
             .collect()
     }
+    /// The participant property a time attack's results present as the best
+    /// lap (`Presented::Lap`); None for other families.
+    pub fn presented_lap(&self) -> Option<&Property> {
+        self.logic(Owner::GameMode, self.family.results_logic(), 0)
+            .ok()?
+            .fields
+            .iter()
+            .find(|f| presented(f) == Some(Presented::Lap))
+            .and_then(|f| f.mirrors.as_ref())
+    }
     pub fn category(&self) -> &str {
         &self.category
     }
@@ -2056,7 +2085,7 @@ impl Content {
                     .unwrap_or(0)
             };
             let number = match presented(field)? {
-                Presented::Category => category(field),
+                Presented::Category | Presented::Lap => category(field),
                 // Driving categories were banked during the event; the final
                 // credit contains placement REP plus the selected award bonus.
                 Presented::TotalRep => total_rep?,
