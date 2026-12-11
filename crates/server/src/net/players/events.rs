@@ -3187,9 +3187,15 @@ impl PlayerListener {
                 // 373.242 s (opponent 1734: s58 m1, s5 m0, s6 m0, s5 m3, then
                 // the driver's four) and DriftTrial_025_NAR 1999.365 to
                 // 1999.467 s (opponents 2715, 2714, then the driver): 3 of 3
-                // opponents in 2 of 2 runs with opponents. Other families
-                // keep the driver first (E1288 R8). Proposal
-                // `specs/proposals/drift-trial-calls-against-the-official-narrative-run.md`.
+                // opponents in 2 of 2 runs with opponents. What orders the
+                // racers in the official host is not settled: of 39 official
+                // starts with opponents the driver is last in 21, in the
+                // middle in 15 and first in 3, in every family, and no key
+                // read from the rows fits them all. The driver-first order
+                // of the other families is this server's own, not observed.
+                // Proposal
+                // `specs/proposals/drift-trial-calls-against-the-official-narrative-run.md`,
+                // point 5.
                 let opponents_first = content.family() == event_logic::Family::DriftTrial;
                 if opponents_first {
                     self.event_ai_racing_calls(content, players, race, deadline, out)?;

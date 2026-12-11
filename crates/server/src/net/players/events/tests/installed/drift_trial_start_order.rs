@@ -11,7 +11,9 @@
 //! DriftTrial_025_NAR (game mode 2718, opponents 2715 and 2714) 1999.365 to
 //! 1999.467: opponent 2715's four, opponent 2714's four, then the driver's.
 //! 3 of 3 opponents in the 2 official drift trials with opponents (the two
-//! of manu-easy, game modes 3604 and 5586, have none). Proposal
+//! of manu-easy, game modes 3604 and 5586, have none). What orders the
+//! racers in the official host is not settled (39 official starts of every
+//! family: the driver last in 21, in the middle in 15, first in 3). Proposal
 //! `specs/proposals/drift-trial-calls-against-the-official-narrative-run.md`,
 //! point 5; no approved scenario states the order.
 use super::*;
