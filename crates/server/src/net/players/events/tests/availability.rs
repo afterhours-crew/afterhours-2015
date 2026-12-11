@@ -503,7 +503,7 @@ mod swap_notifications;
 /// OBSERVED (official mro-easy, P 377): start volumes of sprint_race_042,
 /// circuitrace_019 and drag_race_005 subscribed at 2866.777-2867.180 s while
 /// their visibility notifications were never enabled.
-// Spec: none (proposal `start-areas-follow-start-volume-programs.md`; EVT-MAP-001 unchanged: a start still needs the event offered)
+/// Spec: none (proposal `start-areas-follow-start-volume-programs.md`; EVT-MAP-001 unchanged: a start still needs the event offered).
 #[test]
 fn a_hidden_event_holds_its_start_area_but_offers_no_start_in_free_roam() {
     let mut h = setup();
