@@ -1837,18 +1837,19 @@ fn a_periodic_scoring_flush_due_in_the_countdown_frames_tick_queues_behind_that_
         let scoring = sections
             .iter()
             .position(|s| s.records.iter().any(|r| r.id == 7 && r.initial.is_none()));
-        assert!(
-            scoring.is_none_or(|i| i > frame),
-            "the scoring update does not go ahead of the countdown frame (due {due})"
+        // A periodic flush is not forced: it waits while a section is queued
+        // (E923), so it neither goes ahead of the countdown frame nor joins
+        // it in this tick.
+        assert_eq!(
+            scoring, None,
+            "the scoring update waits behind the countdown frame's tick (due {due})"
         );
         // It is not lost: with the queue empty and the interval passed it
         // leaves in the next tick that queues no event frame.
-        if scoring.is_none() {
-            assert!(
-                next.iter()
-                    .any(|s| s.records.iter().any(|r| r.id == 7 && r.initial.is_none())),
-                "the scoring update is flushed in the next tick (due {due})"
-            );
-        }
+        assert!(
+            next.iter()
+                .any(|s| s.records.iter().any(|r| r.id == 7 && r.initial.is_none())),
+            "the scoring update is flushed in the next tick (due {due})"
+        );
     }
 }
