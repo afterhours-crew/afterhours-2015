@@ -98,6 +98,8 @@ fn field_id(value: Option<&Value>) -> Result<u32, Error> {
 /// One connection of a SubWorldData: source, source field, target, target
 /// field.
 type Connection = ((String, usize), u32, (String, usize), u32);
+/// An instance launcher prefab reference and the start area it links.
+pub type LauncherLink = ((String, usize), (String, usize));
 
 impl AssetIndex {
     fn scene_connections(&mut self, scene: &str, list: &str) -> Result<Vec<Connection>, Error> {
@@ -145,6 +147,20 @@ impl AssetIndex {
             .get(key.1)
             .cloned()
             .ok_or_else(|| bad("pursuit instance object"))
+    }
+
+    /// Every instance launcher prefab reference of `scene` with the start
+    /// area its InstanceGameModeManager links ([`INSTANCE_LAUNCHER_LINK`] into
+    /// the start area's [`HEAT_LINK`]), in connection order.
+    pub fn instance_launcher_links(&mut self, scene: &str) -> Result<Vec<LauncherLink>, Error> {
+        Ok(self
+            .scene_connections(scene, "LinkConnections")?
+            .into_iter()
+            .filter(|(_, source, _, target)| {
+                (*source, *target) == (INSTANCE_LAUNCHER_LINK, HEAT_LINK)
+            })
+            .map(|(launcher, _, area, _)| (launcher, area))
+            .collect())
     }
 
     /// The pursuit instance of the start area `start_area` (the start-area

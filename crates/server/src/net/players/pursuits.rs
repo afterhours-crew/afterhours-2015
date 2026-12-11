@@ -355,6 +355,14 @@ fn plb_action(selector: u8) -> Option<Action> {
 }
 
 impl Lane {
+    /// Whether a pursuit of `participant` is live: from its mode's creation
+    /// to the mode's deletion (an event's pursuit instance mode holds the
+    /// racer while it is, `events::instance_mode`).
+    pub(super) fn pursuing(&self, participant: u16) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|(_, _, pursued)| *pursued == participant)
+    }
     /// The cops whose participants a live pursuit keeps
     /// (`Population::hold_cops`): an S6 despawn takes such a cop's car and
     /// actor but leaves its participant until it is no longer held. They

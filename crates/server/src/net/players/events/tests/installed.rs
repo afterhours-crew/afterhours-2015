@@ -388,13 +388,27 @@ fn drive_from_countdown_at(
 /// it releases: the harness (its listener holds the queued story requests
 /// and the session state the report changed), the run and the time.
 pub(super) fn drive_to_report(
+    h: Harness,
+    run: Run,
+    now: u64,
+    frame: Delivered,
+    resumed: &mut impl FnMut(&mut Harness, u64),
+    speed: f64,
+) -> (Harness, Run, u64) {
+    let (h, run, now, _) = drive_to_report_frame(h, run, now, frame, resumed, speed);
+    (h, run, now)
+}
+
+/// `drive_to_report`, with the delivery of its last pass (the credit's
+/// commit, which ends a result without a story).
+pub(super) fn drive_to_report_frame(
     mut h: Harness,
     mut run: Run,
     mut now: u64,
     frame: Delivered,
     resumed: &mut impl FnMut(&mut Harness, u64),
     speed: f64,
-) -> (Harness, Run, u64) {
+) -> (Harness, Run, u64, Delivered) {
     let id = h.content.event().game_mode_id.clone();
     // Every family plays the countdown sequence, created stopping with the
     // human alone, and starts the route in the same frame (E1288).
@@ -544,14 +558,14 @@ pub(super) fn drive_to_report(
     // A configured storage worker commits the credit; mark it as it would.
     let batch = h.race().credit_batch.unwrap();
     h.listener.event_credit_committed(h.participant, batch);
-    step(&mut h, vec![], &mut run, &mut now);
+    let last = step(&mut h, vec![], &mut run, &mut now);
     run.story = h
         .listener
         .story_pending
         .iter()
         .map(|r| r.action.clone())
         .collect();
-    (h, run, now)
+    (h, run, now, last)
 }
 
 // Spec: AMY-RACE-001 (partly: drives installed sprint checkpoints through the server finish path; the client's position and waypoint display require the game)
@@ -2979,6 +2993,7 @@ mod drift_trial_start_order;
 mod level_unlock_order;
 mod ordinary_story_category;
 mod outlaw02_tail;
+mod pursuit_instance_mode;
 mod speed01;
 mod speed01_fork_session;
 mod speed01_session;
