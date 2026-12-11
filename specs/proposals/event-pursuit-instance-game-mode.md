@@ -200,6 +200,34 @@ Feature: An event's pursuit instance game mode
     Then the host deletes the instance game mode
 ```
 
+Proposed scenarios for the racer's release (Not built, above; no test cites them until a decision
+is made, the tests name the proposal):
+
+```gherkin
+  Scenario: PUR-REL-001 a racer whose event ends while pursued is released at the pursuit's end
+    Given a racer is pursued when its event's result is reported (a finish, or a quit at the choice)
+    When the pursuit's end deletes the racer's illegalactivityplb
+    Then in that same host frame the host creates the racer's participantincooldownlogic
+    And deletes the participantingamemodelogic created with the event
+    And none of the three happens earlier, and the release is never after the escape mode's root method 1
+    And the event's game mode itself is still deleted on the client's leave
+
+  Scenario: PUR-REL-002 a racer whose event ends with no pursuit live is released at the result
+    Given no pursuit of the racer is live when its event's result is reported
+    Then the host creates the racer's participantincooldownlogic and deletes its participantingamemodelogic in that frame
+    And the participantingamemodelogic is not kept until the game mode's deletion
+
+  Scenario: PUR-REL-003 a pursuit that ends while the event runs does not release the racer
+    Given a racer's pursuit ends while its event is still running
+    Then the host deletes the illegalactivityplb
+    And creates no participantincooldownlogic and keeps the participantingamemodelogic
+
+  Scenario: PUR-REL-004 the result and the Speedwall do not wait for the pursuit
+    Given a racer finishes an event while pursued
+    Then the result, the result submission and the Speedwall progress go at the same times as in a finish with no pursuit
+    And only the cooldown's creation and the presence logic's deletion wait for the pursuit's end
+```
+
 ## Built
 
 - Content: `Event::instance_mode` for every event whose start area is linked by an instance
@@ -256,13 +284,49 @@ Feature: An event's pursuit instance game mode
   by that fallback 2.000 s after its end row (official: the client's leave 0.045 s and the deletion
   0.199 s after it). Decision d15's recorded input (the replay client sends the recorded call) is not
   built.
-- The cooldown's place against a live pursuit. OBSERVED (mro-easy): the racer's
-  `participantincooldownlogic` is created in the row of the pursuit mode's end (3053.381) and
-  deleted 10 s later, so the instance mode's end row (3054.381) lies inside the event's comparison
-  window. Ours creates the cooldown at the event's end while the pursuit lives (won-time-trial-020-nar:
-  pursuit mode deleted 239.700, cooldown deleted 237.250), so our end row (240.500, 0.800 s after the
-  pursuit mode's deletion as officially 0.801 s) falls after the window. What makes the host wait for
-  the pursuit is not traced; the instance mode's end calls do not depend on it.
+- The racer's release while pursued (cooldown, presence and illegal-activity logic). OBSERVED, two
+  recordings, seven rows: when an event ends with a pursuit of the racer still live, one host row
+  creates the racer's `participantincooldownlogic` and deletes both its event-start
+  `participantingamemodelogic` and the pursuit's `illegalactivityplb`. mro-easy row 158855
+  (3053.381: creates 7434, deletes 6767 and 7309, time trial 020 won); outlaw-medium-long racer 291
+  rows 11200 (228.389, drift trial quit), 25508 (489.897, drift trial won), 43117 (802.299, drift
+  trial 4232 won), 100311 (1799.506, race won), 130656 (2324.410, touge quit), 147551 (2629.922,
+  touge won). Drift trial 4232 has no instance game mode, so the instance mode does not hold the
+  presence. The release row is never after the escape mode's root `m1`: the same row 4 times,
+  402 ms (100311), 197 ms (43117) and 98 ms (147551) earlier 3 times. That call is therefore not
+  the trigger, and what the host waits on is not traced. The event's result row (root `m1`) is
+  6.2-62.3 s and the Speedwall submit (2053/8) 19.3-48.3 s before the release; the Speedwall
+  progress (registry 93) stays in the result row (mro-easy 3041.280). Controls: 24 finishes with
+  no pursuit live delete the presence and create the cooldown at or up to 498 ms before the
+  result's root `m1`, in one row 22 times and with the cooldown one host row later 2 times
+  (mro-easy 1805.360/.460, 2126.467/.568), never earlier; 11 pursuits that end while the event
+  runs delete only their `illegalactivityplb`, create no cooldown and keep the presence. A bust
+  inside an event (mro-easy row 31583) is another path. Before this change ours
+  (won-time-trial-020-nar, account case, peers review runs-a) split the three: cooldown 227.550
+  at the outro's end, presence 228.400 with the mode at the client's leave, plb 239.550 at the
+  pursuit's end row; a quit released at the choice. Proposed scenarios PUR-REL-001 to 004 below;
+  regression design in the research workspace `cache/scratch/post-prologue/r37/release/DESIGN.md`.
+  BUILT on lane release (round 37c), pending a decision on the scenarios: for a finish (the
+  outro's end) or a Leave choice of a non-drag event while the racer's pursuit is live, the
+  cooldown and the presence wait, and our pursuit end row that deletes the plb also creates the
+  cooldown and deletes the presence, in one host frame (the "same row" form, 4 of 7 official rows;
+  the 98-402 ms early form has no traced trigger and is not built). Measured on the account case
+  after the change: row 13278 at 239.550 creates cooldown 548 and deletes presence 327 and plb 491;
+  the escape mode is deleted at 239.800 as before. A first build released from a second event pass
+  as its own section and the plb went one host frame later (239.600), which is why the world-loop
+  test checks that the three changes share one queued frame. The Speedwall progress is now handed over
+  with the outro end's section itself, not found by the cooldown, so it stays at the outro's end.
+  CONSTRUCTED, local policy: a held release whose pursuit ends without that end row (the lane
+  disabled, the mode deleted first) goes in the next full event pass; a failed event state or a
+  departure from free roam deletes the held presence. Not built: pursued drag finishes (no
+  official sample; drags keep their frame), a Restart or a time-out while pursued (no sample), a
+  bust inside an event (its own path, unchanged).
+- The presence's place in a finish with no pursuit live (proposed separately, not built). The 24
+  controls above delete the presence with the cooldown at the result, never with the game mode;
+  ours deletes it at the client's leave with the mode (won-drift-trial-023-nar: cooldown 210.050,
+  presence 210.550), except for drags, which already delete it at the outro's end. Moving it to the
+  outro-end frame changes every non-drag finish and the tests `a_win_runs_the_official_order_and_pays_once`
+  and the departures' leave sets, so it waits for its own decision (PUR-REL-002 below).
 - RESTATED (round 33c): the tests expected the release and the event root's `m7` in the client
   leave's frame (round 33). The official rows put them in the root `m1` row (outlaw-medium-long
   181.387, 473.497, 1793.309, 2262.115, 2587.420) or one host row after it, before the deletion

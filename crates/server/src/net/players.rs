@@ -271,7 +271,9 @@ pub(super) struct PlayerListener {
     pending_teleports: VecDeque<(u64, nfs_world::teleport::Command, outbound::Stamp)>,
     pub(super) pending_speedwalls: VecDeque<nfs_world::speedwall::Progress>,
     /// Committed progress carried by its own cooldown creation section.
-    pub(super) cooldown_speedwalls: BTreeMap<u16, nfs_world::speedwall::Progress>,
+    /// Speedwall progress handed over with its outro-end section, by the
+    /// section's stamp (`events::event_outro_done`, `flush_owned`).
+    pub(super) speedwall_sections: BTreeMap<outbound::Stamp, nfs_world::speedwall::Progress>,
     /// The session's content count once the last queued Speedwall progress
     /// has been sent. Until then the event step waits, so the participant's
     /// leave and its game-mode deletion cannot overtake a progress that still
@@ -1378,7 +1380,7 @@ impl PlayerListener {
             pending_settled: VecDeque::new(),
             pending_teleports: VecDeque::new(),
             pending_speedwalls: VecDeque::new(),
-            cooldown_speedwalls: BTreeMap::new(),
+            speedwall_sections: BTreeMap::new(),
             speedwall_unsent: None,
             pending_binding_refreshes: VecDeque::new(),
             pending_returns: VecDeque::new(),

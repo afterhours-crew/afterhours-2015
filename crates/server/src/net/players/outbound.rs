@@ -191,7 +191,7 @@ impl<T> Lane<T> {
     pub(in crate::net) fn stamps(&self) -> Vec<Stamp> {
         self.items.iter().map(|stamped| stamped.stamp).collect()
     }
-    fn back_stamp(&self) -> Option<Stamp> {
+    pub(in crate::net) fn back_stamp(&self) -> Option<Stamp> {
         self.items.back().map(|stamped| stamped.stamp)
     }
     fn stamped(&self) -> impl Iterator<Item = (Stamp, &T)> {
@@ -387,6 +387,14 @@ impl Outbound {
     pub(in crate::net) fn push_section(&mut self, section: Section) {
         let stamped = self.wrap(SECTION, section);
         self.sections.items.push_back(stamped);
+    }
+    /// Queue a section in its own slot and return its stamp, by which a
+    /// later pass finds it (a section keeps its stamp, `Lane::back_mut`).
+    pub(in crate::net) fn push_marked_section(&mut self, section: Section) -> Stamp {
+        let stamped = self.wrap(SECTION, section);
+        let stamp = stamped.stamp;
+        self.sections.items.push_back(stamped);
+        stamp
     }
     /// Queue sections, each in its own slot.
     pub(in crate::net) fn extend_sections(&mut self, sections: impl IntoIterator<Item = Section>) {
