@@ -87,10 +87,13 @@ fn the_installed_completions_fire_the_official_rows_in_the_official_order() {
 }
 
 /// Spec: none (proposal `progression-fires-at-an-objective-completion.md`,
-/// point 4). A video mission's telemetry row is marked as the player
-/// variant; its Hide row and every other completion's rows are not.
+/// "The telemetry row"). A video mission's telemetry row is marked; its
+/// Hide row and every other completion's rows are not; and each marked row
+/// is a row the narrative fires, with the player, at the mission's
+/// VideoSkipped (`skip_rows` of the mission completing that objective), so
+/// the completion leaving it out loses no fire.
 ///
-/// OBSERVED (5 of 5 telemetry-row fires, three captures): mro-easy
+/// OBSERVED (5 of 5 telemetry-row fires, three captures, one each): mro-easy
 /// 681.749 s `Fire [29] player Some(3)` then `[11] player None` on bus 2;
 /// 1,887.963 s `[20] Some(3)` then `[9] None` on bus 107; manu-easy
 /// 122.981 s `[38] Some(7)` and 458.784 s `[31] Some(7)`; spike-circuit
@@ -101,6 +104,19 @@ fn only_a_video_missions_telemetry_row_carries_the_player() {
         return;
     };
     let fires = installed.index.progression_completion_fires().unwrap();
+    let narrative = installed.index.narrative_catalog().unwrap();
+    for (objective, rows) in &fires {
+        for row in rows.iter().filter(|r| r.telemetry) {
+            let mission = narrative
+                .mission(*objective)
+                .unwrap_or_else(|| panic!("{objective}: telemetry row without a video mission"));
+            assert!(
+                mission.skip_rows.contains(&(row.bus, row.ordinal)),
+                "{objective}: {row:?} not in {:?}",
+                mission.skip_rows
+            );
+        }
+    }
     let marked =
         |objective: u64| -> Vec<bool> { fires[&objective].iter().map(|r| r.telemetry).collect() };
     assert_eq!(marked(CREW02_FMV), [true, false]);
@@ -140,14 +156,15 @@ fn a_committed_completion_is_announced_with_its_fires_on_the_main_root() {
             .with_completion_fires(fires)
             .unwrap(),
     );
-    for (objective, rows, telemetry) in [
-        (DRIFT_TRIAL, vec![(107, 0), (107, 24)], false),
-        (TIME_TRIAL_020, vec![(141, 6), (141, 39)], false),
-        (OBJ02_DELAY, vec![], false),
-        // The telemetry row goes as the player variant with the
-        // participant's player index (mro-easy 1,887.963 s
-        // `[20] player Some(3)` then `[9] player None`).
-        (CREW02_FMV, vec![(107, 20), (107, 9)], true),
+    for (objective, rows) in [
+        (DRIFT_TRIAL, vec![(107, 0), (107, 24)]),
+        (TIME_TRIAL_020, vec![(141, 6), (141, 39)]),
+        (OBJ02_DELAY, vec![]),
+        // A video mission's completion sends its Hide alone: its telemetry
+        // row [20] goes once, from the narrative at the VideoSkipped, as the
+        // player variant (mro-easy 1,887.963 s `[20] player Some(3)` beside
+        // `[9] player None`, one [20] in the capture).
+        (CREW02_FMV, vec![(107, 9)]),
     ] {
         let save = Save::new(&story, &[Fact::Active(objective)], &[], 0);
         let (mut listener, participant, items) = session(&installed, &story, save.loaded());
@@ -163,11 +180,6 @@ fn a_committed_completion_is_announced_with_its_fires_on_the_main_root() {
             notifications: vec![],
             reward: None,
         };
-        let player = listener
-            .players
-            .runtime_index(HOST_SELECTOR as u8, listener.persona, participant)
-            .map(i32::from)
-            .unwrap();
         let sent = listener.outbound.rpcs.len();
         assert_eq!(listener.story_committed(&request, committed), Ok(()));
         let calls: Vec<HostRpc> = listener.outbound.rpcs.iter().skip(sent).cloned().collect();
@@ -186,11 +198,10 @@ fn a_committed_completion_is_announced_with_its_fires_on_the_main_root() {
             .collect();
         let expected: Vec<HostRpc> = rows
             .iter()
-            .enumerate()
-            .map(|(i, &(bus, ordinal))| {
+            .map(|&(bus, ordinal)| {
                 HostRpc::Event(Fire {
                     events: Events::one(ordinal),
-                    player: (telemetry && i == 0).then_some(player),
+                    player: None,
                     target: EntityRef {
                         ghost: root,
                         entity: bus,

@@ -42,8 +42,10 @@ pub struct CompletionFire {
     pub bus: u32,
     /// The row of that bus's `EventConnections` (the fire's event number).
     pub ordinal: u32,
-    /// A video mission's telemetry row: the host sends it as the player
-    /// variant, carrying the completing participant's player index.
+    /// A video mission's telemetry row (its `OnSkipVideo` row, the same row
+    /// as the narrative catalog's `skip_rows`): the host sends it once, as
+    /// the player variant carrying the participant's player index, at the
+    /// client's VideoSkipped, so a completion's own fires leave it out.
     /// OBSERVED, every telemetry-row fire of the official captures (5 of 5):
     /// mro-easy 681.749 s `[29]` and 1,887.963 s `[20]` with player 3,
     /// manu-easy 122.981 s `[38]` and 458.784 s `[31]` with player 7,

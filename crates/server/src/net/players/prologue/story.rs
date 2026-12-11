@@ -152,12 +152,8 @@ impl PlayerListener {
             .persistent
             .as_deref()
             .ok_or(replication::Error::Unsupported)?;
-        let player = self
-            .players
-            .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
-            .ok_or(replication::Error::UnknownObject)?;
         let (mut calls, fires) =
-            progression_calls(content, before, after, &self.players, participant, player)?;
+            progression_calls(content, before, after, &self.players, participant)?;
         calls.extend(fires);
         Ok(calls)
     }
@@ -182,10 +178,6 @@ impl PlayerListener {
             return Err(replication::Error::Shape);
         }
         let event_reported = self.event_story_reported(request, &committed.loaded)?;
-        let player = self
-            .players
-            .runtime_index(HOST_SELECTOR as u8, self.persona, request.participant)
-            .ok_or(replication::Error::UnknownObject)?;
         let (mut calls, fires) = match &request.action {
             crate::net::items::story::Action::CompleteAndInvite { invitations, .. } => {
                 invited_completion_calls(
@@ -194,7 +186,6 @@ impl PlayerListener {
                     before,
                     &committed.loaded,
                     &self.players,
-                    player,
                 )?
             }
             _ => progression_calls(
@@ -203,7 +194,6 @@ impl PlayerListener {
                 &committed.loaded,
                 &self.players,
                 request.participant,
-                player,
             )?,
         };
         // An event result's fires wait for the race's last Ending pass
@@ -700,25 +690,21 @@ fn progression_calls(
     after: &crate::persistent::Loaded,
     players: &Players,
     participant: u16,
-    player: u8,
 ) -> Result<(Vec<HostRpc>, Vec<HostRpc>), replication::Error> {
     let (mut activated, completed, fires) =
-        progression_call_lists(content, before, after, players, participant, player)?;
+        progression_call_lists(content, before, after, players, participant)?;
     activated.extend(completed);
     Ok((activated, fires))
 }
 
 /// The objective calls of a commit: activations (method 0), then
 /// completions (method 2); then the completions' mission-chapter fires.
-/// `player` is the participant's player index, which a telemetry row
-/// carries.
 fn progression_call_lists(
     content: &crate::progression::Content,
     before: &crate::persistent::Loaded,
     after: &crate::persistent::Loaded,
     players: &Players,
     participant: u16,
-    player: u8,
 ) -> Result<(Vec<HostRpc>, Vec<HostRpc>, Vec<HostRpc>), replication::Error> {
     let old = content
         .catalog
@@ -779,7 +765,7 @@ fn progression_call_lists(
                 // the objective's own root with the completion calls. Only
                 // main-progression objectives have rows attached.
                 if let Some(rows) = content.completion_fires.get(id) {
-                    fires.extend(completion_fires(ghost, rows, player)?);
+                    fires.extend(completion_fires(ghost, rows)?);
                 }
             }
         }
@@ -787,20 +773,26 @@ fn progression_call_lists(
     Ok((activated, completed, fires))
 }
 
-/// One single-row Fire per completion row on the main progression root
-/// `ghost`, in installed order; a telemetry row is the player variant with
-/// the participant's player index, the Hide and same-event rows have none
-/// (`nfs_content::logic_events::CompletionFire`).
+/// One single-row Fire, without a player, per completion row on the main
+/// progression root `ghost`, in installed order, leaving out a video
+/// mission's telemetry row: the narrative fires that row, with the
+/// participant's player index, at the client's VideoSkipped
+/// (`crate::narrative`, the mission's `skip_rows`), which the client sends
+/// with its VideoFinished. OBSERVED, official: one telemetry fire per video
+/// completion, the player variant (mro-easy 1,887.963 s `[20] player
+/// Some(3)` beside `[9] player None`; 5 of 5 in three captures). RAN
+/// (round 33c, won-crew-01-fmv): with the row also sent here, `[20]` went
+/// out twice (91.000 s from the narrative, 91.050 s with the Hide).
 fn completion_fires(
     ghost: u16,
     rows: &[nfs_content::logic_events::CompletionFire],
-    player: u8,
 ) -> Result<Vec<HostRpc>, replication::Error> {
     rows.iter()
+        .filter(|row| !row.telemetry)
         .map(|row| {
             let fire = nfs_world::logic::Fire {
                 events: nfs_world::logic::Events::one(row.ordinal),
-                player: row.telemetry.then_some(i32::from(player)),
+                player: None,
                 target: nfs_world::logic::EntityRef {
                     ghost,
                     entity: row.bus,
@@ -824,7 +816,6 @@ fn invited_completion_calls(
     before: &crate::persistent::Loaded,
     after: &crate::persistent::Loaded,
     players: &Players,
-    player: u8,
 ) -> Result<(Vec<HostRpc>, Vec<HostRpc>), replication::Error> {
     let messages = request
         .progression
@@ -840,7 +831,6 @@ fn invited_completion_calls(
         after,
         players,
         request.participant,
-        player,
     )?;
     let held = |loaded: &crate::persistent::Loaded, manager: crate::messages::Manager| {
         nfs_services::messages::rows(loaded.tables(), manager.table())

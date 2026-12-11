@@ -47,24 +47,33 @@ single-event fire on the participant's main progression root, in the order: tele
 row, same-event rows. An objective with more than one completing source, or with none of these
 rows (every Delay), sends none.
 
-The telemetry row goes as the player variant of the message, carrying the completing
+The telemetry row goes once per video mission, as the player variant of the message carrying the
 participant's player index; the Hide and same-event rows carry none. OBSERVED, every telemetry-row
-fire in the official decodes (5 of 5, three captures; review scan
+fire in the official decodes (5 of 5, three captures, one fire each; review scan
 `r33/review-prog/scan/*.tsv`): mro-easy 681.749 `Fire [29] player Some(3)` then `[11] None` on
 bus 2, 1887.963 `[20] Some(3)` then `[9] None` on bus 107; manu-easy 122.981 `[38] Some(7)`,
-458.784 `[31] Some(7)`; spike-circuit 603.728 `[96] Some(5)`. RAN
-(`r33/prog-fix/pl.py`, the Player records of each decode): the recording account (persona
-1010416473853) has runtime index 3 in mro-easy, 7 in manu-easy and 5 in spike-circuit, so the
-value is that participant's player index. TRACED (lane `TRACE.md` section 2): the builder
-0x143978160 makes the plain class (vtable 0x14201b778) without a source object, and one of the
-player variants (0x14201b818, 0x14201b7c8; a 32-bit value at +0x50 / +0x54 from the source) with
-one. Built in round 33c: `CompletionFire::telemetry` (`completion.rs`), sent by
-`completion_fires` in `story.rs` with the participant's `runtime_index`; tests
-`only_a_video_missions_telemetry_row_carries_the_player` and the `CREW02_FMV` case of
-`a_committed_completion_is_announced_with_its_fires_on_the_main_root`. The round 33 build sent
-every row with `player: None`, a wrong message variant on every video mission's completion
-(won-crew-01-fmv, won-style-fmv01-skip and -watch, won-speed-01-fmv01, won-outlaw-02-fmv02,
-won-build01-fmv-chapter).
+458.784 `[31] Some(7)`; spike-circuit 603.728 `[96] Some(5)`. RAN (`r33/prog-fix/pl.py`, the
+Player records of each decode): the recording account (persona 1010416473853) has runtime index 3
+in mro-easy, 7 in manu-easy and 5 in spike-circuit, so the value is that participant's player
+index. TRACED (lane `TRACE.md` section 2): the builder 0x143978160 makes the plain class (vtable
+0x14201b778) without a source object, and a player variant (0x14201b818, 0x14201b7c8; a 32-bit
+value at +0x50 / +0x54 from the source) with one.
+
+This server already sends that row: the narrative fires the mission's `OnSkipVideo` rows
+(`nfs_content::narrative::Mission::skip_rows`, the same row) with the participant's player index
+at the client's VideoSkipped, which the client sends together with its VideoFinished, the event
+that completes the objective (`crates/server/src/narrative.rs`, step 5). So a completion's own
+fires leave the telemetry row out (`CompletionFire::telemetry`, `story.rs` `completion_fires`).
+RAN, round 33c: with the row in the completion's fires as well, won-crew-01-fmv sent `[20] player
+Some(3)` twice (91.000 from the narrative, 91.050 with the Hide `[9]` and the calls); the round 33
+build sent the second one as `player None`, a second message of the wrong variant, in every video
+mission's completion (won-crew-01-fmv, won-style-fmv01-skip and -watch, won-speed-01-fmv01,
+won-outlaw-02-fmv02, won-build01-fmv-chapter). Officially the one telemetry fire and the Hide share
+a row (1887.963) 0.2 s before the calls (1888.163); ours sends the telemetry fire one row before
+the Hide and the calls (row placement: see below). Tests:
+`only_a_video_missions_telemetry_row_carries_the_player` (every marked row is the completing
+mission's `skip_rows` row) and the `CREW02_FMV` case of
+`a_committed_completion_is_announced_with_its_fires_on_the_main_root` (the Hide alone).
 
 INFERRED from the order: the host walks the completing event's connections depth first (a
 reporter's `Complete` row stands before its interface row, so the Hide that the completion causes
