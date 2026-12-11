@@ -376,6 +376,16 @@ fn an_opponent_switch_after_the_intro_ended_changes_nothing() {
 
 // Spec: proposal opponent-intro-goals-follow-their-cars
 #[test]
+fn no_opponent_goal_and_no_call_queue_no_entry() {
+    assert!(
+        crate::net::players::events::ai::intro_entries(Vec::new(), Vec::new())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// Spec: proposal opponent-intro-goals-follow-their-cars
+#[test]
 fn many_opponents_intro_goals_split_into_admitted_entries_in_order() {
     let mut h = harness();
     start(&mut h);

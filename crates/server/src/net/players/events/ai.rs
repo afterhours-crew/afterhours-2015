@@ -300,16 +300,16 @@ impl PlayerListener {
     /// goals and `s0 m2`/`s51 m0` at 102.189). Each entry waits for every
     /// earlier call (`outbound`), so the goals never lead their calls. The
     /// goals are assigned only while the intro runs; a race already past it
-    /// keeps its route goals. Returns whether the goals were assigned.
+    /// keeps its route goals.
     pub(super) fn event_ai_intro(
         &self,
         content: &event_logic::Content,
         players: &mut Players,
         race: &mut Race,
         out: &mut Out,
-    ) -> Result<bool, replication::Error> {
+    ) -> Result<(), replication::Error> {
         let Some(grid) = &race.ai else {
-            return Ok(false);
+            return Ok(());
         };
         // A race intro drives to its waypoint; the drift intro holds every
         // participant with its first scripted input (official drift trial 023:
@@ -363,7 +363,7 @@ impl PlayerListener {
             }
         }
         out.entries.extend(intro_entries(changes, calls)?);
-        Ok(assign)
+        Ok(())
     }
 
     /// The opponents switch their scripted input on their own clock, from
@@ -380,9 +380,7 @@ impl PlayerListener {
         let Some(grid) = &race.ai else {
             return Ok(());
         };
-        if race.phase != Phase::Intro
-            || !matches!(race.sequence, Some((super::Sequence::Intro, ..)))
-        {
+        if race.phase != Phase::Intro {
             return Ok(());
         }
         let Some(switch) = content.intro_scripted()?.and_then(|s| s.switch.as_ref()) else {

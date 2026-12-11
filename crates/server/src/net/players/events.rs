@@ -3531,13 +3531,11 @@ impl PlayerListener {
                 }
             }
             Step::OpponentIntro => {
-                let assigned = self.event_ai_intro(content, players, race, out)?;
+                self.event_ai_intro(content, players, race, out)?;
                 // Each opponent's timeline runs from its own first goal
                 // (official drift trial 023: 6.10 s, goal 1756 at 363.443,
                 // switch 369.541; the driver 6.09 s, 362.151 and 368.241).
-                if assigned
-                    && let Some(switch) = content.intro_scripted()?.and_then(|s| s.switch.as_ref())
-                {
+                if let Some(switch) = content.intro_scripted()?.and_then(|s| s.switch.as_ref()) {
                     later.push((now_ms + u64::from(switch.at_ms), Step::OpponentIntroSwitch));
                 }
             }
