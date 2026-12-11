@@ -111,3 +111,9 @@ official session map-travelled before both windows) or a random draw. It needs t
 locator list of each destination and every earlier travel to the same destination in the capture,
 then, if it is a rule, a server proposal of its own. Until then refplay's position check (0.001,
 as for E1026) refuses the destination and the drive is not given to any case.
+
+Round 37 (lane locate): explained in `teleport-location-rotation.md`. A location rotates by one
+locator per teleport, from the first in a fresh session (OBSERVED E994, E1026, mro); the mro
+session's rotation at the recorded driver's first use stood where its other players' earlier
+travels left it (TT020 slot 1, drift023 slot 4). With the drive, refplay now hands the server
+that locator as RECORDED INPUT (`TEL-ROT-002`); the 0.001 check is unchanged.

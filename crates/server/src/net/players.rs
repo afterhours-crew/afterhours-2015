@@ -1510,6 +1510,16 @@ impl PlayerListener {
             decisions.map(crate::pursuit::roadblocks::recorded::Replay::new);
         self
     }
+    /// RECORDED INPUT of a replay: the official host's locator at a teleport
+    /// location's first use (`destinations::State::recorded`).
+    pub(super) fn with_recorded_locators(
+        mut self,
+        locators: Option<&[crate::net::RecordedLocator]>,
+    ) -> Self {
+        self.selected_destinations
+            .recorded(locators.unwrap_or_default());
+        self
+    }
     pub(super) fn with_returns(mut self, returns: Option<nfs_world::arrival::Arrivals>) -> Self {
         self.returns = returns;
         self
