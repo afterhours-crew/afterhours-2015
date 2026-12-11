@@ -4,9 +4,9 @@
 
 //! Round 37, lane fold: the send-queue experiment for TT020 ep5.
 //!
-//! OBSERVED (research fixtures `pursuit-order-mro-tt020-ep{4,5,6}.json`):
-//! the official host samples a pursuit's opening at its first serialization.
-//! ep4 (2941.078) and ep6 (3019.483) carry the activation's IgnoredSurrender
+//! OBSERVED (research fixtures `pursuit-order-mro-tt020-ep{4,5,6}.json`),
+//! with the sampling point INFERRED from them: the official host samples a
+//! pursuit's opening at its first serialization. ep4 (2941.078) and ep6 (3019.483) carry the activation's IgnoredSurrender
 //! top-up in the creation snapshot (`[[0, 1, 450], [9, 1, 50]]`,
 //! `[[0, 1, 385], [10, 1, 115]]`), activated in the next packet (+0.101,
 //! +0.098 s); ep5 (2977.884) does not (`[[10, 1, 95]]`), its top-up a call
@@ -88,9 +88,10 @@ fn run(ahead: bool) -> Run {
         );
         let created = queued.is_none() && driver.pursuit.session.is_some();
         if created && ahead {
-            // The unrelated ghost section ahead of the creation (lane traffic:
-            // ghost 340's one-record section at 164.250 s). It names no
-            // object of the pursuit.
+            // The unrelated ghost section ahead of the creation, CONSTRUCTED
+            // empty (it stands in for lane traffic's one-record section of
+            // ghost 340 at 164.250 s; the session queues both alike, one
+            // section a send). It names no object of the pursuit.
             host.queue_replication(Section {
                 float_bits: None,
                 flag: false,
@@ -194,7 +195,9 @@ fn the_opening_is_sampled_at_the_creations_own_send() {
         let run = run(ahead);
         eprintln!("ahead {ahead}: {run:?}");
         // The same creation and activation ticks in both runs; only the
-        // creation's send moves (one queued section a send).
+        // creation's send moves (one queued section a send). The run-2 send
+        // tick characterizes our queue, a known divergence from the official
+        // packet (module doc), not an official-backed value.
         assert_eq!(
             (run.queued, run.charged, run.sent),
             (20_250, 20_300, if ahead { 20_350 } else { 20_300 }),
