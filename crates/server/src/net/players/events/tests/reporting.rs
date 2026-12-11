@@ -184,6 +184,153 @@ fn story_reporting_waits_for_outro_and_paid_finish_then_blocks_departure_until_c
     assert!(h.listener.story_pending.is_empty());
 }
 
+/// Spec: none (proposal `progression-fires-at-an-objective-completion.md`,
+/// point 3). A race result's completion fires, attached to the objective the
+/// race reports, are held by the story worker's commit
+/// (`story_committed`, the reported branch) and leave with the race's
+/// Ending pass, after the root's release; the completion call itself is
+/// announced at the commit. OBSERVED, official mro-easy: the result row
+/// 3,041.280 s closes with `s0 m1` and the fires `[6]`, `[39]` on bus 141
+/// go one row later (3,041.381 s). CONSTRUCTED: the progression (objective
+/// 30 with those two rows attached) and the race (`story_finish`).
+#[test]
+fn a_reported_results_completion_fires_wait_for_the_ending_pass() {
+    let (mut h, repository, account) = story_finish(names::AMY_OPENING_SPRINTS[0].0);
+    let award = h
+        .listener
+        .scoring_state
+        .pending_awards
+        .back()
+        .unwrap()
+        .clone();
+    let outro = h.race().sequence.unwrap().1;
+    h.run(50100, vec![logic(OUTRO_READY, outro)]);
+    h.run(50200, vec![h.completed(outro)]);
+    h.listener
+        .event_credit_committed(h.participant, award.batch_id);
+    h.run(50600, vec![]);
+    assert!(h.race().reporting_started);
+    let mut request = h.listener.story_pending.pop_front().unwrap();
+    assert_eq!(request.action, Action::Complete { objective: 30 });
+    let row = |ordinal| nfs_content::logic_events::CompletionFire {
+        bus: 141,
+        ordinal,
+        telemetry: false,
+    };
+    let progression = Arc::new(
+        (*request.progression)
+            .clone()
+            .with_completion_fires(std::collections::BTreeMap::from([(
+                30,
+                vec![row(6), row(39)],
+            )]))
+            .unwrap(),
+    );
+    request.progression = progression.clone();
+    // The participant's progression roots, as the session creates them.
+    let before = h.listener.persistent.clone().unwrap();
+    let restored = progression
+        .catalog
+        .restore(&before, progression.settings)
+        .unwrap();
+    let scene = h.scene();
+    for branch in [
+        crate::progression::Branch::Intro,
+        crate::progression::Branch::Main,
+    ] {
+        let creation = progression
+            .construction
+            .build(
+                branch,
+                restored.branch(branch),
+                h.participant,
+                scene,
+                |_, _| {
+                    Some(crate::progression::entities::SceneEndpoint {
+                        ghost: scene,
+                        selector: 1,
+                    })
+                },
+            )
+            .unwrap();
+        h.listener
+            .players
+            .spawn_entities(vec![creation], progression.construction.content())
+            .unwrap();
+    }
+    let completed = commit_result(&request, &repository, account);
+    assert!(
+        h.listener
+            .event_story_reported(&request, &completed)
+            .unwrap()
+    );
+    h.listener.outbound.rpcs.clear();
+    h.listener
+        .story_committed(
+            &request,
+            crate::net::items::story::Committed {
+                loaded: Arc::new(completed),
+                items: Arc::new(nfs_world::items::Collection::default()),
+                notifications: vec![],
+                reward: None,
+            },
+        )
+        .unwrap();
+    let committed: Vec<HostRpc> = h.listener.outbound.rpcs.drain(..).collect();
+    let completion = committed
+        .iter()
+        .find_map(|c| match c {
+            HostRpc::Query(q) if q.method == 2 => Some(q.entity),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no completion call in {committed:?}"));
+    let fires: Vec<HostRpc> = [6, 39]
+        .into_iter()
+        .map(|ordinal| {
+            HostRpc::Event(nfs_world::logic::Fire {
+                events: nfs_world::logic::Events::one(ordinal),
+                player: None,
+                target: EntityRef {
+                    ghost: completion,
+                    entity: 141,
+                },
+            })
+        })
+        .collect();
+    assert!(
+        !committed.iter().any(|c| matches!(c, HostRpc::Event(_))),
+        "held at the commit: {committed:?}"
+    );
+    assert!(!h.race().awaiting_leave);
+    let gm = h.race().game_mode;
+    let ending = h.run(52200, vec![]);
+    assert!(h.race().awaiting_leave, "the Ending pass released the root");
+    let release = ending
+        .rpcs
+        .iter()
+        .position(
+            |c| matches!(c, HostRpc::GameMode(g) if (g.target, g.selector, g.method) == (gm, 0, 1)),
+        )
+        .unwrap_or_else(|| panic!("no root release in {:?}", ending.rpcs));
+    // Sent once, as the pass's last calls, after the root's release.
+    assert_eq!(
+        &ending.rpcs[ending.rpcs.len() - 2..],
+        &fires[..],
+        "{:?}",
+        ending.rpcs
+    );
+    assert!(release < ending.rpcs.len() - 2, "{:?}", ending.rpcs);
+    assert_eq!(
+        ending
+            .rpcs
+            .iter()
+            .filter(|c| matches!(c, HostRpc::Event(_)))
+            .count(),
+        2
+    );
+    assert!(!h.run(52400, vec![]).rpcs.contains(&fires[0]));
+}
+
 #[test]
 fn full_story_queue_rolls_back_reporting_entry_and_retries_without_duplicate_credit() {
     let (mut h, _, _) = story_finish("gameplay/gamemodes/sprint_race_007");

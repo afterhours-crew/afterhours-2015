@@ -1381,24 +1381,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                             "progression debug-print hides unavailable; objective debug prints stay as created"
                         ),
                     }
-                    match completion_fires {
-                        Ok(fires) => {
-                            if let Some(current) = progression.take() {
-                                let count = fires.len();
-                                progression = Some(Arc::new(
-                                    (*current).clone().with_completion_fires(fires)?,
-                                ));
-                                tracing::info!(
-                                    count,
-                                    "objective completion fires read from the installation"
-                                );
-                            }
-                        }
-                        Err(error) => tracing::warn!(
-                            %error,
-                            "objective completion fires unavailable; a completion sends its calls only"
-                        ),
-                    }
+                    progression = attach_completion_fires(progression, completion_fires)?;
                     match story {
                         Ok(content) => {
                             prologue = Some(Arc::new(content));
@@ -1910,6 +1893,40 @@ async fn run(args: Args) -> Result<(), Failure> {
     served
 }
 
+/// The start link of the installed completion fires
+/// (`progression::Content::with_completion_fires`): read rows go onto the
+/// prepared progression; unreadable rows leave it as it is, and a
+/// completion then sends its calls only.
+fn attach_completion_fires<E: std::fmt::Display>(
+    progression: Option<Arc<nfs_server::progression::Content>>,
+    completion_fires: Result<
+        std::collections::BTreeMap<u64, Vec<nfs_content::logic_events::CompletionFire>>,
+        E,
+    >,
+) -> Result<Option<Arc<nfs_server::progression::Content>>, Failure> {
+    match completion_fires {
+        Ok(fires) => {
+            let Some(current) = progression else {
+                return Ok(None);
+            };
+            let count = fires.len();
+            let next = Arc::new((*current).clone().with_completion_fires(fires)?);
+            tracing::info!(
+                count,
+                "objective completion fires read from the installation"
+            );
+            Ok(Some(next))
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "objective completion fires unavailable; a completion sends its calls only"
+            );
+            Ok(progression)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2281,6 +2298,44 @@ mod tests {
         let mut args = configured();
         args.extend(["--lsx-port".into(), "65536".into()]);
         assert!(parse_from(args.into_iter()).is_err());
+    }
+
+    /// Spec: none (proposal `progression-fires-at-an-objective-completion.md`).
+    /// The server start attaches the installed completion rows to the
+    /// prepared progression; unreadable rows leave it without fires, no
+    /// progression stays none, and an oversized table stops the start.
+    /// CONSTRUCTED: the progression (`progression::tests::combined`) and the
+    /// rows (mro-easy 3,041.381 s, bus 141 `[6]`, `[39]`).
+    #[test]
+    fn the_start_attaches_the_installed_completion_fires_to_the_progression() {
+        use nfs_content::logic_events::{CompletionFire, MAX_COMPLETION_FIRES};
+        let row = |ordinal| CompletionFire {
+            bus: 141,
+            ordinal,
+            telemetry: false,
+        };
+        let content = Arc::new(
+            nfs_server::progression::Content::from_json(&crate::progression::tests::combined())
+                .unwrap(),
+        );
+        let fires = std::collections::BTreeMap::from([(30u64, vec![row(6), row(39)])]);
+        let attached = attach_completion_fires::<String>(Some(content.clone()), Ok(fires.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(attached.completion_fires, fires);
+        let kept = attach_completion_fires(Some(content.clone()), Err("unreadable".to_string()))
+            .unwrap()
+            .unwrap();
+        assert!(kept.completion_fires.is_empty());
+        assert!(Arc::ptr_eq(&kept, &content));
+        assert!(
+            attach_completion_fires::<String>(None, Ok(fires))
+                .unwrap()
+                .is_none()
+        );
+        let oversized =
+            std::collections::BTreeMap::from([(30u64, vec![row(6); MAX_COMPLETION_FIRES + 1])]);
+        assert!(attach_completion_fires::<String>(Some(content), Ok(oversized)).is_err());
     }
 
     mod spec_steps {
