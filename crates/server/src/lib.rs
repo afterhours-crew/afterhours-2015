@@ -42,6 +42,7 @@ pub mod menu_news;
 pub mod messages;
 pub mod narrative;
 pub mod net;
+pub mod peers;
 pub mod persistent;
 pub mod prepare_content;
 pub mod presence;

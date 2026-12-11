@@ -1477,6 +1477,19 @@ pub trait WorldIo: Send {
     fn recorded_rivals_held(&mut self, held: &[crate::rival_content::recorded::Holding]) {
         let _ = held;
     }
+    /// RECORDED INPUT for the reference replay (`peers`): the actions of
+    /// other players of a recording's session that its host passed on to
+    /// the recorded player, due since the last pass. `None`, the live
+    /// socket's answer, is no recorded input at all.
+    fn recorded_peer_actions(&mut self) -> Option<Vec<crate::peers::Action>> {
+        None
+    }
+    /// The server's own count of what it did with
+    /// [`Self::recorded_peer_actions`], handed back each pass in which that
+    /// input was given.
+    fn peer_actions_account(&mut self, tally: crate::peers::Tally) {
+        let _ = tally;
+    }
     /// RECORDED INPUT for the reference replay (`pursuit::others`): the
     /// cops other racers' pursuits hold on a recording's host at this
     /// moment. `None`, the live socket's answer, is no recorded input at
@@ -1864,6 +1877,9 @@ pub async fn run_world<I: WorldIo>(
         if let Some(cars) = io.recorded_rival_cars() {
             io.recorded_rivals_held(&listener.recorded_rivals_held());
             listener.set_recorded_rivals(cars);
+        }
+        if let Some(actions) = io.recorded_peer_actions() {
+            io.peer_actions_account(listener.apply_peer_actions(actions));
         }
         if let Some(held) = io.recorded_other_pursuits() {
             listener.set_recorded_other_pursuits(held);
