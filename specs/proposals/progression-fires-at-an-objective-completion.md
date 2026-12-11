@@ -99,3 +99,11 @@ frame of the completion calls, after them (the official same-row placement).
 - A gate that turns false while its objective stays active (its other input) would hide the
   controller too; no official row shows it and it is not built.
 - The client's handling of the chapter interface event 694773675 is not traced.
+- Known difference this rule adds (story case won-time-trial-020-nar, lane head 84f6f3fe): the
+  time trial's result row now sends the mode's `s0 m1` one row late (227.850; the creation, the
+  deletions and the 11 calls before it are at 227.800). With the fires removed alone the same row
+  holds `s0 m1`. The session lets queued calls ride a section's frame and drops the last one while
+  the frame is over its bit bound (`crates/world/src/session.rs`, replication send); the fires
+  stand before `s0 m1` in the queue. Officially `s0 m1` closes the result row (mro-easy 3041.280,
+  801.651) and the fires follow one row later (3041.381). Not built: the fires queued behind the
+  result step's last call.
