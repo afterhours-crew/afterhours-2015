@@ -231,9 +231,9 @@ pub struct Content {
     /// Fired on that root once the participant has entered the game.
     pub debug_hides: Vec<(u32, u32)>,
     /// Per main-branch objective, the mission-chapter rows its completion
-    /// fires on the main progression root, as (bus, ordinal) in firing
-    /// order; read from the installation at start (empty without it).
-    pub completion_fires: BTreeMap<u64, Vec<(u32, u32)>>,
+    /// fires on the main progression root, in firing order; read from the
+    /// installation at start (empty without it).
+    pub completion_fires: BTreeMap<u64, Vec<nfs_content::logic_events::CompletionFire>>,
     /// Installed phone messages and managers, read at start (None without
     /// the installation): restored and initiated as the participant enters.
     pub messages: Option<std::sync::Arc<crate::messages::Content>>,
@@ -670,7 +670,7 @@ impl Content {
     /// Attach the installed completion fires (bounded).
     pub fn with_completion_fires(
         mut self,
-        fires: BTreeMap<u64, Vec<(u32, u32)>>,
+        fires: BTreeMap<u64, Vec<nfs_content::logic_events::CompletionFire>>,
     ) -> Result<Self, Failure> {
         if fires.len() > MAX_COMPLETION_OBJECTIVES
             || fires.values().any(|rows| {

@@ -155,3 +155,67 @@ fn a_time_trials_result_step_emits_the_third_set_logic_its_deletions_and_its_cal
     }
     assert_eq!(checked, ids.len());
 }
+
+/// Spec: none (proposal `progression-fires-at-an-objective-completion.md`,
+/// point 3). A time trial result's completion fires, held at the story
+/// commit, leave after the Ending pass's last call, so the result row's
+/// calls (closed by the mode's `s0 m1`) go ahead of them.
+///
+/// OBSERVED, official mro-easy: the result row 3,041.280 s closes with
+/// `s0 m1`; the fires `[6]`, `[39]` on bus 141 go one row later
+/// (3,041.381 s). RAN (round 33): queued ahead of the Ending pass the fires
+/// pushed `s0 m1` out of our result row (won-time-trial-020-nar 227.850).
+#[test]
+fn a_held_result_fire_leaves_after_the_ending_passs_last_call() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/time_trial_020_nar"]);
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let content = prepared.contents().next().unwrap();
+    let (h, run, now, frame, _) = drive_to_intro_end(&world, Arc::new(content.clone()));
+    let fire = HostRpc::Event(nfs_world::logic::Fire {
+        events: nfs_world::logic::Events::one(39),
+        player: None,
+        target: nfs_world::logic::EntityRef {
+            ghost: 1,
+            entity: 141,
+        },
+    });
+    let mut taken = None;
+    let (mut h, _, _) = drive_to_report(
+        h,
+        run,
+        now,
+        frame,
+        &mut |h: &mut Harness, now: u64| {
+            assert!(!h.race().awaiting_leave);
+            let sent_now = h
+                .listener
+                .event_state
+                .hold_completion_fires(h.participant, vec![fire.clone()]);
+            assert!(sent_now.is_empty(), "held until the Ending pass");
+            let batch = h.race().credit_batch.unwrap();
+            h.listener.event_credit_committed(h.participant, batch);
+            h.listener.advance_events(now + 300).unwrap();
+            let rpcs: Vec<HostRpc> = h.listener.outbound.rpcs.drain(..).collect();
+            taken = Some(rpcs);
+        },
+        SPEED,
+    );
+    let rpcs = taken.expect("the outro ended");
+    assert!(h.race().awaiting_leave, "the Ending pass released the root");
+    // Sent once, as the step's last call, after the root's release.
+    assert_eq!(rpcs.iter().filter(|c| **c == fire).count(), 1, "{rpcs:?}");
+    assert_eq!(rpcs.last(), Some(&fire), "{rpcs:?}");
+    assert!(rpcs.len() > 1, "{rpcs:?}");
+    // Once the root is released, nothing is held any more.
+    let participant = h.participant;
+    assert_eq!(
+        h.listener
+            .event_state
+            .hold_completion_fires(participant, vec![fire.clone()]),
+        vec![fire]
+    );
+}

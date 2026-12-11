@@ -343,7 +343,7 @@ fn debug_hides(
 }
 
 mod completion;
-pub use completion::MAX_COMPLETION_FIRES;
+pub use completion::{CompletionFire, MAX_COMPLETION_FIRES};
 
 #[cfg(test)]
 mod tests;

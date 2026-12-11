@@ -35,6 +35,27 @@ const PREFAB: &str = "LogicPrefabReferenceObjectData";
 /// Rows one completion may fire (installed maximum 2).
 pub const MAX_COMPLETION_FIRES: usize = 8;
 
+/// One row an objective's completion fires on the main progression root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompletionFire {
+    /// The registered bus (the fire's entity number).
+    pub bus: u32,
+    /// The row of that bus's `EventConnections` (the fire's event number).
+    pub ordinal: u32,
+    /// A video mission's telemetry row: the host sends it as the player
+    /// variant, carrying the completing participant's player index.
+    /// OBSERVED, every telemetry-row fire of the official captures (5 of 5):
+    /// mro-easy 681.749 s `[29]` and 1,887.963 s `[20]` with player 3,
+    /// manu-easy 122.981 s `[38]` and 458.784 s `[31]` with player 7,
+    /// spike-circuit 603.728 s `[96]` with player 5; in each capture that is
+    /// the runtime index of the recording account's Player record (persona
+    /// 1010416473853), and every Hide and same-event row beside them has no
+    /// player. TRACED: the host's builder (0x143978160) makes the plain class
+    /// (vtable 0x14201b778) without a source object and a player variant
+    /// (0x14201b818 / 0x14201b7c8, a 32-bit player at +0x50/+0x54) with one.
+    pub telemetry: bool,
+}
+
 struct Row {
     ordinal: u32,
     source: Key,
@@ -155,7 +176,7 @@ pub(super) fn completion_fires<S: Source>(
     graph: &mut Graph<S>,
     nodes: &[Node],
     stable: u32,
-) -> Result<BTreeMap<u64, Vec<(u32, u32)>>, Error> {
+) -> Result<BTreeMap<u64, Vec<CompletionFire>>, Error> {
     let mut out = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut bus_count = 0u32;
@@ -208,12 +229,19 @@ pub(super) fn completion_fires<S: Source>(
             }
             let (mut telemetry, mut hides, mut same) = (Vec::new(), Vec::new(), Vec::new());
             for row in rows.iter().filter(|r| r.networked) {
-                let fire = (bus_count, row.ordinal);
+                let fire = CompletionFire {
+                    bus: bus_count,
+                    ordinal: row.ordinal,
+                    telemetry: false,
+                };
                 if row.source == done.source && row.port == done.port {
                     same.push(fire);
                 } else if row.source == done.source && class(graph, bus, &row.target)? == TELEMETRY
                 {
-                    telemetry.push(fire);
+                    telemetry.push(CompletionFire {
+                        telemetry: true,
+                        ..fire
+                    });
                 } else if row.target_port == DEBUG_HIDE
                     && driven.contains(&row.source)
                     && class(graph, bus, &row.target)? == PROPERTY_DEBUG
@@ -239,7 +267,7 @@ impl AssetIndex {
     /// completes, by objective stable id.
     pub fn progression_completion_fires(
         &mut self,
-    ) -> Result<BTreeMap<u64, Vec<(u32, u32)>>, Error> {
+    ) -> Result<BTreeMap<u64, Vec<CompletionFire>>, Error> {
         let progression = self.identity.progression.clone();
         let stable = *progression
             .ports

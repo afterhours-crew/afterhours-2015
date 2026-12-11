@@ -351,6 +351,9 @@ struct Race {
     next_pacing: u64,
     /// A drag's pre-race, from the intro's end.
     drag: Option<drag_race::Run>,
+    /// The result objective's completion fires, held from the story commit
+    /// to the Ending pass that releases the root (`hold_completion_fires`).
+    held_fires: Vec<HostRpc>,
 }
 #[derive(Clone, Debug, Default)]
 struct Entry {
@@ -464,6 +467,32 @@ impl State {
     /// Leave anchor is INFERRED from the Restart's rows alone: the abandon's
     /// rows have no Leave and fit only a release with the mode's deferred
     /// teardown (the proposal's two readings; the second is not built).
+    /// Hold an event result's completion fires until the race's Ending pass
+    /// has queued its last call (the root's release); returns the fires that
+    /// go now: all of them when no race of `participant` still has that pass
+    /// to run. Queued ahead of the Ending pass, the fires pushed the mode's
+    /// `s0 m1` out of the time trial's result row (round 33 regression:
+    /// won-time-trial-020-nar 227.850 against the result row 227.800).
+    /// OBSERVED, official mro-easy: `s0 m1` closes the result row
+    /// (3,041.280 s; 801.651 s) and the fires `[6]`, `[39]` on bus 141 go one
+    /// row later (3,041.381 s).
+    pub(in crate::net::players) fn hold_completion_fires(
+        &mut self,
+        participant: u16,
+        fires: Vec<HostRpc>,
+    ) -> Vec<HostRpc> {
+        match self
+            .entries
+            .get_mut(&participant)
+            .and_then(|e| e.race.as_mut())
+        {
+            Some(race) if !race.awaiting_leave && !fires.is_empty() => {
+                race.held_fires.extend(fires);
+                Vec::new()
+            }
+            _ => fires,
+        }
+    }
     pub(super) fn roadblock_course(&self, participant: u16) -> Option<(u16, u32)> {
         if let Some(race) = self.entries.get(&participant).and_then(|e| e.race.as_ref()) {
             return race.started.then_some((race.game_mode, race.event_id));
@@ -2738,6 +2767,7 @@ impl PlayerListener {
             route: None,
             next_pacing: 0,
             drag: None,
+            held_fires: Vec::new(),
         });
         records.push(intro);
         event_flags(content, players, state, participant, 0, now_ms, out)?;
@@ -3479,11 +3509,19 @@ impl PlayerListener {
                 race.awaiting_leave = true;
             }
         }
+        // The result's completion fires follow the root's release and its
+        // flags (`State::hold_completion_fires`).
+        let held = if race.awaiting_leave {
+            std::mem::take(&mut race.held_fires)
+        } else {
+            Vec::new()
+        };
         // The in-event flags clear in the frame of the root's release (E997).
         if matches!(step, Step::Ending | Step::Exiting) && race.flags {
             race.flags = false;
             event_flags(content, players, state, participant, 1, now_ms, out)?;
         }
+        out.rpcs.extend(held);
         if let Some((due, step)) = follow {
             state.steps.push_back((due, participant, step));
         }

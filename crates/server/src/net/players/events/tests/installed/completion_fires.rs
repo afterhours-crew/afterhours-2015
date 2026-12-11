@@ -14,8 +14,13 @@
 //! 3,041.280); 803.649 s bus 107 [2], [25]; 1,805.360 s bus 107 [4], [26];
 //! 1,887.963 s bus 107 [20], [9] (`Crew02FMV`); 681.749 s bus 2 [29], [11]
 //! (`StyleFMV02`); 258.243 s bus 2 [4], [34]; E1026 270.792 s bus 63 [0],
-//! [51] and 476.995 s bus 137 [0] alone; no fire at a Delay's completion
-//! (29 of 29 in four captures).
+//! [51] and 476.995 s bus 137 [0] alone; no fire at a completion without
+//! installed rows (29 of 29 in four captures: Delays, and the gates
+//! `FMVGate`, `TravisIntro`, `ThreadStartDelay` and one unnamed objective;
+//! searched within 0.3 s of the call, 2.5 s for completions with rows).
+//! The telemetry row carries the participant's player index (5 of 5:
+//! mro-easy 681.749 s `[29]` and 1,887.963 s `[20]` with player 3, the
+//! recording account's runtime index in that capture).
 //! READ, installed: `nfs_content::logic_events` (`completion`).
 //! CONSTRUCTED: the save (`story_session::Save`) and the session listener
 //! (`dragrace01_announce::session`).
@@ -32,6 +37,10 @@ const DRIFT_TRIAL: u64 = 2_690_550_489_176_281_482;
 const TIME_TRIAL_020: u64 = 2_357_013_514_779_745_870;
 /// crew01 `Obj02 Delay`, which the drift trial's completion activates.
 const OBJ02_DELAY: u64 = 2_312_280_903_485_256_741;
+/// crew01 `Crew02FMV`, a video mission: telemetry row, then Hide.
+const CREW02_FMV: u64 = 2_416_926_825_675_765_683;
+/// style01 `StyleFMV02`, a video mission: telemetry row, then Hide.
+const STYLE_FMV02: u64 = 2_368_503_899_089_681_292;
 
 /// The installed rows of the completions the official captures show, in the
 /// official order: a result objective's Hide row then its reporter's (or
@@ -47,7 +56,12 @@ fn the_installed_completions_fire_the_official_rows_in_the_official_order() {
     // READ, installed: 127 objectives of the main progression carry rows; an
     // objective with more than one completing source carries none.
     assert_eq!(fires.len(), 127);
-    let rows = |objective: u64| fires.get(&objective).cloned().unwrap_or_default();
+    let rows = |objective: u64| {
+        fires
+            .get(&objective)
+            .map(|rows| rows.iter().map(|r| (r.bus, r.ordinal)).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
     for (objective, official) in [
         (DRIFT_TRIAL, vec![(107, 0), (107, 24)]),
         (TIME_TRIAL_020, vec![(141, 6), (141, 39)]),
@@ -55,8 +69,8 @@ fn the_installed_completions_fire_the_official_rows_in_the_official_order() {
         (2_654_792_359_488_378_079, vec![(107, 2), (107, 25)]),
         (2_675_938_798_991_808_773, vec![(107, 4), (107, 26)]),
         // crew01 `Crew02FMV`, style01 `StyleFMV02`: telemetry, then Hide.
-        (2_416_926_825_675_765_683, vec![(107, 20), (107, 9)]),
-        (2_368_503_899_089_681_292, vec![(2, 29), (2, 11)]),
+        (CREW02_FMV, vec![(107, 20), (107, 9)]),
+        (STYLE_FMV02, vec![(2, 29), (2, 11)]),
         // style01 `Obj05 Touge` (a result prefab's output).
         (2_330_024_199_827_696_748, vec![(2, 4), (2, 34)]),
         // outlaw02 `Obj01 2 Roadblocks escape` (an event gate's output).
@@ -69,6 +83,45 @@ fn the_installed_completions_fire_the_official_rows_in_the_official_order() {
         (2_698_846_870_108_984_457, vec![]),
     ] {
         assert_eq!(rows(objective), official, "objective {objective}");
+    }
+}
+
+/// Spec: none (proposal `progression-fires-at-an-objective-completion.md`,
+/// point 4). A video mission's telemetry row is marked as the player
+/// variant; its Hide row and every other completion's rows are not.
+///
+/// OBSERVED (5 of 5 telemetry-row fires, three captures): mro-easy
+/// 681.749 s `Fire [29] player Some(3)` then `[11] player None` on bus 2;
+/// 1,887.963 s `[20] Some(3)` then `[9] None` on bus 107; manu-easy
+/// 122.981 s `[38] Some(7)` and 458.784 s `[31] Some(7)`; spike-circuit
+/// 603.728 s `[96] Some(5)`.
+#[test]
+fn only_a_video_missions_telemetry_row_carries_the_player() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let fires = installed.index.progression_completion_fires().unwrap();
+    let marked =
+        |objective: u64| -> Vec<bool> { fires[&objective].iter().map(|r| r.telemetry).collect() };
+    assert_eq!(marked(CREW02_FMV), [true, false]);
+    assert_eq!(marked(STYLE_FMV02), [true, false]);
+    assert_eq!(marked(DRIFT_TRIAL), [false, false]);
+    assert_eq!(marked(TIME_TRIAL_020), [false, false]);
+    // READ, installed: one telemetry row per video mission, always first.
+    let telemetry: Vec<u64> = fires
+        .iter()
+        .filter(|(_, rows)| rows.iter().any(|r| r.telemetry))
+        .map(|(objective, _)| *objective)
+        .collect();
+    assert!(telemetry.contains(&CREW02_FMV) && telemetry.contains(&STYLE_FMV02));
+    for objective in &telemetry {
+        let rows = &fires[objective];
+        assert!(rows[0].telemetry, "{objective}: {rows:?}");
+        assert_eq!(
+            rows.iter().filter(|r| r.telemetry).count(),
+            1,
+            "{objective}: {rows:?}"
+        );
     }
 }
 
@@ -87,10 +140,14 @@ fn a_committed_completion_is_announced_with_its_fires_on_the_main_root() {
             .with_completion_fires(fires)
             .unwrap(),
     );
-    for (objective, rows) in [
-        (DRIFT_TRIAL, vec![(107, 0), (107, 24)]),
-        (TIME_TRIAL_020, vec![(141, 6), (141, 39)]),
-        (OBJ02_DELAY, vec![]),
+    for (objective, rows, telemetry) in [
+        (DRIFT_TRIAL, vec![(107, 0), (107, 24)], false),
+        (TIME_TRIAL_020, vec![(141, 6), (141, 39)], false),
+        (OBJ02_DELAY, vec![], false),
+        // The telemetry row goes as the player variant with the
+        // participant's player index (mro-easy 1,887.963 s
+        // `[20] player Some(3)` then `[9] player None`).
+        (CREW02_FMV, vec![(107, 20), (107, 9)], true),
     ] {
         let save = Save::new(&story, &[Fact::Active(objective)], &[], 0);
         let (mut listener, participant, items) = session(&installed, &story, save.loaded());
@@ -106,6 +163,11 @@ fn a_committed_completion_is_announced_with_its_fires_on_the_main_root() {
             notifications: vec![],
             reward: None,
         };
+        let player = listener
+            .players
+            .runtime_index(HOST_SELECTOR as u8, listener.persona, participant)
+            .map(i32::from)
+            .unwrap();
         let sent = listener.outbound.rpcs.len();
         assert_eq!(listener.story_committed(&request, committed), Ok(()));
         let calls: Vec<HostRpc> = listener.outbound.rpcs.iter().skip(sent).cloned().collect();
@@ -124,10 +186,11 @@ fn a_committed_completion_is_announced_with_its_fires_on_the_main_root() {
             .collect();
         let expected: Vec<HostRpc> = rows
             .iter()
-            .map(|&(bus, ordinal)| {
+            .enumerate()
+            .map(|(i, &(bus, ordinal))| {
                 HostRpc::Event(Fire {
                     events: Events::one(ordinal),
-                    player: None,
+                    player: (telemetry && i == 0).then_some(player),
                     target: EntityRef {
                         ghost: root,
                         entity: bus,
@@ -157,11 +220,18 @@ fn attached_completion_fires_are_bounded() {
     let content =
         crate::progression::Content::from_json(&crate::progression::tests::combined()).unwrap();
     let max = nfs_content::logic_events::MAX_COMPLETION_FIRES;
-    let table = |rows: Vec<(u32, u32)>| std::collections::BTreeMap::from([(7u64, rows)]);
+    let row = nfs_content::logic_events::CompletionFire {
+        bus: 1,
+        ordinal: 2,
+        telemetry: false,
+    };
+    let table = |rows: Vec<nfs_content::logic_events::CompletionFire>| {
+        std::collections::BTreeMap::from([(7u64, rows)])
+    };
     assert_eq!(
         content
             .clone()
-            .with_completion_fires(table(vec![(1, 2); max]))
+            .with_completion_fires(table(vec![row; max]))
             .unwrap()
             .completion_fires[&7]
             .len(),
@@ -170,7 +240,7 @@ fn attached_completion_fires_are_bounded() {
     assert!(
         content
             .clone()
-            .with_completion_fires(table(vec![(1, 2); max + 1]))
+            .with_completion_fires(table(vec![row; max + 1]))
             .is_err()
     );
     assert!(
@@ -181,7 +251,7 @@ fn attached_completion_fires_are_bounded() {
     );
     assert!(
         content
-            .with_completion_fires((0..1025u64).map(|id| (id, vec![(1, 2)])).collect())
+            .with_completion_fires((0..1025u64).map(|id| (id, vec![row])).collect())
             .is_err()
     );
 }
