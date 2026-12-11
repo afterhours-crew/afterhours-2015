@@ -6,12 +6,16 @@ use crate::rival_content::population::tests as rivals;
 use nfs_world::replication::{Initial, Update};
 
 pub(super) fn harness() -> Harness {
+    harness_with(fixture::ai_content)
+}
+
+fn harness_with(content: fn(crate::event_ai::Content) -> event_logic::Content) -> Harness {
     let (ai, mut world, mut registry) = rivals::event_fixture_with(HOST_SELECTOR as u8);
     let (rivals, _, _, messages) = rivals::fixture(HOST_SELECTOR as u8);
     let (participant, car) =
         crate::event_ai::tests::driver(&ai, &mut world, &mut registry, HOST_SELECTOR as u8);
     fixture::add_scenes(&mut world, 10);
-    let content = Arc::new(fixture::ai_content(ai));
+    let content = Arc::new(content(ai));
     let mut population = Population::new(&messages).unwrap();
     let before = population.registrations().clone();
     population.update_registrations(&before, registry).unwrap();
@@ -129,15 +133,58 @@ fn joining_and_leaving_the_mode_reserves_and_releases_its_roadblocks() {
     assert!(frame(&h, (now + 200) as f64 / 1000.).is_empty());
 }
 
+/// The game-mode calls of `delivered`'s entries.
+fn entry_calls(delivered: &Delivered) -> Vec<(u16, u16, u32, Option<u16>)> {
+    delivered
+        .entries
+        .iter()
+        .flat_map(|(_, calls)| calls)
+        .filter_map(|r| match r {
+            HostRpc::GameMode(c) => Some((c.target, c.selector, c.method, c.reference)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The AI goal records `sections` create.
+fn goal_records<'a>(sections: impl IntoIterator<Item = &'a Section>) -> Vec<u16> {
+    sections
+        .into_iter()
+        .flat_map(|s| &s.records)
+        .filter(|r| {
+            matches!(
+                r.initial,
+                Some(
+                    Initial::GotoWaypointGoal(_)
+                        | Initial::SpeedLimitGoal(_)
+                        | Initial::ScriptedInputGoal(_)
+                )
+            )
+        })
+        .map(|r| r.id)
+        .collect()
+}
+
+// Spec: proposal opponent-intro-goals-follow-their-cars
 pub(super) fn race(h: &mut Harness) {
     start(h);
-    let follow = h.run(2100, vec![]);
+    let driver = h.run(2100, vec![]);
+    // The opponents' spawn calls leave with their goals, one frame after
+    // the driver's start output.
+    let follow = h.run(2200, vec![]);
     let gm = h.race().game_mode;
     let intro_state = h.content.spawner(names::INTRO_SEQUENCE).unwrap() as u16;
     for member in &h.race().ai.as_ref().unwrap().racers.members {
         let p = Some(member.ids.participant);
-        let calls: Vec<_> = follow
-            .calls()
+        assert!(
+            driver
+                .calls()
+                .into_iter()
+                .chain(entry_calls(&driver))
+                .all(|(target, _, _, owner)| target != gm || owner != p),
+            "no opponent spawn call with the driver's start output"
+        );
+        let calls: Vec<_> = entry_calls(&follow)
             .into_iter()
             .filter(|(target, _, _, owner)| *target == gm && *owner == p)
             .collect();
@@ -200,6 +247,169 @@ fn finish_countdown(h: &mut Harness) {
     let countdown = h.race().sequence.unwrap().1;
     h.run(3300, vec![h.completed(countdown)]);
     h.run(3400, vec![]);
+}
+
+// Spec: proposal opponent-intro-goals-follow-their-cars
+#[test]
+fn the_opponents_intro_goals_follow_the_drivers_in_one_entry_with_their_spawn_calls() {
+    let mut h = harness();
+    start(&mut h);
+    let driver = h.run(2100, vec![]);
+    let own = h.race().goals.clone();
+    assert!(!own.is_empty(), "the driver's intro goals");
+    // The driver's goals alone in the driver's start output.
+    let first = goal_records(
+        driver
+            .sections
+            .iter()
+            .chain(driver.entries.iter().map(|e| &e.0)),
+    );
+    assert_eq!(first, own, "only the driver's goals with its start output");
+    let members = h.race().ai.as_ref().unwrap().racers.members.len();
+    assert!(members > 0);
+    let opponents = h.run(2200, vec![]);
+    assert!(
+        goal_records(&opponents.sections).is_empty(),
+        "no opponent goal outside the entry"
+    );
+    assert_eq!(opponents.entries.len(), 1, "one entry: goals and calls");
+    let (section, calls) = &opponents.entries[0];
+    let goals = goal_records([section]);
+    assert_eq!(
+        goals.len(),
+        members * own.len(),
+        "every opponent's intro goals"
+    );
+    assert!(goals.iter().all(|g| !own.contains(g)));
+    assert_eq!(calls.len(), members * 6, "every opponent's spawn calls");
+    // Nothing more for the opponents' intro later.
+    let after = h.run(2300, vec![]);
+    assert!(
+        goal_records(
+            after
+                .sections
+                .iter()
+                .chain(after.entries.iter().map(|e| &e.0))
+        )
+        .is_empty()
+    );
+}
+
+// Spec: proposal opponent-intro-goals-follow-their-cars
+#[test]
+fn an_opponent_intro_after_the_intro_ended_assigns_no_intro_goals() {
+    let mut h = harness();
+    start(&mut h);
+    h.run(2100, vec![]);
+    let intro = h.race().sequence.unwrap().1;
+    h.run(2120, vec![logic(INTRO_READY, intro)]);
+    h.run(2140, vec![h.completed(intro)]);
+    assert_ne!(h.race().phase, Phase::Intro);
+    let late = h.run(2200, vec![]);
+    let gm = h.race().game_mode;
+    assert!(
+        goal_records(late.entries.iter().map(|e| &e.0)).is_empty(),
+        "a race past its intro keeps its opponents' goals"
+    );
+    let members = h.race().ai.as_ref().unwrap().racers.members.len();
+    assert_eq!(
+        entry_calls(&late)
+            .iter()
+            .filter(|(target, _, _, _)| *target == gm)
+            .count(),
+        members * 6,
+        "the spawn calls still go"
+    );
+}
+
+// Spec: proposal opponent-intro-goals-follow-their-cars
+#[test]
+fn each_opponent_switches_its_scripted_input_on_its_own_clock() {
+    let mut h = harness_with(fixture::scripted_ai_content);
+    start(&mut h);
+    h.run(2100, vec![]);
+    let own = h.race().goals.clone();
+    assert_eq!(own.len(), 1, "the driver's scripted input");
+    let entry = h.run(2200, vec![]);
+    let theirs = goal_records(entry.entries.iter().map(|e| &e.0));
+    let members = h.race().ai.as_ref().unwrap().racers.members.len();
+    assert_eq!(theirs.len(), members, "one scripted input per opponent");
+    // The driver switches at its intro's 6.0 s.
+    h.run(7900, vec![]);
+    let driver = h.run(8000, vec![]);
+    assert_ne!(h.race().goals, own, "the driver switched");
+    assert!(own.iter().all(|g| driver.deleted().contains(g)));
+    assert!(
+        theirs.iter().all(|g| !driver.deleted().contains(g)),
+        "the opponents keep their first input at the driver's switch"
+    );
+    assert_eq!(
+        goal_records(&driver.sections).len(),
+        1,
+        "the driver's goal only"
+    );
+    h.run(8100, vec![]);
+    // Each opponent 6.0 s after its own first goal.
+    let switch = h.run(8200, vec![]);
+    assert!(theirs.iter().all(|g| switch.deleted().contains(g)));
+    assert_eq!(goal_records(&switch.sections).len(), members);
+}
+
+// Spec: proposal opponent-intro-goals-follow-their-cars
+#[test]
+fn an_opponent_switch_after_the_intro_ended_changes_nothing() {
+    let mut h = harness_with(fixture::scripted_ai_content);
+    start(&mut h);
+    h.run(2100, vec![]);
+    h.run(2200, vec![]);
+    finish_countdown(&mut h);
+    h.run(7900, vec![]);
+    let late = h.run(8200, vec![]);
+    assert!(
+        late.sections
+            .iter()
+            .flat_map(|s| &s.records)
+            .all(|r| !matches!(r.initial, Some(Initial::ScriptedInputGoal(_)))),
+        "no scripted input after the intro"
+    );
+}
+
+// Spec: proposal opponent-intro-goals-follow-their-cars
+#[test]
+fn many_opponents_intro_goals_split_into_admitted_entries_in_order() {
+    let mut h = harness();
+    start(&mut h);
+    h.run(2100, vec![]);
+    let (section, calls) = h.run(2200, vec![]).entries.remove(0);
+    let change = nfs_world::replication::players::ai::GoalChanges {
+        goals: Vec::new(),
+        records: section.records.clone(),
+        deleted: Vec::new(),
+    };
+    let many = 400;
+    let all_calls: Vec<HostRpc> = calls
+        .iter()
+        .cycle()
+        .take(calls.len() * 20)
+        .copied()
+        .collect();
+    let entries =
+        crate::net::players::events::ai::intro_entries(vec![change; many], all_calls.clone())
+            .unwrap();
+    assert!(entries.len() > 1, "more than one frame of goals");
+    for (section, calls) in &entries {
+        assert!(crate::net::players::entry_admitted(section, calls));
+    }
+    let ids: Vec<u16> = entries
+        .iter()
+        .flat_map(|(s, _)| s.records.iter().map(|r| r.id))
+        .collect();
+    let expected: Vec<u16> = (0..many)
+        .flat_map(|_| section.records.iter().map(|r| r.id))
+        .collect();
+    assert_eq!(ids, expected, "every goal, in order");
+    let sent: Vec<HostRpc> = entries.into_iter().flat_map(|(_, c)| c).collect();
+    assert_eq!(sent, all_calls, "every call, in order, after the goals");
 }
 
 pub(super) fn checkpoint(h: &Harness, car: u16, serializer: usize, time: f64) -> Input {
