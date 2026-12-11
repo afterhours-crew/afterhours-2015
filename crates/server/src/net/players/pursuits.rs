@@ -2620,9 +2620,7 @@ impl PlayerListener {
                         .mode_deleted_at
                         .is_some_and(|deleted| created_at - deleted < LATE_START_WITHIN);
                     if late {
-                        // The HeatEscalation pass is a walk's; the walk at
-                        // the delay itself may run it.
-                        session.start_late(created_at + LATE_START - 0.001);
+                        session.start_late(created_at + LATE_START);
                     }
                     tracing::info!(
                         cop,
