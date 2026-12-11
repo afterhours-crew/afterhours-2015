@@ -118,17 +118,31 @@ decision d14 needs a rule to hold in at least three occurrences across at least 
    mode's end, at most one host row later, never waiting for the client's leave; it agrees with the
    trace (the external state's update releases a participant once the linked mode no longer holds
    it). Built: in the root `m1` row. The earlier build (at the client's leave, 0.400 s after it)
-   was wrong in all six samples.
+   was wrong in all six samples. The 'never waiting for the client's leave' half rests on the
+   five outlaw-medium-long rows (one capture): in mro-easy the release (3041.381) comes after the
+   client's leave (3041.323), so that sample cannot tell the two apart.
 3. The event root's `m7` in the release row. Present: mro-easy time trial 6766 (completed), drift
    trial 619 (quit), drift trial 2210 (won), touge 6030 (quit; its rival left the mode 0.200 s
    earlier). Absent: race 2339 (won) and touge 7767 (won), whose rival was still in the mode (2339's
    rival never leaves it; 7767's leaves 21 s later). So quit against completed is not the cause:
    619 quit and 2210 won both have it, 7767 won lacks it. Rule (6 of 6 in 2 captures; present 4
-   times in 2 captures, absent 2 times): `m7` when the racer was the mode's last participant. The
+   times in 2 captures, absent 2 times): `m7` when the racer was the mode's last participant.
+   Correction (round 35): the two halves do not carry the same weight. The 'present' branch has 4
+   occurrences in 2 captures; the 'absent while a rival is still in the mode' branch has only 2
+   occurrences (race 2339 at 1793.309, touge 7767 at 2587.420), both in one capture
+   (outlaw-medium-long). That branch is below decision d14 (3 occurrences in 2 captures) and is
+   INFERRED from those two rows, not d14-qualified. The
    client side (TRACED above) only raises the end event. Built: a completed end without an AI racer
    still racing, or an abandon (our abandon removes every rival at the choice, as 6030's rival
    left before the racer). A restart or a timed-out end with an instance mode is in no capture:
    no `m7` in the release row (a timed-out departure keeps its own `m7`, `event_left`).
+   CONSTRUCTED (round 35): on a Restart the Exiting path releases the racer from the external
+   state in the root `m1` row (`s10 m1`, `s2 m0`), without `m7`. No capture has a restart with an
+   instance mode, so that release is this server's rule, not an official row. RAN (round 35):
+   `an_abandon_with_rivals_sends_their_departures_before_the_end_event` abandons every installed
+   sprint and touge with an instance mode and rivals and checks each rival's root `m3`
+   (`rival_departure_calls`) before the end row's `m7`, the order of touge 6030 (rival `m3`
+   2261.915, `m7` 2262.115).
 
 Not settled by the six samples:
 
@@ -253,4 +267,7 @@ Feature: An event's pursuit instance game mode
   leave's frame (round 33). The official rows put them in the root `m1` row (outlaw-medium-long
   181.387, 473.497, 1793.309, 2262.115, 2587.420) or one host row after it, before the deletion
   (mro-easy 3041.381). The test now expects them in the root `m1` frame, and the instance mode's
-  end calls (never pursued) one pass earlier, in the leave's pass.
+  end calls (never pursued) one pass earlier, in the leave's pass. CONSTRUCTED (round 35): that
+  timing of the never-pursued racer's end calls (pursuit `m1`, end `m0`, root `m1`, root `m7`) is
+  a consequence of this server's rule, not an official row: all six official samples were
+  pursued, so no capture shows when an unpursued racer's end calls go.
