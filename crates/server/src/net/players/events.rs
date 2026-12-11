@@ -1026,6 +1026,13 @@ fn race_start_calls(
     calls
 }
 
+/// Whether a racer's release waits for its live pursuit ([`Held`]): every
+/// family but the drag, which keeps its outro-end frame (no official pursued
+/// drag finish or quit).
+fn release_waits(family: event_logic::Family, pursued: bool) -> bool {
+    pursued && family != event_logic::Family::Drag
+}
+
 /// Hold a racer's release for its pursuit ([`Held`]). An earlier hold of
 /// the same racer still waiting loses its presence logic now (CONSTRUCTED,
 /// local policy: one held release per racer, none observed twice).
@@ -4828,8 +4835,7 @@ impl PlayerListener {
         // ([`Held`], proposal PUR-REL-001); the result and the Speedwall do
         // not (PUR-REL-004). A drag keeps its own frame (no official pursued
         // drag finish).
-        let hold =
-            content.family() != event_logic::Family::Drag && self.event_pursued(state, participant);
+        let hold = release_waits(content.family(), self.event_pursued(state, participant));
         let race = state
             .entries
             .get_mut(&participant)
@@ -5038,18 +5044,12 @@ impl PlayerListener {
         // A quit (the Leave choice) while pursued holds the cooldown and the
         // event's `participantingamemodelogic` for the pursuit's end row as
         // a finish does ([`Held`], proposal PUR-REL-001: official
-        // outlaw-medium-long 11200 and 130656). A bust is its own path
-        // (`event_busted`); a Restart and a time-out keep their frames (no
-        // official pursued sample); a drag keeps its own (none either).
-        let busted = state
-            .entries
-            .get(&participant)
-            .and_then(|e| e.race.as_ref())
-            .is_some_and(|race| race.busted);
+        // outlaw-medium-long 11200 and 130656). A Restart and a time-out
+        // keep their frames (no official pursued sample); a drag keeps its
+        // own (none either). A bust's abandon comes after its pursuit's mode
+        // is deleted (`advance_event_busts`), so no pursuit is live for it.
         let hold = exit == Exit::Abandon
-            && !busted
-            && content.family() != event_logic::Family::Drag
-            && self.event_pursued(state, participant);
+            && release_waits(content.family(), self.event_pursued(state, participant));
         let race = state
             .entries
             .get_mut(&participant)

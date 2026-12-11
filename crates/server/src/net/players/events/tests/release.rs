@@ -461,6 +461,18 @@ fn a_second_hold_deletes_the_earlier_presence() {
     assert!(held[&h.participant].presence.is_empty());
 }
 
+/// Only a live pursuit holds the release, and never a drag's: no official
+/// pursued drag finish was recorded, so a drag keeps its outro-end frame.
+// Proposal: event-pursuit-instance-game-mode.md PUR-REL-001 (drags excluded, not a scenario row)
+#[test]
+fn a_drag_and_an_unpursued_racer_keep_their_release_frames() {
+    use event_logic::Family;
+    assert!(release_waits(Family::TimeTrial, true));
+    assert!(release_waits(Family::Sprint, true));
+    assert!(!release_waits(Family::TimeTrial, false));
+    assert!(!release_waits(Family::Drag, true));
+}
+
 /// The racer's event as the world-loop test reads it: the outro sequence,
 /// the event's presence logic, the game mode and whether the final states
 /// went out.
