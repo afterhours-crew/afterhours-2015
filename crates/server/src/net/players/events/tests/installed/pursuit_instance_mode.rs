@@ -59,16 +59,68 @@ fn state_selectors(content: &event_logic::Content) -> [u16; 3] {
         .map(|index| event_logic::selector(&mode.layout, index).unwrap())
 }
 
-/// One prepared event driven to its awaited leave. None for a story result:
-/// its completion needs the storage worker, which is not configured here.
-fn to_leave(world: &World, content: &event_logic::Content) -> Option<(Harness, Run, u64)> {
+/// One prepared event driven to its awaited leave, with the delivery of the
+/// pass that ended its mode (root `m1`). None for a story result: its
+/// completion needs the storage worker, which is not configured here.
+fn to_leave(
+    world: &World,
+    content: &event_logic::Content,
+) -> Option<(Harness, Run, u64, Delivered)> {
+    to_leave_at(world, content, SPEED)
+}
+
+/// `to_leave` at the human's `speed` in metres per second.
+fn to_leave_at(
+    world: &World,
+    content: &event_logic::Content,
+    speed: f64,
+) -> Option<(Harness, Run, u64, Delivered)> {
     let (h, run, now, frame, _) = drive_to_intro_end(world, Arc::new(content.clone()));
-    let (h, run, now) = drive_to_report(h, run, now, frame, &mut |_, _| {}, SPEED);
+    let (h, run, now, end) = drive_to_report_frame(h, run, now, frame, &mut |_, _| {}, speed);
     if h.race().story.is_some() {
         return None;
     }
     assert!(h.race().awaiting_leave, "departure requested");
-    Some((h, run, now))
+    Some((h, run, now, end))
+}
+
+/// The calls of the end row from the event root's `m1` on: the release from
+/// the external state and the pursuit state's entry on `mode`, then the
+/// root's `m7` on `gm` when `ends` (event_ended).
+fn assert_end_row(
+    end: &Delivered,
+    gm: u16,
+    mode: u16,
+    [external, pursuit]: [u16; 2],
+    participant: u16,
+    ends: bool,
+    id: &str,
+) {
+    let calls = wire_calls(end);
+    let m1 = calls
+        .iter()
+        .position(|c| *c == (gm, 0, 1, None))
+        .unwrap_or_else(|| panic!("{id}: no root m1 in the end row: {calls:?}"));
+    let p = Some(participant);
+    let mut tail: Vec<_> = calls[m1..]
+        .iter()
+        .filter(|c| c.0 == gm || c.0 == mode)
+        .copied()
+        .collect();
+    let mut expected = vec![
+        (gm, 0, 1, None),
+        (mode, external, 1, p),
+        (mode, pursuit, 0, p),
+    ];
+    if ends {
+        expected.push((gm, 0, 7, None));
+    }
+    tail.truncate(expected.len() + 1);
+    assert_eq!(tail, expected, "{id}: {calls:?}");
+    assert!(
+        !calls[..m1].iter().any(|c| c.0 == mode),
+        "{id}: released before the end: {calls:?}"
+    );
 }
 
 /// The installed time trials whose start area has an instance mode, with a
@@ -371,8 +423,14 @@ fn an_instance_event_creates_its_instance_mode_a_frame_later_and_launches_it_fir
     }
 }
 
+// The release from the external state comes with the event mode's end (its
+// root `m1`), never at the client's leave. RESTATED (round 33c): the test
+// expected the release and the root's `m7` in the client leave's frame; the
+// official rows put them in the root `m1` row (outlaw-medium-long 181.387,
+// 473.497, 1793.309, 2262.115, 2587.420) or one host row after it, before
+// the deletion (mro-easy 3041.280 then 3041.381).
 #[test]
-fn the_leave_moves_the_racer_through_the_states_and_the_client_ends_the_mode() {
+fn the_end_moves_the_racer_through_the_states_and_the_client_ends_the_mode() {
     let Some(mut installed) = installed() else {
         return;
     };
@@ -381,36 +439,39 @@ fn the_leave_moves_the_racer_through_the_states_and_the_client_ends_the_mode() {
     for content in &contents {
         let id = content.event().game_mode_id.clone();
         let [external, pursuit, end] = state_selectors(content);
-        let Some((mut h, mut run, mut now)) = to_leave(&world, content) else {
+        let Some((mut h, mut run, mut now, ended)) = to_leave(&world, content) else {
             continue;
         };
         eprintln!("{id}: leave");
         ran += 1;
         let p = Some(h.participant);
         let (mode, stage) = the_instance(&h);
-        assert_eq!(stage, Stage::External);
         let gm = h.race().game_mode;
+        // The end row: root m1, the release, then the end event (the lone
+        // racer leaves nobody in the mode).
+        assert_end_row(
+            &ended,
+            gm,
+            mode,
+            [external, pursuit],
+            h.participant,
+            true,
+            &id,
+        );
+        assert!(matches!(stage, Stage::Pursuit { .. }), "{id}: {stage:?}");
         let leave = h.leave();
         let left = step(&mut h, vec![leave], &mut run, &mut now);
-        // The leave's frame: out of the external state, into the pursuit state,
-        // then the event root's end call, all ahead of the event mode's deletion.
+        // The leave's frame deletes the event's mode and sends it nothing
+        // more; the instance mode stays. Not pursued: the pursuit state's
+        // update releases the racer into the end state and ends the mode.
         let calls = wire_calls(&left);
-        assert_eq!(on(&calls, mode), [(external, 1, p), (pursuit, 0, p)]);
-        assert_eq!(on(&calls, gm), [(0, 7, None)]);
-        let at = |target: u16| calls.iter().position(|c| c.0 == target).unwrap();
-        assert!(at(mode) < at(gm), "{calls:?}");
-        // The event's mode is deleted in this frame; the instance mode stays.
+        assert!(on(&calls, gm).is_empty(), "{id}: {calls:?}");
         assert!(left.deleted().contains(&gm), "{id}");
         assert!(!left.deleted().contains(&mode), "{id}");
-        assert!(matches!(the_instance(&h).1, Stage::Pursuit { .. }));
-        // Not pursued: the next pass releases the racer into the end state and
-        // ends the mode.
-        let ended = step(&mut h, vec![], &mut run, &mut now);
         assert_eq!(
-            on(&wire_calls(&ended), mode),
+            on(&calls, mode),
             [(pursuit, 1, p), (end, 0, p), (0, 1, None), (0, 7, None)]
         );
-        assert!(!ended.deleted().contains(&mode));
         assert!(matches!(the_instance(&h).1, Stage::Ended { .. }));
         // The client's leave of the instance mode is an event input and deletes it.
         let leave = rpc(&[mode, h.participant], 0, 0, &[(0, 7)]);
@@ -437,6 +498,160 @@ fn the_leave_moves_the_racer_through_the_states_and_the_client_ends_the_mode() {
     );
 }
 
+/// A completed race whose rivals are still racing is not the event's end:
+/// the racer is released in the root `m1` row without the root's `m7`
+/// (outlaw-medium-long race 2339, 1793.309, and touge 7767, 2587.420).
+#[test]
+fn a_win_with_rivals_still_racing_releases_the_racer_without_the_end_event() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = installed.family(event_logic::request::SPRINT_MODE);
+    let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    let world = world(&mut installed, &prepared);
+    let mut ran = 0;
+    for content in prepared.contents() {
+        if content.event().instance_mode.is_none() || content.event().ai.spawns.is_empty() {
+            continue;
+        }
+        let id = content.event().game_mode_id.clone();
+        let [external, pursuit, _] = state_selectors(content);
+        // Fast enough that the rivals' first DNF deadline has not passed
+        // at the human's end (they never cross).
+        let Some((mut h, mut run, mut now, ended)) = to_leave_at(&world, content, 1_000.) else {
+            continue;
+        };
+        ran += 1;
+        assert!(
+            h.race().ai.as_ref().is_some_and(|g| g.racing()),
+            "{id}: the rivals never crossed: {:?} at {now}",
+            h.race()
+                .ai
+                .as_ref()
+                .map(|g| (&g.all, &g.deadlines, &g.outros, g.racers.members.len()))
+        );
+        let (mode, _) = the_instance(&h);
+        let gm = h.race().game_mode;
+        assert_end_row(
+            &ended,
+            gm,
+            mode,
+            [external, pursuit],
+            h.participant,
+            false,
+            &id,
+        );
+        let leave = h.leave();
+        let left = step(&mut h, vec![leave], &mut run, &mut now);
+        assert!(
+            !wire_calls(&left).contains(&(gm, 0, 7, None)),
+            "{id}: end event at the leave"
+        );
+    }
+    assert!(
+        ran > 0,
+        "no sprint with an instance mode, rivals and an ordinary result"
+    );
+}
+
+/// A win after every rival left the mode (its DNF deadline passed) leaves
+/// nobody in it: the end row carries the root's `m7`, as a lone racer's.
+#[test]
+fn a_win_after_every_rival_left_is_the_end_event() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = installed.family(event_logic::request::SPRINT_MODE);
+    let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    let world = world(&mut installed, &prepared);
+    let mut ran = 0;
+    for content in prepared.contents() {
+        if content.event().instance_mode.is_none() || content.event().ai.spawns.is_empty() {
+            continue;
+        }
+        let id = content.event().game_mode_id.clone();
+        let [external, pursuit, _] = state_selectors(content);
+        let Some((h, _, _, ended)) = to_leave(&world, content) else {
+            continue;
+        };
+        if h.race().ai.as_ref().is_some_and(|g| g.racing()) {
+            continue;
+        }
+        ran += 1;
+        let (mode, _) = the_instance(&h);
+        let gm = h.race().game_mode;
+        assert_end_row(
+            &ended,
+            gm,
+            mode,
+            [external, pursuit],
+            h.participant,
+            true,
+            &id,
+        );
+    }
+    assert!(
+        ran > 0,
+        "no sprint with an instance mode whose rivals all left"
+    );
+}
+
+/// An abandon (the leave choice) ends the event: the rivals left at the
+/// choice, so the end row releases the racer and sends the root's `m7`
+/// (outlaw-medium-long drift trial 619 quit by phone, 181.387; touge 6030
+/// quit, 2262.115).
+#[test]
+fn an_abandon_releases_the_racer_with_the_end_event_in_the_end_row() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let (world, contents) = instance_time_trials(&mut installed);
+    let mut ran = 0;
+    for content in &contents {
+        let id = content.event().game_mode_id.clone();
+        let [external, pursuit, _] = state_selectors(content);
+        let (mut h, mut run, mut now, _, _) = drive_to_intro_end(&world, Arc::new(content.clone()));
+        step(&mut h, vec![], &mut run, &mut now);
+        let target = *h.race().logics.get(&Logic::Leave).expect("leave logic");
+        let (mode, _) = the_instance(&h);
+        let gm = h.race().game_mode;
+        step(&mut h, vec![logic(LEAVE, target)], &mut run, &mut now);
+        assert_eq!(h.race().exit, Some(Exit::Abandon), "{id}");
+        let mut ended = None;
+        for _ in 0..10 {
+            let delivered = step(&mut h, vec![], &mut run, &mut now);
+            if wire_calls(&delivered).contains(&(gm, 0, 1, None)) {
+                ended = Some(delivered);
+                break;
+            }
+        }
+        let ended = ended.unwrap_or_else(|| panic!("{id}: no root m1 after the leave choice"));
+        assert_end_row(
+            &ended,
+            gm,
+            mode,
+            [external, pursuit],
+            h.participant,
+            true,
+            &id,
+        );
+        ran += 1;
+    }
+    assert!(ran > 0, "no time trial with an instance mode");
+}
+
+/// Only a completed end without a racing rival, or an abandon, ends the
+/// event; a restart, a timed-out end and a mode without an exit do not.
+#[test]
+fn only_a_completed_or_abandoned_end_is_the_end_event() {
+    use crate::net::players::events::instance_mode::ends_event;
+    assert!(ends_event(Some(Exit::Completed), None));
+    assert!(ends_event(Some(Exit::Abandon), None));
+    assert!(!ends_event(Some(Exit::Restart), None));
+    assert!(!ends_event(Some(Exit::TimedOut), None));
+    assert!(!ends_event(None, None));
+}
+
 #[test]
 fn a_pursued_racer_stays_in_the_pursuit_state_and_an_unanswered_end_is_deleted() {
     let Some(mut installed) = installed() else {
@@ -446,7 +661,7 @@ fn a_pursued_racer_stays_in_the_pursuit_state_and_an_unanswered_end_is_deleted()
     let mut ran = 0;
     for content in &contents {
         let [_, pursuit, end] = state_selectors(content);
-        let Some((mut h, mut run, mut now)) = to_leave(&world, content) else {
+        let Some((mut h, mut run, mut now, _)) = to_leave(&world, content) else {
             continue;
         };
         ran += 1;

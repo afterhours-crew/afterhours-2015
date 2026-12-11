@@ -86,6 +86,11 @@ impl Grid {
     pub(super) fn published_position(&self, participant: u16) -> u16 {
         self.positions.get(&participant).copied().unwrap_or(0)
     }
+    /// Whether a racer is still in the game mode: neither its completion
+    /// nor its DNF has removed it (root `m3`) yet.
+    pub(super) fn racing(&self) -> bool {
+        !self.participants.is_empty()
+    }
 }
 
 /// A human racing without opponents is the group's only member at 0.5

@@ -3257,6 +3257,19 @@ impl PlayerListener {
                     None,
                     Arguments::None,
                 )?));
+                // The mode's end releases the racer from its instance mode.
+                out.rpcs.extend(
+                    instance_mode::event_ended(
+                        content,
+                        players.objects(),
+                        &mut state.instances,
+                        participant,
+                        race,
+                        now_ms,
+                    )?
+                    .into_iter()
+                    .map(HostRpc::GameMode),
+                );
                 race.awaiting_leave = true;
             }
             Step::Flag { .. }
@@ -3532,6 +3545,19 @@ impl PlayerListener {
                     None,
                     Arguments::None,
                 )?));
+                // The mode's end releases the racer from its instance mode.
+                out.rpcs.extend(
+                    instance_mode::event_ended(
+                        content,
+                        players.objects(),
+                        &mut state.instances,
+                        participant,
+                        race,
+                        now_ms,
+                    )?
+                    .into_iter()
+                    .map(HostRpc::GameMode),
+                );
                 race.awaiting_leave = true;
             }
         }
@@ -4723,22 +4749,9 @@ impl PlayerListener {
         let call = |state: Gm, method: u32, reference: Option<u16>| {
             content.state_call(world, game_mode, state, method, reference, Arguments::None)
         };
-        // The racer leaves the instance mode's external block state in the
-        // leave's row; with an instance mode a completed event's root gets
-        // its end call there too (official TT020 3041.381: `s10 m1`, `s2 m0`
-        // on the instance mode, then `s0 m7` on the time trial mode, which
-        // is deleted one row later; `instance_mode`).
-        let mut calls = instance_mode::released(
-            content,
-            world,
-            &mut state.instances,
-            participant,
-            game_mode,
-            now_ms,
-        )?;
-        if !calls.is_empty() && race.exit == Some(Exit::Completed) {
-            calls.push(call(Gm::Root, 7, None)?);
-        }
+        // The racer left the instance mode's external block state with the
+        // mode's end (root `m1`, `instance_mode::event_ended`), not here.
+        let mut calls = Vec::new();
         // A mode without the root's secondary state (time trial) sends no
         // departure calls: the official host only deletes its game mode.
         match race.exit {

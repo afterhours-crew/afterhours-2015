@@ -18,18 +18,25 @@
 //! entry state, its transition leads to the pursuit state, that one's to
 //! the mode's end state.
 //!
-//! OBSERVED (mro-easy, time_trial_020_nar, mode 6773, world seconds):
-//! created 2899.277, one host row after the time trial mode 6766;
-//! 2900.077 the instance launcher's `m4` [scene, 6773] right before the
-//! event launcher's `m4` [scene, 6766]; 3041.381, the first host row after
-//! the client's leave of 6766 (3041.323): external state `m1` [6773, racer],
-//! pursuit state `m0` [6773, racer], then root `m7` on 6766 (deleted
-//! 3041.482); the racer's pursuit ends 3053.381 (its mode's root `m1`; the
-//! mode is deleted 3053.580); 3054.381: pursuit state `m1`, end state `m0`,
-//! root `m1`, root `m7` on 6773; the client's root `m0` [6773, racer]
-//! 3054.426; 6773 deleted 3054.580.
+//! OBSERVED, six cops-kind samples in two captures (mro-easy time trial
+//! 6766 with mode 6773; outlaw-medium-long drift trials 619 / 626 and
+//! 2210 / 2217, race 2339 / 2347, touges 6030 / 6038 and 7767 / 7777;
+//! world seconds): the mode is created in the event start's row or within
+//! one host row of the event mode (same row 4, the row before 1, the row
+//! after 1: mro-easy 2899.198 then 2899.277; ours: the next row); the
+//! instance launcher's `m4` [scene, mode] right before the event
+//! launcher's (2900.077); external state `m1` and pursuit state `m0` for
+//! the racer with the event mode's end (`event_ended`), then the event
+//! root's `m7` when the racer was the mode's last participant
+//! (`ends_event`); the pursuit's end, then 0.7 to 0.8 s after its mode's
+//! deletion the pursuit state `m1`, end state `m0`, root `m1` and root `m7`
+//! on the instance mode (mro-easy 3054.381); the client's root `m0`
+//! [mode, racer] and the deletion.
 //!
-//! Not built (see the proposal): the mode's traffic list (serializer 14,
+//! Not built (see the proposal): the AI racers' membership (root `m2`,
+//! external `m0`, their release), the instance root's `m3` [mode, racer]
+//! and the missing `m7` of a race whose rival stayed in it (2347,
+//! 1801.007), the mode's traffic list (serializer 14,
 //! the cars of the instance's own TrafficManager) and its cops list
 //! (serializer 6), and the five alignment bits the official host sets on
 //! the external state's `m1` and the event root's `m7` (ours are zero).
@@ -157,9 +164,56 @@ pub(super) fn launcher_call(
     Ok(Some(content.instance_launcher_call(world, instance.mode)?))
 }
 
-/// The racer left `event_mode`: it leaves the external block state for the
-/// pursuit block state. The two calls, in the official order.
-pub(super) fn released(
+/// Whether the end of the racer's event mode is the end of the event (the
+/// event root's `m7`, the client's end-event method 0x14404a170): no other
+/// participant is left in the mode. An AI racer still racing at a completed
+/// end keeps it; an abandon removed every rival at the choice
+/// (`event_ai_stop`). OBSERVED, every event mode with an instance mode in
+/// two captures (world seconds): `m7` in the end row when the racer was
+/// alone, mro-easy time trial 6766 (3041.381), outlaw-medium-long drift
+/// trials 619 (quit, 181.387) and 2210 (completed, 473.497), touge 6030
+/// (quit after its rival's root `m3` at 2261.915; 2262.115); none while a
+/// rival was still in the mode, race 2339 (1793.309) and touge 7767
+/// (2587.420, its rival released only at 2608.320). A restart or a timed-out
+/// end with an instance mode is in no capture: no `m7` here (the timed-out
+/// departure sends its own, `event_left`).
+pub(super) fn ends_event(exit: Option<Exit>, grid: Option<&super::ai::Grid>) -> bool {
+    match exit {
+        Some(Exit::Completed) => !grid.is_some_and(super::ai::Grid::racing),
+        Some(Exit::Abandon) => true,
+        Some(Exit::Restart | Exit::TimedOut) | None => false,
+    }
+}
+
+/// The event mode `event_mode` ended (its root `m1`): the instance mode's
+/// external state no longer holds the racer, which moves to the pursuit
+/// state in the same row, then the event root's `m7` when `ends_event`
+/// holds for `race`.
+/// OBSERVED: in the end row itself in all five outlaw-medium-long ends
+/// (181.387, 473.497, 1793.309, 2262.115, 2587.420; the client's leave
+/// follows 0.015 to 0.047 s later), one host row after it in mro-easy
+/// (root `m1` 3041.280, release 3041.381): never waiting for the client's
+/// leave. TRACED: the external state's update releases a participant once
+/// the linked mode no longer holds it (0x14466ac50 via 0x144060220).
+pub(super) fn event_ended(
+    content: &event_logic::Content,
+    world: &World,
+    instances: &mut Instances,
+    participant: u16,
+    race: &Race,
+    now_ms: u64,
+) -> Result<Vec<Call>, replication::Error> {
+    let event_mode = race.game_mode;
+    let mut calls = released(content, world, instances, participant, event_mode, now_ms)?;
+    if !calls.is_empty() && ends_event(race.exit, race.ai.as_ref()) {
+        calls.push(content.state_call(world, event_mode, Gm::Root, 7, None, Arguments::None)?);
+    }
+    Ok(calls)
+}
+
+/// The racer left `event_mode`'s hold: it leaves the external block state
+/// for the pursuit block state. The two calls, in the official order.
+fn released(
     content: &event_logic::Content,
     world: &World,
     instances: &mut Instances,
