@@ -472,34 +472,3 @@ fn a_surrender_gives_each_cop_its_own_list_again() {
     let at = surrender(&mut listener, cop, pursued);
     assert_eq!(goals(&listener, cop), patrol_pair(&route), "at {at} ms");
 }
-
-/// After its pursuit's outcome a held cop's car leaves the client at 800 m
-/// or more from every human (the participant view's distance), not while
-/// it still chases or searches. MEASURED mro-easy: car 6868 gone at
-/// 801.0 m 2.299 s after its code 3, car 7289 at 984.9 m 0.299 s after its
-/// code 3 (it had searched beyond 800 m with its car on the client), car
-/// 7069 kept at 420.4 m (`r33/cops/carpos-mro.txt`).
-// Proposal: specs/proposals/police-goal-lists-at-a-pursuits-outcome.md (no scenario states this yet)
-#[test]
-fn a_held_cop_past_its_outcome_leaves_the_view_at_800_m() {
-    let (mut listener, cop, pursued, _) = instance_lane();
-    trigger(&mut listener, 1_000, cop, pursued);
-    listener.advance_pursuit(1_050).unwrap();
-    let humans = [[0.; 3]];
-    let far = [(cop, [0., 600., 530.])]; // 800.6 m in 3D, 530 m on the ground
-    let near = [(cop, [0., 600., 520.])]; // 794.0 m
-    // Chasing: held, and never taken for its distance.
-    assert!(listener.pursuit_despawnable_cops(&far, &humans).is_empty());
-    let outcome = run_to_the_escape_from(&mut listener, 1_100, cop);
-    assert!(
-        listener.pursuit.moded.contains(&cop),
-        "still held at {outcome}"
-    );
-    assert_eq!(
-        listener.pursuit_despawnable_cops(&far, &humans),
-        BTreeSet::from([cop])
-    );
-    assert!(listener.pursuit_despawnable_cops(&near, &humans).is_empty());
-    // No human known: nothing is beyond it.
-    assert!(listener.pursuit_despawnable_cops(&far, &[]).is_empty());
-}

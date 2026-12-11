@@ -1429,31 +1429,9 @@ impl PlayerListener {
         // car, its despawn call is not in the recording). Empty on every
         // start of the server itself.
         let simulated = &self.pursuit.host_motion_cops;
-        // A cop whose pursuit has had its outcome is scored by distance
-        // again in the clients' participant views: at 800 m or more (3D)
-        // from every human its car leaves the client although the mode
-        // still holds it (`Population::hold_cops`: it departs). MEASURED,
-        // mro-easy time_trial_020_nar (`r33/cops/carpos-mro.txt`): car 6868
-        // deleted 2972.381, 2.299 s after its code 3, 801.0 m from the
-        // racer's car; car 7289 deleted 3049.980, 0.299 s after its code 3,
-        // at 984.9 m (it had searched beyond 800 m with its car on the
-        // client); car 7069, 420.4 m away, stays until its participant
-        // goes. TRACED earlier (police-r13, `traffic_content::population`
-        // module docs): the view skips a candidate at `MaxDistance` 800 m
-        // or more. DIVERGENCE: officially only the car and its goals leave
-        // the client and the actor stays until the hold ends (actor 6867
-        // deleted 2973.683); here the departure takes the actor too.
-        let chasers = &self.pursuit.chasers;
-        let out_of_view = |cop: u16, at: [f32; 3]| {
-            chasers.get(&cop) == Some(&PoliceGoals::Restore)
-                && !humans.is_empty()
-                && humans.iter().all(|&h| {
-                    distance(h, at) >= crate::traffic_content::population::VIEW_MAX_DISTANCE
-                })
-        };
         cops.iter()
             .filter(|&&(cop, _)| !others.keeps(cop) && !simulated.contains(&cop))
-            .filter(|&&(cop, at)| dispatch.despawnable(cop, at, humans) || out_of_view(cop, at))
+            .filter(|&&(cop, at)| dispatch.despawnable(cop, at, humans))
             .map(|&(cop, _)| cop)
             .collect()
     }

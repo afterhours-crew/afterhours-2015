@@ -95,12 +95,8 @@ outside a pursuit (`PoliceBase`: the route pair of `start_ai_patrol_goals`, the 
 end row (the illegal-activity ghost's deletion, 3.6 s after an escape and 1.0 s after a
 surrender) takes every chaser that took `Restore` out of the mode's set, which ends its hold, and
 gives it the wander pair in that row's update (server commit c6bf72e9). A police list change is one
-Actor record: `references_a`, and `flag_a` true only on the dispatch's lists. After its outcome a
-held cop is scored by distance again: at 800 m or more (3D) from every human its car departs
-(`pursuit_despawnable_cops`; MEASURED mro-easy, `r33/cops/carpos-mro.txt`: car 6868 deleted
-2972.381 at 801.0 m, 2.299 s after its code 3; car 7289 deleted 3049.980 at 984.9 m, 0.299 s after
-its code 3; car 7069 kept at 420.4 m; the view's `MaxDistance` 800 m TRACED in round police-r13,
-`traffic_content::population` module docs). Tests: `net::players::pursuits::tests::instance_patrol_resume`,
+Actor record: `references_a`, and `flag_a` true only on the dispatch's lists.
+Tests: `net::players::pursuits::tests::instance_patrol_resume`,
 `traffic_content::population::tests::instance_resume`,
 `replication::players::ai` (`a_police_list_change_is_one_actor_record`).
 
@@ -113,10 +109,20 @@ its code 3; car 7069 kept at 420.4 m; the view's `MaxDistance` 800 m TRACED in r
   surrender; officially one host row after the end row (mro-easy 7068: end row 3012.482, wander
   pair 3012.581, +3.699 s after its code 3) and 0.2 s before the mode's deletion. The pursuit's
   mode is then deleted in a later pass (the client's GameModeRoot method 0 answer).
-- The 800 m departure of a held cop past its outcome takes its participant and actor with the car
-  (the existing `depart`); officially only the car and its goals leave the client and the actor and
-  participant stay until the hold ends (mro-easy actor 6867 deleted 2973.683, participant 2973.782,
-  car 6868 2972.381). DIVERGENCE.
+- A held cop's car after its outcome. MEASURED mro-easy (`r33/cops/carpos-mro.txt`): car 6868
+  deleted 2972.381 at 801.0 m from the racer, 2.299 s after its code 3; car 7289 deleted 3049.980
+  at 984.9 m, 0.299 s after its code 3 (it had searched beyond 800 m with its car on the client);
+  car 7069 kept at 420.4 m until its participant went. The participant view's `MaxDistance` 800 m
+  is TRACED (round police-r13, `traffic_content::population` module docs). Officially only the car
+  and its goals leave the client; the actor and the participant stay in the mode until the hold
+  ends (actor 6867 deleted 2973.683, participant 2973.782). A first build (lane cops, round 33)
+  let such a cop depart through the population's `depart`, which takes the participant out of the
+  mode too: the story case won-time-trial-020-nar then FAILED on the pursuit wire rows
+  "participants leaving the mode (GameModeRoot method 3) of cops before the end row: official 0,
+  ours 1" and "field 14 counts: official [], ours [0]" for episodes ep4 and ep6, so it was taken
+  out. Needed: a per-client removal of the car and its goal ghosts that keeps the participant and
+  the actor in the mode. Until then all three cops keep their car and take the wander pair at the
+  end row (the time trial row's `wandergoal` class: officially only 7068 does).
 - An instance patrol car's bust or surrender is in no capture; the rule of the other cars is
   applied (the route order again at a surrender, the halt at a bust). SERVER RULE.
 - A cop's creation still names its first list with the event AI's two records (an emptying
