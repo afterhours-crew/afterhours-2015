@@ -622,6 +622,10 @@ struct Out {
     /// frame): a previous event's retired driving-style totals are dropped
     /// with the commit, so they can never be presented for this race.
     raced: Vec<u16>,
+    /// Map notification changes this pass sent itself, beside their events'
+    /// start-volume calls (`event_reconcile_areas`); the map takes them as
+    /// published with the commit.
+    discovery: Vec<(nfs_content::events::discovery::Endpoint, bool)>,
     /// Results reported in this pass: the participant and its mode's
     /// categories (tutorials a reported result completes, `tutorials`).
     reported: Vec<(u16, BTreeSet<u32>)>,
@@ -634,6 +638,64 @@ struct Out {
     // Clone only when a presentation lifecycle changes; commit with the world
     // and output queues so a rejected batch cannot lose or duplicate roles.
     logic_ghosts: Option<BTreeMap<u16, BTreeMap<u16, u16>>>,
+}
+
+/// The selector of an event's map notification on its scene: the
+/// notification of its roster entry that is not one of the event's own
+/// (its eligibility notifications, `area_notifications` and
+/// `scene_notifications`). READ, the installed content: every one of the 77
+/// prepared narrative pairs has exactly one for each variant, the ordinary
+/// variant's K and the narrative variant's K+1.
+fn map_notification(
+    catalog: &Catalog,
+    world: &replication::state::World,
+    content: &event_logic::Content,
+) -> Option<u16> {
+    let event = content.event();
+    catalog
+        .notifications(content.record_id())
+        .iter()
+        .filter(|site| {
+            site.scene_key == event.scene_content_key
+                && !event.area_notifications.contains(&site.serializer)
+                && !event.scene_notifications.contains(&site.serializer)
+        })
+        .filter_map(|site| world.scene_endpoint(site.scene_key, site.serializer))
+        .map(|(_, selector)| selector)
+        .min()
+}
+
+/// Changed start areas in the order their calls go out
+/// (`event_reconcile_areas`): catalog order, except that the events of one
+/// scene take that scene's places in the order of their map notifications on
+/// it (`map_notification`, the lower selector first; an event without one
+/// keeps its place after those that have one).
+fn start_area_order<'a>(
+    catalog: &Catalog,
+    world: &replication::state::World,
+    changed: Vec<&'a event_logic::Content>,
+) -> Vec<&'a event_logic::Content> {
+    let notification = |content: &event_logic::Content| {
+        map_notification(catalog, world, content).map_or(u32::MAX, u32::from)
+    };
+    let mut scenes: BTreeMap<u32, Vec<(u32, usize)>> = BTreeMap::new();
+    for (place, content) in changed.iter().enumerate() {
+        scenes
+            .entry(content.event().scene_content_key)
+            .or_default()
+            .push((notification(content), place));
+    }
+    for places in scenes.values_mut() {
+        places.sort_unstable();
+        places.reverse();
+    }
+    changed
+        .iter()
+        .filter_map(|content| {
+            let (_, place) = scenes.get_mut(&content.event().scene_content_key)?.pop()?;
+            changed.get(place).copied()
+        })
+        .collect()
 }
 
 fn route(body: BitSpan<'_>) -> Option<(Vec<u16>, u16, u32, usize)> {
@@ -1034,6 +1096,49 @@ impl PlayerListener {
         self.event_pass(now_ms, Pass::Busts)
     }
 
+    /// Whether the event step waits for its own last entries or a Speedwall
+    /// handoff (`event_pass`).
+    fn event_step_waits(&self) -> bool {
+        self.event_barrier
+            .is_some_and(|barrier| !self.outbound.passed(barrier))
+            || !self.pending_speedwalls.is_empty()
+            || !self.cooldown_speedwalls.is_empty()
+            || self.speedwall_unsent.is_some()
+    }
+
+    /// The resumed participants that stay listed and the participants whose
+    /// start areas a full pass keeps (`event_pass`).
+    fn event_active(&self, state: &State) -> (BTreeSet<u16>, BTreeSet<u16>) {
+        // Free-roam membership.
+        let free_roam = self.participants.in_free_roam();
+        // A participant resumed from a restart stays until its presentation
+        // went out, and no longer once it left free roam again.
+        let resumed: BTreeSet<u16> = state
+            .resumed
+            .iter()
+            .copied()
+            .filter(|p| free_roam.contains(p) && !self.free_roam_presented.contains(p))
+            .collect();
+        let active = free_roam
+            .iter()
+            .copied()
+            .filter(|p| {
+                !state.failed
+                    && (self.free_roam_presented.contains(p) || self.held_alive.contains_key(p))
+            })
+            .chain(self.crashing_event_participants().filter(|_| !state.failed))
+            // A restarting participant keeps its start areas until STARTUP
+            // c85 m0 is queued and has them again once c79 m1 is (E994:
+            // events exits after c85 m0, Enters after c79 m1 and before the
+            // final FreeRoam entry), not with the stage. The part keeps the
+            // launch's eventstartinglogic, which E994 keeps until the
+            // restarted accept (+16.295 s, row 7843).
+            .chain(state.restart_in_areas().filter(|_| !state.failed))
+            .chain(resumed.iter().copied().filter(|_| !state.failed))
+            .collect();
+        (resumed, active)
+    }
+
     fn event_pass(&mut self, now_ms: u64, pass: Pass) -> Result<(), replication::Error> {
         let full = pass == Pass::Full;
         if full {
@@ -1064,13 +1169,7 @@ impl PlayerListener {
         // sent it: in the session it waits for every notification queued
         // before it, which a later game-mode deletion would not (E1288:
         // ours reached the client 250 ms after the mode deletion).
-        if self
-            .event_barrier
-            .is_some_and(|barrier| !self.outbound.passed(barrier))
-            || !self.pending_speedwalls.is_empty()
-            || !self.cooldown_speedwalls.is_empty()
-            || self.speedwall_unsent.is_some()
-        {
+        if self.event_step_waits() {
             return Ok(());
         }
         self.event_barrier = None;
@@ -1094,30 +1193,8 @@ impl PlayerListener {
                 out.records.push(record);
             }
         }
-        // Free-roam membership.
-        let free_roam = self.participants.in_free_roam();
-        // A participant resumed from a restart stays until its presentation
-        // went out, and no longer once it left free roam again.
-        state
-            .resumed
-            .retain(|p| free_roam.contains(p) && !self.free_roam_presented.contains(p));
-        let active: BTreeSet<u16> = free_roam
-            .iter()
-            .copied()
-            .filter(|p| {
-                !state.failed
-                    && (self.free_roam_presented.contains(p) || self.held_alive.contains_key(p))
-            })
-            .chain(self.crashing_event_participants().filter(|_| !state.failed))
-            // A restarting participant keeps its start areas until STARTUP
-            // c85 m0 is queued and has them again once c79 m1 is (E994:
-            // events exits after c85 m0, Enters after c79 m1 and before the
-            // final FreeRoam entry), not with the stage. The part keeps the
-            // launch's eventstartinglogic, which E994 keeps until the
-            // restarted accept (+16.295 s, row 7843).
-            .chain(state.restart_in_areas().filter(|_| !state.failed))
-            .chain(state.resumed.iter().copied().filter(|_| !state.failed))
-            .collect();
+        let (resumed, active) = self.event_active(&state);
+        state.resumed = resumed;
         if state.failed {
             let participants: Vec<_> = state.entries.keys().copied().collect();
             for participant in participants {
@@ -1185,25 +1262,15 @@ impl PlayerListener {
                 if let Some(entry) = state.entries.get_mut(&participant) {
                     entry.retained = false;
                 }
-                for content in catalog.iter() {
-                    let subscribed = state
-                        .entries
-                        .get(&participant)
-                        .is_some_and(|e| e.areas.contains_key(&content.record_id()));
-                    match (self.event_available(content, participant), subscribed) {
-                        (true, false) => {
-                            self.event_join(content, &players, &mut state, participant, &mut out)?
-                        }
-                        (false, true) => self.event_unsubscribe(
-                            content,
-                            &mut players,
-                            &mut state,
-                            participant,
-                            &mut out,
-                        )?,
-                        _ => {}
-                    }
-                }
+                self.event_reconcile_areas(
+                    &catalog,
+                    &mut players,
+                    &mut state,
+                    participant,
+                    |content| self.event_available(content, participant),
+                    &self.event_discovery.reserved,
+                    &mut out,
+                )?;
             }
             for participant in left {
                 self.event_part(
@@ -1739,6 +1806,7 @@ impl PlayerListener {
         let mut rpcs = out.rpcs;
         let following = rpcs.split_off(out.follow_from.unwrap_or(rpcs.len()).min(rpcs.len()));
         self.outbound.extend_rpcs(rpcs);
+        self.event_discovery.commit_level(&out.discovery, false);
         self.outbound.extend_rpcs_after_sections(following);
         self.queue_entries(out.entries);
         let barrier = self.outbound.barrier();
@@ -2046,6 +2114,71 @@ impl PlayerListener {
             retained,
             "owned event start volumes reconciled after departure"
         );
+        Ok(())
+    }
+
+    /// One participant's start areas against what is available now.
+    ///
+    /// Each changed event sends its own pending map notification
+    /// (`notifications`, the changes the map left to this pass: only in a pass
+    /// that swaps start areas, `event_area_notifications`) and then its
+    /// start-volume call. Events on one scene go in the order of their map
+    /// notifications on that scene (the lower selector first), in the places
+    /// the catalog gives that scene's events; whether the event is joined or
+    /// released does not decide the order.
+    ///
+    /// OBSERVED, 38 of 38 official host rows that swap one start area for
+    /// another on one scene for the driver (mro-easy 16, manu-easy 6,
+    /// spike-circuit 8, E1026 6, E1285 2; 21 release an ordinary event for
+    /// its narrative variant, 17 the reverse): the row is `N(K) V(a) N(K+1)
+    /// V(b)`, the ordinary variant's notification (selector K) and volume,
+    /// then the narrative variant's (K+1), in both directions. mro-easy
+    /// 477.848 s (DriftTrial_023_NAR won): s11 m0, s59 m0 a37, s12 m1, s32
+    /// m1; manu-easy 1033.090 s (the same pair offered): s11 m1, s59 m1, s12
+    /// m0, s32 m0 a37; mro-easy 2853.678 s and 3041.280 s (Time_Trial_020):
+    /// s14 m1, s79 m1, s15 m0, s47 m0 a37 and s14 m0, s79 m0 a37, s15 m1, s47
+    /// m1. What orders the two in the host is untraced; the rule is read from
+    /// the rows. Proposal
+    /// `specs/proposals/start-areas-swap-in-notification-order.md`.
+    #[allow(clippy::too_many_arguments)]
+    fn event_reconcile_areas(
+        &self,
+        catalog: &Catalog,
+        players: &mut Players,
+        state: &mut State,
+        participant: u16,
+        available: impl Fn(&event_logic::Content) -> bool,
+        notifications: &BTreeMap<nfs_content::events::discovery::Endpoint, bool>,
+        out: &mut Out,
+    ) -> Result<(), replication::Error> {
+        let subscribed = |state: &State, content: &event_logic::Content| {
+            state
+                .entries
+                .get(&participant)
+                .is_some_and(|e| e.areas.contains_key(&content.record_id()))
+        };
+        let changed: Vec<_> = catalog
+            .iter()
+            .filter(|c| available(c) != subscribed(state, c))
+            .collect();
+        for content in start_area_order(catalog, players.objects(), changed) {
+            for &site in catalog.notifications(content.record_id()) {
+                let Some(&enabled) = notifications.get(&site) else {
+                    continue;
+                };
+                if out.discovery.iter().any(|(sent, _)| *sent == site) {
+                    continue;
+                }
+                out.rpcs
+                    .extend(Self::discovery_call(players.objects(), site, enabled)?);
+                out.discovery.push((site, enabled));
+            }
+            if available(content) {
+                self.event_join(content, players, state, participant, out)?;
+            } else {
+                self.event_unsubscribe(content, players, state, participant, out)?;
+            }
+        }
         Ok(())
     }
 
@@ -3050,6 +3183,24 @@ impl PlayerListener {
                         "owned event car without a blueprint; car ID not sent"
                     );
                 }
+                // A drift trial's opponents leave the countdown before the
+                // driver. OBSERVED mro-easy: DriftTrial_023_NAR 373.141 to
+                // 373.242 s (opponent 1734: s58 m1, s5 m0, s6 m0, s5 m3, then
+                // the driver's four) and DriftTrial_025_NAR 1999.365 to
+                // 1999.467 s (opponents 2715, 2714, then the driver): 3 of 3
+                // opponents in 2 of 2 runs with opponents. What orders the
+                // racers in the official host is not settled: of 39 official
+                // starts with opponents the driver is last in 21, in the
+                // middle in 15 and first in 3, in every family, and no key
+                // read from the rows fits them all. The driver-first order
+                // of the other families is this server's own, not observed.
+                // Proposal
+                // `specs/proposals/drift-trial-calls-against-the-official-narrative-run.md`,
+                // point 5.
+                let opponents_first = content.family() == event_logic::Family::DriftTrial;
+                if opponents_first {
+                    self.event_ai_racing_calls(content, players, race, deadline, out)?;
+                }
                 let calls = race_start_calls(participant, deadline, car, race.ai.is_none());
                 for (state, method, reference, arguments) in calls {
                     // Score- and time-based modes author no standings.
@@ -3060,7 +3211,9 @@ impl PlayerListener {
                         players, state, method, reference, arguments,
                     )?));
                 }
-                self.event_ai_racing_calls(content, players, race, deadline, out)?;
+                if !opponents_first {
+                    self.event_ai_racing_calls(content, players, race, deadline, out)?;
+                }
                 tracing::info!(participant, game_mode, deadline, "owned event race running");
             }
             // A touge's outro calls went in the results' frame (`touge`).

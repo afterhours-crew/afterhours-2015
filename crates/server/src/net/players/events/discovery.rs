@@ -19,6 +19,10 @@ pub(in crate::net::players) struct State {
     // A later tick may reverse them only after that group reaches the FIFO.
     held: BTreeSet<Site>,
     wanted: BTreeSet<Site>,
+    /// Pending changes this pass's start-area reconcile sends itself, each
+    /// just before its event's start-volume call (`event_reconcile_areas`);
+    /// the map's own publication leaves them out.
+    pub(in crate::net::players) reserved: BTreeMap<Site, bool>,
     eligible: BTreeMap<u64, availability::Participant>,
     model: Option<Model>,
     pub(in crate::net::players) failures: usize,
@@ -70,6 +74,19 @@ impl State {
     fn clear(&mut self) {
         self.wanted.clear();
         self.eligible.clear();
+        self.reserved.clear();
+    }
+    /// The change the map still owes one notification; none while a level's
+    /// held group carries it.
+    fn pending(&self, site: Site) -> Option<bool> {
+        if self.held.contains(&site) {
+            return None;
+        }
+        match (self.enabled.contains(&site), self.wanted.contains(&site)) {
+            (true, false) => Some(false),
+            (false, true) => Some(true),
+            _ => None,
+        }
     }
     fn project(
         &mut self,
@@ -183,7 +200,7 @@ impl State {
             .difference(wanted)
             .map(|s| (*s, false))
             .chain(wanted.difference(&self.enabled).map(|s| (*s, true)))
-            .filter(|(site, _)| !self.held.contains(site))
+            .filter(|(site, _)| !self.held.contains(site) && !self.reserved.contains_key(site))
             .take(budget.min(BATCH))
             .collect()
     }
@@ -310,9 +327,11 @@ impl PlayerListener {
             self.event_discovery.clear();
         }
         // Refresh eligibility even under backpressure, but defer publication.
+        self.event_discovery.reserved.clear();
         if !self.outbound.entries.is_empty() {
             return Ok(());
         }
+        self.event_discovery.reserved = self.event_area_notifications();
         let budget = nfs_world::session::MAX_RPC_QUEUE
             .saturating_sub(self.outbound.rpcs.len())
             .saturating_sub(self.scoring_state.held_rpcs.len())
@@ -331,6 +350,84 @@ impl PlayerListener {
         self.event_discovery.commit(&changes);
         Ok(())
     }
+    /// The pending map notification changes of every event whose start
+    /// volume this pass's reconcile subscribes or releases, for a participant
+    /// whose pass swaps start areas (joins and releases events): the
+    /// reconcile sends each just before that call (`event_reconcile_areas`).
+    /// None when the pass does not reach the reconcile or only joins or only
+    /// releases; the map then publishes them itself as before. OBSERVED, the
+    /// 38 official swap rows (proposal
+    /// `specs/proposals/start-areas-swap-in-notification-order.md`); the
+    /// official session-entry burst also interleaves them, which is not built
+    /// (it moved a story case's pursuit timing, lane drift2 OPEN.md section 7).
+    fn event_area_notifications(&self) -> BTreeMap<Site, bool> {
+        let mut reserved = BTreeMap::new();
+        let Some(catalog) = self.events.as_ref() else {
+            return reserved;
+        };
+        if self.event_discovery.enabled == self.event_discovery.wanted
+            || self.event_state.failed
+            || self.replication_origin_ms.is_none()
+            || self.event_step_waits()
+        {
+            return reserved;
+        }
+        let (_, active) = self.event_active(&self.event_state);
+        for participant in active {
+            let areas = self
+                .event_state
+                .entries
+                .get(&participant)
+                .map(|entry| &entry.areas);
+            let changed: Vec<(u32, bool)> = catalog
+                .iter()
+                .map(|content| {
+                    let id = content.record_id();
+                    let joined = areas.is_some_and(|a| a.contains_key(&id));
+                    (id, self.event_available(content, participant), joined)
+                })
+                .filter(|&(_, available, joined)| available != joined)
+                .map(|(id, available, _)| (id, available))
+                .collect();
+            // Only a pass that swaps one start area for another (it joins
+            // and releases events of this participant) sends the
+            // notifications beside the volumes: the shape of the 38 official
+            // rows. Any other pass leaves them to the map, as before.
+            if !(changed.iter().any(|&(_, on)| on) && changed.iter().any(|&(_, on)| !on)) {
+                continue;
+            }
+            for (id, _) in changed {
+                for &site in catalog.notifications(id) {
+                    if let Some(enabled) = self.event_discovery.pending(site) {
+                        reserved.insert(site, enabled);
+                    }
+                }
+            }
+        }
+        reserved
+    }
+    /// One map notification change as its call; none for a removal on a
+    /// scene that is gone (it needs no explicit call).
+    pub(super) fn discovery_call(
+        world: &replication::state::World,
+        site: Site,
+        enabled: bool,
+    ) -> Result<Option<HostRpc>, replication::Error> {
+        let Some((scene, selector)) = world.scene_endpoint(site.scene_key, site.serializer) else {
+            if !enabled {
+                return Ok(None);
+            }
+            return Err(replication::Error::UnknownObject);
+        };
+        Ok(Some(HostRpc::GameMode(event_logic::call(
+            world,
+            scene,
+            selector,
+            u32::from(!enabled),
+            None,
+            Arguments::None,
+        )?)))
+    }
     fn discovery_calls(
         &self,
         changes: &[(Site, bool)],
@@ -338,22 +435,7 @@ impl PlayerListener {
         let world = self.players.objects();
         let mut calls = Vec::new();
         for &(site, enabled) in changes {
-            let Some((scene, selector)) = world.scene_endpoint(site.scene_key, site.serializer)
-            else {
-                // Deleted scenes no longer need an explicit removal call.
-                if !enabled {
-                    continue;
-                }
-                return Err(replication::Error::UnknownObject);
-            };
-            calls.push(HostRpc::GameMode(event_logic::call(
-                world,
-                scene,
-                selector,
-                u32::from(!enabled),
-                None,
-                Arguments::None,
-            )?));
+            calls.extend(Self::discovery_call(world, site, enabled)?);
         }
         Ok(calls)
     }
