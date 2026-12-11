@@ -190,18 +190,19 @@ fn the_build02_story_time_attack_tracks_laps_and_presents_results_at_its_180_s_t
         "countdown frame at {} ms: created {:?} deleted {:?}; opponents {opponents:?}",
         t.countdown_ms, t.countdown_created, t.countdown_deleted
     );
-    // Laps: the human drives 4 laps of 40 s (its last crossing at 160 s keeps
-    // the 80 s DNF deadline beyond the timer).
-    // Lap progress is tracked; the route's end is not a finish.
+    // Laps: the human drives the seven declared laps of 20 s (its last
+    // crossing at 140 s keeps the 80 s DNF deadline beyond the timer).
     let car = t.h.car;
     // The first opponent laps in 45 s until its DNF deadline lies beyond the
     // timer; the others never cross and leave at theirs (still counted).
     let n = t.h.content.event().game_mode.checkpoints.len();
-    let mut plans = vec![(car, 4 * n, 40.)];
+    let mut plans = vec![(car, 7 * n, 20.)];
     plans.extend(opponents.first().map(|&(_, vehicle)| (vehicle, 3 * n, 45.)));
     t.drive(&plans);
-    assert_eq!((t.h.race().lap, t.h.race().next), (5, 0));
-    assert_eq!(t.h.race().laps.best_ms(t.h.participant), Some(40_000));
+    // All seven declared laps are driven (lap 8 is next) and the time
+    // attack still runs: the route's end is not its finish.
+    assert_eq!((t.h.race().lap, t.h.race().next), (8, 0));
+    assert_eq!(t.h.race().laps.best_ms(t.h.participant), Some(20_000));
     assert_eq!(t.h.race().phase, Phase::Racing);
     assert!(t.h.race().finish.is_none());
     // One frame before 180 s from the tracking: still racing.
@@ -233,11 +234,13 @@ fn the_build02_story_time_attack_tracks_laps_and_presents_results_at_its_180_s_t
         .filter(|id| [set, awards, analysis].contains(id))
         .collect();
     assert_eq!(order, [set, awards, analysis], "timer frame creation order");
+    // The timer ends the human's race: no DNF deadline outlives it.
+    assert_eq!(race.deadline, None);
     let finish = race.finish.unwrap();
     assert_eq!(finish.race_ms, 180_000);
     assert_eq!(finish.score, None);
     assert_eq!(finish.participants, opponents.len() + 1);
-    // The human's 40 s lap beats the 45 s lap; departed opponents are not
+    // The human's 20 s lap beats the 45 s lap; departed opponents are not
     // placed above it.
     assert_eq!(finish.position, 1);
     assert_eq!(race.laps.best_ms(opponents[0].0), Some(45_000));
