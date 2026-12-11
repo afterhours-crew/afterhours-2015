@@ -2120,7 +2120,8 @@ impl PlayerListener {
     /// One participant's start areas against what is available now.
     ///
     /// Each changed event sends its own pending map notification
-    /// (`notifications`, the changes the map left to this pass) and then its
+    /// (`notifications`, the changes the map left to this pass: only in a pass
+    /// that swaps start areas, `event_area_notifications`) and then its
     /// start-volume call. Events on one scene go in the order of their map
     /// notifications on that scene (the lower selector first), in the places
     /// the catalog gives that scene's events; whether the event is joined or

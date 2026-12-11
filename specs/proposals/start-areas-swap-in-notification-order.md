@@ -107,10 +107,17 @@ notifications in `crates/server/src/event_logic/catalog.rs` (`Catalog::notificat
   (`map_notification`: the roster entry's notification that is not the event's own; the lower
   selector first). An event without a map notification keeps its place after those that have
   one.
-- Each changed event sends the pending changes of its roster entry's notifications immediately
-  before its start volume call. The map's notification pass leaves exactly those changes to the start-area pass
-  (only in a pass that reaches the start-area reconcile; otherwise the map publishes them itself
-  as before) and takes them as published when the pass commits.
+- In a pass that swaps start areas for a participant (it joins at least one event and releases
+  at least one, the shape of the 38 rows), each changed event sends the pending changes of its
+  roster entry's notifications immediately before its start volume call. The map's notification
+  pass leaves exactly those changes to the start-area pass and takes them as published when the
+  pass commits. A pass that only joins (the session's first subscriptions, an event unlocked) or
+  only releases, or that does not reach the start-area reconcile, leaves the notifications to the
+  map's own publication as before. The narrowing is this server's own: the official session-entry
+  burst does interleave notification and volume (below), but building that moved the timing of
+  the whole session by about 100 ms and failed won-time-trial-020-nar's pursuit-order check
+  (episodes 5 and 6, deterministic over two runs; cause not found in round 33, lane drift2
+  OPEN.md section 7).
 
 Server rule, not observed: the places of different scenes' events against each other stay in
 catalog order. The one official row with two scenes (mro-easy 2138.865: scene 264's four calls,
@@ -118,8 +125,8 @@ then scene 256's) is one sample and was not compared with the catalog's order.
 
 Installed inputs this changes (RAN the probe named above; the counts are in the lane report):
 every pass in which two events of one scene change together and the catalog's record order of
-the two differs from their notifications' order, and every pass in which a changed event has a
-pending map notification (the notification moves from the map's block to the place before its
+the two differs from their notifications' order, and every swap pass in which a changed event has
+a pending map notification (the notification moves from the map's block to the place before its
 volume). A pass that changes one event whose notification is already published sends what it
 sent before.
 
@@ -128,8 +135,8 @@ Proposed scenarios:
 ```gherkin
 Scenario: An event's map notification is sent just before its start volume call
   Given a driver in free roam
-  When an event becomes offered to the driver or stops being offered
-  Then the server sends that event's map notification change
+  When an event becomes offered to the driver and another stops being offered in the same step
+  Then the server sends each event's map notification change
   And then that event's start volume call for the driver
 
 Scenario: The ordinary event goes first when it is swapped with its narrative variant
@@ -157,9 +164,10 @@ Scenario: The ordinary event goes first when it is swapped with its narrative va
   `burstorder-all.txt`). This server releases the volumes and leaves the map notifications on.
   Not built in this round; the rule above then has nothing to send beside those volume calls.
 - The first subscriptions of a session. The official host sends notification and volume event by
-  event, scene by scene; this server now sends each entering event's pending notification beside
-  its volume, but walks the scenes in catalog order, and the official burst also carries start
-  volumes of other kinds. Not compared call by call in this round.
+  event, scene by scene; this server sends the map's notifications in the map's own block and the
+  volumes in catalog order (a pass that only joins is not a swap, above), and the official burst
+  also carries start volumes of other kinds. Not built: interleaving them moved a story case's
+  pursuit timing (above).
 - Other notifications in a swap row. E1026 1677.601 and E1285 4327.544 carry two more
   notifications after the four calls (`s56 m0`, `s59 m0`; `s11 m0`, `s14 m0`), which belong to
   no start volume call of the row; what they are was not read.

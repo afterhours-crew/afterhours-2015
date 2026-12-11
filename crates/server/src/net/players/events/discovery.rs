@@ -351,10 +351,15 @@ impl PlayerListener {
         Ok(())
     }
     /// The pending map notification changes of every event whose start
-    /// volume this pass's reconcile subscribes or releases: the reconcile
-    /// sends each just before that call (`event_reconcile_areas`). None when
-    /// the pass does not reach the reconcile; the map then publishes them
-    /// itself as before.
+    /// volume this pass's reconcile subscribes or releases, for a participant
+    /// whose pass swaps start areas (joins and releases events): the
+    /// reconcile sends each just before that call (`event_reconcile_areas`).
+    /// None when the pass does not reach the reconcile or only joins or only
+    /// releases; the map then publishes them itself as before. OBSERVED, the
+    /// 38 official swap rows (proposal
+    /// `specs/proposals/start-areas-swap-in-notification-order.md`); the
+    /// official session-entry burst also interleaves them, which is not built
+    /// (it moved a story case's pursuit timing, lane drift2 OPEN.md section 7).
     fn event_area_notifications(&self) -> BTreeMap<Site, bool> {
         let mut reserved = BTreeMap::new();
         let Some(catalog) = self.events.as_ref() else {
@@ -374,13 +379,24 @@ impl PlayerListener {
                 .entries
                 .get(&participant)
                 .map(|entry| &entry.areas);
-            for content in catalog.iter() {
-                let id = content.record_id();
-                if self.event_available(content, participant)
-                    == areas.is_some_and(|a| a.contains_key(&id))
-                {
-                    continue;
-                }
+            let changed: Vec<(u32, bool)> = catalog
+                .iter()
+                .map(|content| {
+                    let id = content.record_id();
+                    let joined = areas.is_some_and(|a| a.contains_key(&id));
+                    (id, self.event_available(content, participant), joined)
+                })
+                .filter(|&(_, available, joined)| available != joined)
+                .map(|(id, available, _)| (id, available))
+                .collect();
+            // Only a pass that swaps one start area for another (it joins
+            // and releases events of this participant) sends the
+            // notifications beside the volumes: the shape of the 38 official
+            // rows. Any other pass leaves them to the map, as before.
+            if !(changed.iter().any(|&(_, on)| on) && changed.iter().any(|&(_, on)| !on)) {
+                continue;
+            }
+            for (id, _) in changed {
                 for &site in catalog.notifications(id) {
                     if let Some(enabled) = self.event_discovery.pending(site) {
                         reserved.insert(site, enabled);
