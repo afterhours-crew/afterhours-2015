@@ -640,6 +640,89 @@ fn an_abandon_releases_the_racer_with_the_end_event_in_the_end_row() {
     assert!(ran > 0, "no time trial with an instance mode");
 }
 
+/// Spec: none (proposal `event-pursuit-instance-game-mode.md`, the end
+/// event). An abandon of a race with rivals ends the event too: each rival
+/// still in the mode at the leave choice leaves it first (its root `m3`,
+/// `rival_departure_calls` from `event_ai_stop`), and only then does the
+/// end row release the racer and send the root's `m7`. OBSERVED, official
+/// outlaw-medium-long touge 6030 quit: rival 6025's root `m3` at 2261.915,
+/// the end row's root `m1`, release and `m7` at 2262.115.
+#[test]
+fn an_abandon_with_rivals_sends_their_departures_before_the_end_event() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let mut ids = installed.family(event_logic::request::SPRINT_MODE);
+    ids.extend(installed.family(event_logic::request::TOUGE_MODE));
+    let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    let world = world(&mut installed, &prepared);
+    let mut ran = 0;
+    for content in prepared.contents() {
+        if content.event().instance_mode.is_none() || content.event().ai.spawns.is_empty() {
+            continue;
+        }
+        let id = content.event().game_mode_id.clone();
+        let [external, pursuit, _] = state_selectors(content);
+        let (mut h, mut run, mut now, _, _) = drive_to_intro_end(&world, Arc::new(content.clone()));
+        step(&mut h, vec![], &mut run, &mut now);
+        let rivals: Vec<u16> = h
+            .race()
+            .ai
+            .as_ref()
+            .map(|g| g.racers.members.iter().map(|m| m.ids.participant).collect())
+            .unwrap_or_default();
+        if rivals.is_empty() {
+            continue;
+        }
+        let target = *h.race().logics.get(&Logic::Leave).expect("leave logic");
+        let (mode, _) = the_instance(&h);
+        let gm = h.race().game_mode;
+        let chose = step(&mut h, vec![logic(LEAVE, target)], &mut run, &mut now);
+        assert_eq!(h.race().exit, Some(Exit::Abandon), "{id}");
+        let mut calls = wire_calls(&chose);
+        let mut ended = None;
+        for _ in 0..10 {
+            if calls.contains(&(gm, 0, 1, None)) {
+                break;
+            }
+            let delivered = step(&mut h, vec![], &mut run, &mut now);
+            calls.extend(wire_calls(&delivered));
+            if wire_calls(&delivered).contains(&(gm, 0, 1, None)) {
+                ended = Some(delivered);
+            }
+        }
+        let ended = ended.unwrap_or(chose);
+        assert_end_row(
+            &ended,
+            gm,
+            mode,
+            [external, pursuit],
+            h.participant,
+            true,
+            &id,
+        );
+        let m7 = calls
+            .iter()
+            .position(|c| *c == (gm, 0, 7, None))
+            .unwrap_or_else(|| panic!("{id}: no root m7: {calls:?}"));
+        for rival in &rivals {
+            let m3 = calls
+                .iter()
+                .position(|c| *c == (gm, 0, 3, Some(*rival)))
+                .unwrap_or_else(|| panic!("{id}: rival {rival} has no root m3: {calls:?}"));
+            assert!(
+                m3 < m7,
+                "{id}: rival {rival} m3 after the end event: {calls:?}"
+            );
+        }
+        ran += 1;
+    }
+    assert!(
+        ran > 0,
+        "no sprint or touge with an instance mode and rivals"
+    );
+}
+
 /// Only a completed end without a racing rival, or an abandon, ends the
 /// event; a restart, a timed-out end and a mode without an exit do not.
 #[test]

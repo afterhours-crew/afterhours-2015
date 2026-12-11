@@ -243,6 +243,9 @@ fn a_full_pass_that_swaps_variants_sends_each_notification_once_beside_its_volum
     );
 }
 
+/// Spec: none (proposal `start-areas-swap-in-notification-order.md`,
+/// "Built": each changed event sends the pending changes of its roster
+/// entry's notifications before its start volume call).
 /// A notification two swapped events both list goes out once, before the
 /// first of the two events' volumes. CONSTRUCTED shared entry (the scene
 /// notification 5 in both roster entries): the rule only keeps one pass
@@ -284,6 +287,9 @@ fn a_notification_two_swapped_events_list_is_sent_once() {
     assert!(h.run(2400, vec![]).rpcs.is_empty(), "published once");
 }
 
+/// Spec: none (proposal `start-areas-swap-in-notification-order.md`,
+/// "Built": a pass that does not reach the start-area reconcile leaves the
+/// notifications to the map's own publication).
 /// A swap while the event step waits for its own output: the start-area
 /// pass does not run, so the map reserves nothing and publishes the
 /// notifications itself at once; the volumes follow when the step runs

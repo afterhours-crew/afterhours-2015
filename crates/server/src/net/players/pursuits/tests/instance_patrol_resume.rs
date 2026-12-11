@@ -369,6 +369,84 @@ fn a_cop_held_twice_keeps_its_orders_at_the_end_row() {
     panic!("the pursuit's ghosts were not deleted");
 }
 
+/// A cop the ChaseInterface drops while another game mode still holds it
+/// keeps its orders: the escape mode's removal lowers its hold count to 1,
+/// and the client builds the wander pair only at 0. TRACED 0x144609e30 (the
+/// dispatch's game-mode remove, slot 1 of the set listener vtable
+/// 0x1422b9590, no direct caller): `dec dword [rbx+0x24]` at 0x144609eb4
+/// and `jne 0x14460a219` at 0x144609eb7 skip the build. No capture holds a
+/// cop twice at a drop (SERVER RULE from the trace).
+// Spec: PUR-DSP-HOLD-003
+#[test]
+fn a_dropped_cop_held_twice_keeps_its_orders() {
+    use crate::traffic_content::population::tests::place_cop;
+    let (mut listener, _, pursued, cops) = hosted(3);
+    let (near, far) = (cops[0], cops[1]);
+    listener
+        .players
+        .create_actor(HOST_SELECTOR as u8, 100, pursued)
+        .unwrap();
+    let (_, at, _) = listener
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_motions()
+        .into_iter()
+        .find(|(cop, ..)| *cop == near)
+        .unwrap();
+    let racer = [at[0] + 5., at[1], at[2]];
+    listener.pursuit.focus = Some(vec![crate::traffic_content::population::Focus {
+        id: pursued,
+        position: racer,
+        velocity: [0.; 3],
+        forward: [1., 0., 0.],
+    }]);
+    trigger_after_smashes(&mut listener, 1_000, near, pursued, 4);
+    listener.advance_pursuit(1_050).unwrap();
+    sighting(&mut listener, 2_000, far, pursued);
+    listener.advance_pursuit(2_000).unwrap();
+    assert!(session(&listener).chasing().contains(&far), "joined");
+    // A second hold (another game mode's add, S5).
+    listener.pursuit.dispatch.mode_add(far);
+    assert_eq!(listener.pursuit_cop_entry(far).unwrap().holds, 2);
+    let away = [racer[0] + 401., racer[1], racer[2]];
+    let traffic = listener.traffic_population.as_mut().unwrap();
+    place_cop(traffic, far, away);
+    for t in (2_050..=4_066).step_by(16) {
+        listener.advance_pursuit(t).unwrap();
+        listener.outbound.entries.clear();
+    }
+    assert!(session(&listener).chasing().contains(&far), "dropped early");
+    let before = goal_ids(&listener, far);
+    listener.advance_pursuit(4_067).unwrap();
+    assert_eq!(session(&listener).chasing(), &BTreeSet::from([near]));
+    assert!(session(&listener).left().contains(&far));
+    assert_eq!(listener.pursuit_cop_entry(far).unwrap().holds, 1);
+    assert!(!listener.pursuit.moded.contains(&far));
+    assert!(
+        !listener.pursuit.chasers.contains_key(&far),
+        "still one of the chasers"
+    );
+    assert_eq!(
+        goal_ids(&listener, far),
+        before,
+        "orders changed at the drop"
+    );
+    assert!(
+        actor_records(&listener, far).is_empty(),
+        "an Actor record for the dropped cop"
+    );
+    // Later passes leave it alone too: it is no chaser any more.
+    for t in [4_100, 4_150, 4_200] {
+        listener.outbound.entries.clear();
+        listener.advance_pursuit(t).unwrap();
+        assert_eq!(goal_ids(&listener, far), before, "orders changed at {t}");
+        assert!(actor_records(&listener, far).is_empty(), "at {t}");
+    }
+    // The last hold's end builds the pair (PUR-DSP-HOLD-002).
+    assert!(listener.pursuit.dispatch.mode_remove(far));
+}
+
 /// A cop created with the LookForLawbreakersGoal alone takes that goal
 /// alone again at the code 3 and the wander pair when its mode's end row
 /// lets it go.

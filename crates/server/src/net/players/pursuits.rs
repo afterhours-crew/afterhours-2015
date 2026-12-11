@@ -439,6 +439,14 @@ enum Chasers {
     /// majority's. (E1026 ep3's 1219 at row 24220 took it during the
     /// cooldown, not at a drop.)
     Leave(u16),
+    /// A cop the ChaseInterface dropped while another game mode still holds
+    /// it leaves the chasers with its orders: the mode's removal lowers its
+    /// hold count, and only a count of 0 builds the wander pair (TRACED
+    /// 0x144609e30, the dispatch's game-mode remove, slot 1 of the set
+    /// listener vtable 0x1422b9590 and reached through it only: `dec dword
+    /// [rbx+0x24]; jne` at 0x144609eb4/eb7 skips the build; draft
+    /// PUR-DSP-HOLD-003). No capture holds a cop twice at a drop.
+    Kept(u16),
     /// Every chaser.
     All,
     /// Every chaser halted at a bust.
@@ -2231,7 +2239,12 @@ impl PlayerListener {
                 // this mode's hold; the other mode's hold stays, so S6 does
                 // not despawn it). CONSTRUCTED: its goals. Officially it
                 // chases the other racer, who is no participant here, so
-                // it takes the wander pair of a dropped cop.
+                // it takes the wander pair of a dropped cop. OPEN
+                // DIFFERENCE (round 35): the client's remove (0x144609e30,
+                // [`Chasers::Kept`]) builds no wander pair while the other
+                // pursuit's hold stays, which it always does here; the
+                // official orders are the other pursuit's chase, which this
+                // server cannot give, so the wander pair stays.
                 for cop in taken_elsewhere.drain(..) {
                     if session.finished() {
                         break;
@@ -2271,12 +2284,20 @@ impl PlayerListener {
                         tracing::info!(cop, "cop left the chase (ChaseInterface drop-off)");
                         // S5: the mode removes a dropped cop from its set (the
                         // host's selector 46 method 1 naming it, module docs),
-                        // releasing its hold, so S6 may despawn it.
-                        if lane.moded.remove(&cop) {
+                        // releasing its hold, so S6 may despawn it. A hold
+                        // another mode still has keeps its orders
+                        // ([`Chasers::Kept`]).
+                        let held_elsewhere = lane.moded.remove(&cop) && {
                             lane.dispatch.mode_remove(cop);
-                        }
+                            lane.dispatch.entry(cop).is_some_and(|e| e.holds > 0)
+                        };
+                        let who = if held_elsewhere {
+                            Chasers::Kept(cop)
+                        } else {
+                            Chasers::Leave(cop)
+                        };
                         if let Some(n) = carriers.len().checked_sub(1) {
-                            chase_steps.push((n, Chasers::Leave(cop), PoliceGoals::Resume));
+                            chase_steps.push((n, who, PoliceGoals::Resume));
                         }
                     }
                 }
@@ -2905,7 +2926,9 @@ impl PlayerListener {
                 }
                 for &(_, who, goals) in steps.iter().filter(|(at, ..)| *at == n) {
                     let targets: Vec<u16> = match who {
-                        Chasers::Join(cop) | Chasers::Leave(cop) => vec![cop],
+                        Chasers::Join(cop) | Chasers::Leave(cop) | Chasers::Kept(cop) => {
+                            vec![cop]
+                        }
                         Chasers::All => lane.chasers.keys().copied().collect(),
                         Chasers::Halted => lane
                             .chasers
@@ -2931,6 +2954,10 @@ impl PlayerListener {
                         if who == Chasers::Restored
                             && !(lane.moded.remove(&cop) && lane.dispatch.mode_remove(cop))
                         {
+                            continue;
+                        }
+                        if matches!(who, Chasers::Kept(_)) {
+                            lane.chasers.remove(&cop);
                             continue;
                         }
                         let Some(key) = population.and_then(|p| p.cop_key(cop)) else {

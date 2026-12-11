@@ -2199,11 +2199,11 @@ impl PlayerListener {
     /// the catalog gives that scene's events; whether the event is joined or
     /// released does not decide the order.
     ///
-    /// OBSERVED, 38 of 38 official host rows that swap one start area for
-    /// another on one scene for the driver (mro-easy 16, manu-easy 6,
-    /// spike-circuit 8, E1026 6, E1285 2; 21 release an ordinary event for
-    /// its narrative variant, 17 the reverse): the row is `N(K) V(a) N(K+1)
-    /// V(b)`, the ordinary variant's notification (selector K) and volume,
+    /// OBSERVED, 38 of 38 official swaps of one start area for another on
+    /// one scene for the driver, in 37 host rows (mro-easy 2138.865 s holds
+    /// two scenes' swaps; mro-easy 16, manu-easy 6, spike-circuit 8, E1026 6,
+    /// E1285 2; 21 release an ordinary event for its narrative variant, 17
+    /// the reverse): each swap is `N(K) V(a) N(K+1) V(b)`, the ordinary variant's notification (selector K) and volume,
     /// then the narrative variant's (K+1), in both directions. mro-easy
     /// 477.848 s (DriftTrial_023_NAR won): s11 m0, s59 m0 a37, s12 m1, s32
     /// m1; manu-easy 1033.090 s (the same pair offered): s11 m1, s59 m1, s12
