@@ -283,6 +283,15 @@ impl Family {
     pub fn holds_at_line(self) -> bool {
         self == Self::Touge
     }
+    /// Whether the participant set is created in the mode's start frame and
+    /// goes with the intro in the countdown frame, which creates none:
+    /// touges (official touge 002) and time attacks (OBSERVED flow 9: set
+    /// 6417 created with root 6413 at row 74661, deleted with the intro
+    /// participant logic 6418 at row 75383, where only the tracking 6478 and
+    /// the driving style 6472 are created).
+    pub fn set_with_intro(self) -> bool {
+        matches!(self, Self::Touge | Self::TimeAttack)
+    }
     /// Whether the event ends for everyone when its authored EventTime runs
     /// out after the start, not at the route's end: drift contests (official
     /// 029: the Waypoints state lasts the 120 s EventTime) and time attacks

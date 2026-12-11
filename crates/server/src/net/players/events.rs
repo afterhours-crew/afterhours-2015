@@ -3060,7 +3060,7 @@ impl PlayerListener {
         // creations differently over the join frame and the next (E1285
         // leave and forcemanualgb in the join frame, outlaw-drag 001 restart
         // and leave); here all go in the join frame.
-        let first = if content.family().holds_at_line() {
+        let first = if content.family().set_with_intro() {
             Logic::present(
                 content.family(),
                 &[Logic::Sound, Logic::AddSet(0), Logic::Intro],
@@ -4118,10 +4118,10 @@ impl PlayerListener {
             game_mode,
             stopping,
         )?;
-        // A touge's participant set goes with its intro and the intro's
-        // logic (`gone`).
+        // A touge's or a time attack's participant set goes with its intro
+        // and the intro's logic (`gone`).
         let mut gone = gone;
-        let touge = content.family().holds_at_line();
+        let touge = content.family().set_with_intro();
         if touge {
             gone.extend(race.logics.remove(&Logic::AddSet(0)));
         }
@@ -4136,7 +4136,7 @@ impl PlayerListener {
         race.phase = Phase::Countdown;
         out.records.push(record);
         // The race logics exist in the countdown frame (E1288 R5); a touge's
-        // participant set went with its intro.
+        // or a time attack's participant set went with its intro.
         let logics: Vec<Logic> = Logic::present(
             content.family(),
             &[

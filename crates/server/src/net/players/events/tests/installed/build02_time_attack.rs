@@ -46,6 +46,8 @@ struct Attack {
     countdown_deleted: Vec<u16>,
     /// What the mode's start frame created.
     started: Vec<u16>,
+    /// The participant set the start frame created.
+    start_set: Option<u16>,
 }
 
 /// Drive the time attack from its start volume to racing.
@@ -60,6 +62,7 @@ fn race_attack(world: &World, content: Arc<event_logic::Content>) -> Attack {
         .clone();
     let started = step(&mut h, vec![logic(START, area[1])], &mut run, &mut now).created();
     assert_eq!(h.race().phase, Phase::Intro);
+    let start_set = h.race().logics.get(&Logic::AddSet(0)).copied();
     step(&mut h, vec![], &mut run, &mut now);
     now += 10_400;
     let intro = h.race().sequence.unwrap().1;
@@ -94,6 +97,7 @@ fn race_attack(world: &World, content: Arc<event_logic::Content>) -> Attack {
         countdown_created,
         countdown_deleted,
         started,
+        start_set,
     }
 }
 
@@ -155,6 +159,13 @@ fn the_build02_story_time_attack_tracks_laps_and_presents_results_at_its_180_s_t
     let sound = h.race().logics[&Logic::Sound];
     assert!(t.started.contains(&sound), "sound with the mode");
     assert_eq!(blueprint(h, Logic::Sound), Some(names::SOUND));
+    // The participant set comes with the mode (official 6417, row 74661)
+    // and goes with the intro in the countdown frame, which creates none
+    // (row 75383: only the tracking 6478 and the driving style 6472).
+    let start_set = t.start_set.expect("participant set in the start frame");
+    assert!(t.started.contains(&start_set));
+    assert!(t.countdown_deleted.contains(&start_set));
+    assert!(!h.race().logics.contains_key(&Logic::AddSet(0)));
     // The countdown frame: tracking beside the driving style.
     let tracking = h.race().logics[&Logic::ResultTracking];
     let style = h.race().logics[&Logic::DrivingStyle];
@@ -213,6 +224,15 @@ fn the_build02_story_time_attack_tracks_laps_and_presents_results_at_its_180_s_t
     assert_eq!(blueprint(&t.h, Logic::Outro), Some(ANALYSIS));
     assert_eq!(blueprint(&t.h, Logic::Awards), Some(names::AWARDS));
     assert!(created.contains(&analysis) && created.contains(&awards));
+    // In the official order: participant set 7482, awards 7483, result
+    // analysis 7484 (row 85283).
+    let set = race.logics[&Logic::AddSet(1)];
+    let order: Vec<u16> = created
+        .iter()
+        .copied()
+        .filter(|id| [set, awards, analysis].contains(id))
+        .collect();
+    assert_eq!(order, [set, awards, analysis], "timer frame creation order");
     let finish = race.finish.unwrap();
     assert_eq!(finish.race_ms, 180_000);
     assert_eq!(finish.score, None);

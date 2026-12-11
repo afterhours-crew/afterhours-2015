@@ -1031,6 +1031,11 @@ fn the_build02_time_attack_014_variants_prepare_as_the_timed_family_with_their_o
     let Some(mut installed) = installed() else {
         return;
     };
+    // The story variant is offered as build02's `Obj01b Circuit Race` event.
+    assert!(super::request::OPENING_STORY_EVENTS.contains(&(
+        "gameplay/gamemodes/timeattack_014_nar",
+        crate::messages::chapters::build02::OBJ01B_RACE
+    )));
     let ids = installed.family(super::request::TIME_ATTACK_MODE);
     eprintln!("time attack variants {ids:?}");
     for wanted in [
