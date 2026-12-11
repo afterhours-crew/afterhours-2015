@@ -1,7 +1,8 @@
 # Proposal: start a mod pack as Frosty Mod Manager does
 
-Status: PROPOSAL (awaiting owner approval). Changes
-`specs/launcher/mod-packs.feature` (DRAFT).
+Status: ACCEPTED in chat 2026-12-11 (LCH-MOD-006, 010 and 011), applied to
+`specs/launcher/mod-packs.feature`, which stays DRAFT. LCH-MOD-012 and 013:
+not taken up for now.
 
 Frosty Mod Manager's own source was compared with what `--mod-pack` does.
 Two differences are fixed in code with this proposal (LCH-MOD-006 changed,

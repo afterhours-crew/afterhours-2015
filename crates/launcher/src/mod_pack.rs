@@ -324,7 +324,7 @@ mod tests {
     }
 
     // Spec: LCH-MOD-006 (partly: the refusal, exit code and message; that nothing starts is the launch test)
-    // Spec: LCH-MOD-010 (proposed, specs/proposals/2026-12-11-mod-packs-as-frosty-runs-them.md)
+    // Spec: LCH-MOD-010
     #[test]
     fn an_unfinished_pack_is_refused() {
         // Without its layout, and without the list of mods Frosty Mod
@@ -344,7 +344,7 @@ mod tests {
         }
     }
 
-    // Spec: LCH-MOD-011 (proposed, specs/proposals/2026-12-11-mod-packs-as-frosty-runs-them.md)
+    // Spec: LCH-MOD-011
     #[test]
     fn a_pack_built_for_an_earlier_game_version_is_refused() {
         let dir = Dir::new("outdated");
