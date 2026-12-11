@@ -229,6 +229,11 @@ fn the_build02_story_time_attack_tracks_laps_and_presents_results_at_its_180_s_t
     assert!(t.h.race().finish.is_none());
     // One frame before 180 s from the tracking: still racing.
     let due = t.countdown_ms + 180_000;
+    // The leave and restart logics the timer frame deletes (official row
+    // 85283 deletes leave 6420 and restart 7011 with the tracking 6478 and
+    // the driving style 6472).
+    let leave = t.h.race().logics.get(&Logic::Leave).copied();
+    let restart = t.h.race().logics.get(&Logic::Restart).copied();
     let before = t.step_to(due - 100);
     assert_eq!(t.h.race().phase, Phase::Racing, "before the timer");
     assert!(t.h.race().exit.is_none() && t.h.race().finish.is_none());
@@ -238,7 +243,8 @@ fn the_build02_story_time_attack_tracks_laps_and_presents_results_at_its_180_s_t
     let race = t.h.race().clone();
     assert_eq!(race.phase, Phase::Outro, "the timer ends the time attack");
     let deleted = delivered.deleted();
-    for ghost in [tracking, style] {
+    for ghost in [Some(tracking), Some(style), leave, restart] {
+        let ghost = ghost.expect("present before the timer");
         assert!(deleted.contains(&ghost), "{ghost} deleted at the timer");
     }
     let created = delivered.created();
