@@ -2990,6 +2990,7 @@ mod dragrace01_session;
 mod drift_trial_opponent_order;
 mod drift_trial_order;
 mod drift_trial_start_order;
+mod eddie01_session;
 mod level_unlock_order;
 mod ordinary_story_category;
 mod outlaw02_tail;

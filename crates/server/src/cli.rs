@@ -1006,9 +1006,10 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 let gated_delays = index.objective_gated_delays(
                     &nfs_server::messages::GATED_DELAYS.into_iter().collect(),
                 );
-                // dragrace01 (#409 gap 22): the REP-level timer and the
-                // context-guarded advice message.
-                let travis = nfs_server::progression::story_timers::dragrace01(&mut index);
+                // dragrace01 (#409 gap 22) and eddie01: the REP-level
+                // timers and the context-guarded advice message.
+                let travis =
+                    nfs_server::progression::story_timers::level_gated_and_guarded(&mut index);
                 let (narrative_events, result_objectives) =
                     nfs_server::event_logic::request::OPENING_STORY_EVENTS
                         .into_iter()

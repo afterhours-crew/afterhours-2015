@@ -19,6 +19,7 @@ pub mod build02;
 pub mod carstorage01;
 pub mod crew01;
 pub mod dragrace01;
+pub mod eddie01;
 pub mod hotrods01;
 pub mod outlaw01;
 pub mod outlaw02;
@@ -107,6 +108,7 @@ pub const ALL: &[Chapter] = &[
     outlaw02::CHAPTER,
     build02::CHAPTER,
     dragrace01::CHAPTER,
+    eddie01::CHAPTER,
 ];
 
 /// The number of entries of one [`Chapter`] list over [`ALL`].

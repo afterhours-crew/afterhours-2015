@@ -138,7 +138,17 @@ fn the_installed_thread_start_delay_completes_one_second_after_rep_level_ten() {
             .iter()
             .map(|g| (g.objective, g.level, g.duration))
             .collect::<Vec<_>>(),
-        [(THREAD_START_DELAY, 10, std::time::Duration::from_secs(1))]
+        // eddie01's `ThreadStartDelay` (CompareInt #54, B = Int #111 = 20)
+        // is read beside it (proposal mro-account-threads-in-the-narrative-
+        // windows section 2), ordered by objective.
+        [
+            (
+                crate::messages::chapters::eddie01::THREAD_START_DELAY,
+                20,
+                std::time::Duration::from_secs(1)
+            ),
+            (THREAD_START_DELAY, 10, std::time::Duration::from_secs(1))
+        ]
     );
     // (score, stale stored level, completions): the score decides.
     for (rep, stored, expected) in [(ten - 1, 10, 0), (ten, 9, 1)] {
@@ -356,9 +366,11 @@ fn the_start_attach_links_the_level_gated_delay_and_the_guarded_advice() {
         return;
     };
     let story = installed_story(&mut installed);
-    let (level_gated, guarded) = crate::progression::story_timers::dragrace01(&mut installed.index);
+    let (level_gated, guarded) =
+        crate::progression::story_timers::level_gated_and_guarded(&mut installed.index);
     let (level_gated, guarded) = (level_gated.unwrap(), guarded.unwrap());
-    assert_eq!(level_gated.len(), 1);
+    // dragrace01's and eddie01's `ThreadStartDelay`.
+    assert_eq!(level_gated.len(), 2);
     assert_eq!(guarded.len(), 1);
     assert_eq!(story.level_gated_delays, level_gated);
     assert_eq!(story.guarded_invitations, guarded);

@@ -32,7 +32,17 @@
 //! `Rep lull Delay` (#97/#60, 5 s), activated by the trial's completion,
 //! is held: what it starts (`Rep lull`, `repmintimelull`, then the touge
 //! and its six-member invitation) is not built, so nothing past the trial
-//! is offered.
+//! is offered in owned play.
+//!
+//! After the touge (proposal `mro-account-threads-in-the-narrative-windows`
+//! section 1, #409 round 35): `FMV02 Delay` (#94/#58, 120 s), activated by
+//! `Obj05 Touge`'s completion, activates `StyleFMV02` (#89), whose
+//! invitation `style_01_pho_invitefmv02_01` (#116) its `IsActive` sends.
+//! OBSERVED mro-easy (world time): 257.250 s `Obj05 Touge` completed and
+//! `FMV02 Delay` active in one row; 377.443 s (120.193 s later) the delay
+//! completed, `StyleFMV02` active and the invitation in one row. Owned play
+//! reaches it only past the held `Rep lull Delay`; the account-matched
+//! story case starts with the delay active.
 use super::Chapter;
 
 pub const CHAPTER: Chapter = Chapter {
@@ -40,12 +50,14 @@ pub const CHAPTER: Chapter = Chapter {
         2_385_863_765_285_810_382,
         2_879_728_189_746_154_601,
         2_587_389_349_500_688_163,
+        2_812_994_564_495_666_177,
     ],
     held_delays: &[2_317_343_010_798_820_556],
     invitations: &[
         "gameplay/progression/messages/style_01_pho_invitefmv01_01",
         "gameplay/progression/messages/style_01_obj01_pho_invite_shortinto_speed_01",
         "gameplay/progression/messages/style_01_obj02_pho_invite02_01",
+        "gameplay/progression/messages/style_01_pho_invitefmv02_01",
     ],
     reminders: &[
         "gameplay/progression/messages/style_01_obj01_pho_reminder_01",
