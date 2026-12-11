@@ -31,13 +31,12 @@
 //! `build_02_obj01_pho_invite_01` and `..._invite01_01`, the 20 s read
 //! delay, the upgrade completion through `gatebyproperty` #17, and the
 //! restricted `build_02_obj01b_pho_invite_01`), which no official
-//! recording shows; below 350 nothing completes `Obj01 Msg 1`. Also not
-//! built: the story event of `Obj01b Circuit Race` (installed category
-//! `build_02_obj01b`, a Time Attack: official host object 6413 created at
-//! flow 9 row 74661, tracking row 75383, result analysis row 85283) and
-//! its `messagefork_top2ornot` feedback `build_02_obj01b_pho_feedback_01`
-//! (flat 624, row 85856, read 86600): the server has no Time Attack game
-//! mode family.
+//! recording shows; below 350 nothing completes `Obj01 Msg 1`. The story event
+//! of `Obj01b Circuit Race` is prepared as a Time Attack ([`OBJ01B_EVENT`];
+//! official host object 6413 created at flow 9 row 74661, tracking row
+//! 75383, result analysis row 85283; `event_logic::Family::TimeAttack`).
+//! Not built: its `messagefork_top2ornot` feedback
+//! `build_02_obj01b_pho_feedback_01` (flat 624, row 85856, read 86600).
 use super::Chapter;
 
 const NAME: &str = "gameplay/progression/missionchapters/build02";
@@ -66,7 +65,13 @@ pub const POWER_LATCHED: [&str; 2] = [
 /// The index of the member [`POWER_LATCHED`]'s latch sends.
 pub const POWER_LATCHED_MEMBER: usize = 1;
 
+/// `Obj01b Circuit Race`'s story event, a Time Attack (installed category
+/// `build_02_obj01b`; official flow 9: `Gameplay/GameModes/TimeAttack_014_NAR`,
+/// root 6413, record 2089716292).
+pub const OBJ01B_EVENT: &str = "gameplay/gamemodes/timeattack_014_nar";
+
 pub const CHAPTER: Chapter = Chapter {
     delays: &[OBJ01_DELAY, OBJ01B_DELAY],
+    story_events: &[(OBJ01B_EVENT, OBJ01B_RACE)],
     ..Chapter::named(NAME)
 };

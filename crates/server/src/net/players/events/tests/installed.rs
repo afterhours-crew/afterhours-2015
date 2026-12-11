@@ -2982,6 +2982,7 @@ fn executes_evt_drf_002() {
 }
 
 mod build02_session;
+mod build02_time_attack;
 mod busted_in_event;
 mod completion_fires;
 mod crew01;

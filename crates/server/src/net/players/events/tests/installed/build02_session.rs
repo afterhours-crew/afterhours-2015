@@ -210,3 +210,102 @@ fn the_installed_build02_thread_sends_the_already_powerful_invitation_ten_second
         );
     }
 }
+
+/// The power a build02 power gate reads on the production path (no
+/// `test_car_power`): the owned, ready car's CURRENT dyno maximum power from
+/// the inventory, not its stock figure from the item definition. An upgraded
+/// car whose stock power is below the gate opens it; its stock figure alone
+/// would not. CONSTRUCTED: a car item (the harness car, item 1) holding
+/// 400 hp on a definition whose stock is 215 hp (the generation-238 Civic's
+/// figure, OBSERVED in the won-build01-fmv-chapter account copy).
+// Spec: STY-B02-001
+#[test]
+fn a_build02_power_gate_reads_the_owned_car_s_current_power_not_its_stock() {
+    use nfs_world::items::{
+        Collection, Definition, DefinitionClass, DefinitionFlags, Derived, InventoryCatalog, Item,
+        OwnershipLevel,
+    };
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let content = crate::net::players::events::tests::touge::touge_content(
+        &sprint,
+        "gameplay/gamemodes/sprint_race_007",
+    );
+    let mut h = harness(&world, content);
+    let derived = |hp: u32| Derived::RaceVehicle {
+        default_paint: [0; 3],
+        material: [0; 3],
+        window_tint: 0,
+        default_license_plate_text: [0; 8],
+        max_hp: hp,
+        max_torque: 0,
+        zero_to_sixty: 6.0f32.to_bits(),
+        zero_to_one_hundred: 0,
+        top_speed_mph: 150,
+        quarter_mile_mph: 0,
+        quarter_mile_time: 0,
+        vehicle_item_flags: 0,
+    };
+    let catalog = InventoryCatalog::new(
+        [(
+            [7; 16],
+            Definition {
+                class: DefinitionClass::RaceVehicleItemData,
+                buy_price: 0,
+                sell_price: 0,
+                quantity: 1,
+                ownership_level: OwnershipLevel::Owned,
+                flags: DefinitionFlags::default(),
+                sub_items: vec![],
+                additional_items: vec![],
+                default_derived: Some(derived(215)),
+            },
+        )],
+        vec![],
+    )
+    .unwrap();
+    let mut items = Collection::default();
+    items.items.insert(
+        1,
+        Item {
+            id: 1,
+            definition: [7; 16],
+            owner: 0,
+            defaults: vec![],
+            children: vec![],
+            state: 2,
+            buy_price: 0,
+            sell_price: 0,
+            derived: derived(400),
+        },
+    );
+    let listener = &mut h.listener;
+    assert_eq!(listener.test_car_power, None, "the production path");
+    assert_eq!(
+        listener.timer_car_power(world.participant),
+        None,
+        "no inventory yet"
+    );
+    listener.scoring = Some(Arc::new(
+        crate::scoring::Content::new(installed.scoring.clone())
+            .unwrap()
+            .with_items(Arc::new(catalog)),
+    ));
+    listener.inventory = Some(crate::vehicle_content::population::Inventory {
+        slots: nfs_world::garage::Slots::new([Some(1), None, None, None, None]).unwrap(),
+        items: Arc::new(items),
+    });
+    assert_eq!(
+        listener.participant_power(world.participant).unwrap(),
+        Some((400, 215))
+    );
+    assert_eq!(listener.timer_car_power(world.participant), Some(400));
+    // A car that is not ready (spawn not assigned) is not read.
+    listener
+        .world_cars
+        .insert(world.car, (world.participant, false));
+    assert_eq!(listener.timer_car_power(world.participant), None);
+}

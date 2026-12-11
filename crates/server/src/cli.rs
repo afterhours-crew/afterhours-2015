@@ -1009,14 +1009,9 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     &nfs_server::messages::GATED_DELAYS.into_iter().collect(),
                 );
                 // dragrace01 (#409 gap 22) and eddie01: the REP-level
-                // timers and the context-guarded advice message.
-                let travis = {
-                    let (level, guarded) =
-                        nfs_server::progression::story_timers::level_gated_and_guarded(&mut index);
-                    // build02: the objectives the car's power completes.
-                    let power = nfs_server::progression::story_timers::power_gates(&mut index);
-                    (level, guarded, power)
-                };
+                // timers and the context-guarded advice message; build02:
+                // the objectives the car's power completes.
+                let travis = nfs_server::progression::story_timers::reads(&mut index);
                 let (narrative_events, result_objectives) =
                     nfs_server::event_logic::request::OPENING_STORY_EVENTS
                         .into_iter()
@@ -1150,37 +1145,21 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         tracing::error!(%error,"authored gated story timers unavailable");
                         Failure::ProfileConfig
                     })?;
-                    let level_gated_delays = travis.0.map_err(|error| {
-                        tracing::error!(%error,"authored level-gated story timers unavailable");
-                        Failure::ProfileConfig
-                    })?;
-                    let guarded_invitations = travis.1.map_err(|error| {
-                        tracing::error!(%error,"authored context-guarded messages unavailable");
-                        Failure::ProfileConfig
-                    })?;
-                    let power_gates = travis.2.map_err(|error| {
-                        tracing::error!(%error,"authored power-gated objectives unavailable");
-                        Failure::ProfileConfig
-                    })?;
+                    let timers = travis.timers(objective_delays, gated_delays)?;
                     let objective_results = objective_results.map_err(|error| {
                         tracing::error!(%error,"authored story result contracts unavailable");
                         Failure::ProfileConfig
                     })?;
                     if let Some(current) = progression.take() {
                         tracing::info!(
-                            objectives = objective_delays.len(),
+                            objectives = timers.objective_delays.len(),
+                            power_gates = timers.power_gates.len(),
                             "authored main story timers prepared"
                         );
                         progression = Some(Arc::new(
-                            nfs_server::progression::story_timers::StoryTimers {
-                                objective_delays,
-                                gated_delays,
-                                level_gated_delays,
-                                guarded_invitations,
-                                power_gates,
-                            }
-                            .attach((*current).clone())?
-                            .with_objective_results(objective_results)?,
+                            timers
+                                .attach((*current).clone())?
+                                .with_objective_results(objective_results)?,
                         ));
                     }
                     match pursuit_completions {

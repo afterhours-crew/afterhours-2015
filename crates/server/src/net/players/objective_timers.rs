@@ -32,7 +32,7 @@ const RESULT_DELAY_COMMIT_LEAD_MS: u64 = super::traffic::WORLD_TICK_MS;
 impl PlayerListener {
     /// The participant's owned, ready car's current maximum power, as a
     /// power-gated objective reads it; none without a readable car.
-    fn timer_car_power(&self, participant: u16) -> Option<u32> {
+    pub(super) fn timer_car_power(&self, participant: u16) -> Option<u32> {
         #[cfg(test)]
         if let Some(power) = self.test_car_power {
             return Some(power);

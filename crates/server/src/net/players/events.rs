@@ -58,6 +58,7 @@ mod reporting;
 mod restart;
 mod speedwall;
 mod teardown;
+mod time_attack;
 pub(super) mod touge;
 
 /// Client logic events on entity 1 of the named object (E995).
@@ -75,6 +76,20 @@ const FINISH_FOLLOW_MS: u64 = 200;
 /// The countdown's start lies this far after its call (E994: 0.265 s; inferred as
 /// the official host's lead, not traced to a content value).
 const COUNTDOWN_LEAD_S: f64 = 0.265;
+/// When a timed event (`Family::ends_on_timer`) ends, from its race start
+/// and authored EventTime (world seconds). A drift contest's Waypoints state
+/// lasts the EventTime from the start (official 029). A time attack's timer
+/// runs from its countdown frame, where its result tracking is created: the
+/// official result analysis follows that creation by 180.006 s (flow 9 rows
+/// 75383 -> 85283, EventTime 180 s), not 180 s plus the countdown lead.
+fn timer_due(family: event_logic::Family, start: f64, event_time: f32) -> f64 {
+    let from = if family == event_logic::Family::TimeAttack {
+        start - COUNTDOWN_LEAD_S
+    } else {
+        start
+    };
+    from + f64::from(event_time)
+}
 /// The game mode's start fire on its telemetry logic follows the launcher's
 /// call and the opponents' joins by two host frames (E1288: +0.2 s after the
 /// later of the two in the median official start, and +0.199/+0.200 s after
@@ -380,6 +395,8 @@ struct Race {
     standings: Option<drift::Standings>,
     /// A touge's holding state, from the first line crossing on.
     holding: Option<touge::Holding>,
+    /// A time attack's lap clocks (`time_attack`).
+    laps: time_attack::Laps,
     /// Whether the game mode's start fire went to its telemetry logic.
     telemetry_started: bool,
     /// The human's route goal and the pacing group, with the opponents'
@@ -1729,8 +1746,10 @@ impl PlayerListener {
                     &mut completions,
                 )?;
             }
-            // A drift contest ends when its timer runs out: everyone is ranked
-            // by score (official 029: Waypoints m1 for all at EventTime).
+            // A drift contest or a time attack ends when its timer runs out:
+            // everyone is placed (official 029: Waypoints m1 for all at
+            // EventTime; official time attack flow 9: result analysis
+            // 180.006 s after the tracking, the 180 s EventTime).
             let timed: Vec<u16> = state
                 .entries
                 .iter()
@@ -1740,9 +1759,9 @@ impl PlayerListener {
                             && r.exit.is_none()
                             && r.finish.is_none()
                             && catalog.get(r.event_id).is_some_and(|c| {
-                                c.family() == event_logic::Family::DriftContest
+                                c.family().ends_on_timer()
                                     && c.event().game_mode.event_time.is_some_and(|t| {
-                                        r.start.is_some_and(|s| now >= s + f64::from(t))
+                                        r.start.is_some_and(|s| now >= timer_due(c.family(), s, t))
                                     })
                             })
                     })
@@ -1751,7 +1770,13 @@ impl PlayerListener {
                 .collect();
             for participant in timed {
                 let content = state.content(&catalog, participant)?;
-                self.event_contest_end(
+                let end = if content.family() == event_logic::Family::TimeAttack {
+                    Self::event_time_attack_end
+                } else {
+                    Self::event_contest_end
+                };
+                end(
+                    self,
                     content,
                     &mut players,
                     &mut state,
@@ -3163,6 +3188,7 @@ impl PlayerListener {
             ai,
             standings: None,
             holding: None,
+            laps: time_attack::Laps::default(),
             telemetry_started: false,
             route: None,
             next_pacing: 0,
@@ -4306,7 +4332,7 @@ impl PlayerListener {
         // during the human's outro; a contest timer finishes everyone.
         if race.phase == Phase::Outro
             && (crossing.vehicle == race.car
-                || content.family() == event_logic::Family::DriftContest
+                || content.family().ends_on_timer()
                 || content.family().holds_at_line())
         {
             return Ok(());
@@ -4408,6 +4434,8 @@ impl PlayerListener {
         } else {
             out.rpcs.extend([waypoint, dnf]);
         }
+        // A lap ends when the route wraps to its first checkpoint.
+        race.laps.crossed(racer, next == 0, seconds);
         if racer == participant {
             race.next = next;
             race.lap = lap;
@@ -4423,9 +4451,10 @@ impl PlayerListener {
             seconds,
             "owned event checkpoint passed"
         );
-        // A drift contest ends on its timer, not on the route (official 029:
-        // the Waypoints state lasts the 120 s EventTime).
-        if content.family() == event_logic::Family::DriftContest {
+        // A drift contest or a time attack ends on its timer, not on the
+        // route (official 029: the Waypoints state lasts the 120 s
+        // EventTime; the time attack authors no FinishLine transition).
+        if content.family().ends_on_timer() {
             return Ok(());
         }
         let Some(position) = progress.finish else {

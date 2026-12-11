@@ -550,8 +550,29 @@ fn opening_story_events_prepare_with_their_own_result_reporters() {
     // crew01's time trial (time_trial_027_nar, reporter #60, any result) and
     // touge (touge_014_nar, behind filter #69) make 12 (#409, gap 6);
     // speed01's sprint_race_001_nar (Obj2, reporter #173, any result) makes 13
-    // (#409, gap 3).
-    assert_eq!(rules.len(), 13);
+    // (#409, gap 3); build02's `Obj01b Circuit Race` (timeattack_014_nar,
+    // DRAFT EVT-TAK-001; official flow 9 root 6413) makes 14.
+    assert_eq!(rules.len(), 14);
+    let obj01b = rules
+        .iter()
+        .find(|r| r.objective == crate::messages::chapters::build02::OBJ01B_RACE)
+        .unwrap();
+    eprintln!("build02 Obj01b result rule: {obj01b:?}");
+    // Its result completes it only placed first or second (installed
+    // `messagefork_top2ornot`; official flow 9: Amy's feedback flat 624 at
+    // row 85856 after the timed finish).
+    let requirement = obj01b.requirement.as_ref().unwrap();
+    assert_eq!(
+        requirement.tag,
+        "gameplay/scoring/scoretags/positionscoretag"
+    );
+    assert_eq!(
+        requirement.any,
+        [
+            (nfs_content::progression::results::Compare::Equal, 1),
+            (nfs_content::progression::results::Compare::Equal, 2)
+        ]
+    );
     for objective in [
         2_740_464_867_844_456_122,
         2_690_550_489_176_281_482,
@@ -575,11 +596,20 @@ fn every_authored_playable_event_prepares() {
     let all: Vec<String> = installed.roster.iter().map(|e| e.id.clone()).collect();
     let prepared = installed.prepare(&all.iter().map(String::as_str).collect::<Vec<_>>());
     assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    // 205 = 195 + the ten time attacks (timeattack_014..018 and their
+    // narrative variants, DRAFT EVT-TAK-001).
     assert_eq!(
         prepared.contents().count(),
-        195,
+        205,
         "of {} authored",
         all.len()
+    );
+    assert_eq!(
+        prepared
+            .contents()
+            .filter(|c| c.family() == super::Family::TimeAttack)
+            .count(),
+        10
     );
     // E1288 durable rows: every prepared event carries its category's
     // authored row layout. Score walls belong to the drift families (whose
@@ -602,7 +632,12 @@ fn every_authored_playable_event_prepares() {
         );
         if layout.positioned() {
             assert!(
-                matches!(family, super::Family::Circuit | super::Family::DriftContest),
+                matches!(
+                    family,
+                    super::Family::Circuit
+                        | super::Family::DriftContest
+                        | super::Family::TimeAttack
+                ),
                 "{}: {family:?} on {layout:?}",
                 content.event().game_mode_id
             );
@@ -981,6 +1016,76 @@ fn the_cinematic_intros_hold_their_scripted_inputs_on_their_timelines() {
             );
         }
     }
+}
+
+/// The installed time-attack family prepares as its own timed family: both
+/// `timeattack_014` variants (the narrative one is Amy's Build 02
+/// `Obj01b Circuit Race`) with the authored 180 s EventTime, seven laps over
+/// eight checkpoints, no finish state (the mode has no FinishLine
+/// transition) and their own records (official flow 9: record 2089716292
+/// for the narrative root 6413, 3837778086 for the ordinary root 8111). The
+/// time trial stays the time-trial family (the control).
+// Spec: EVT-TAK-001
+#[test]
+fn the_build02_time_attack_014_variants_prepare_as_the_timed_family_with_their_own_records() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = installed.family(super::request::TIME_ATTACK_MODE);
+    eprintln!("time attack variants {ids:?}");
+    for wanted in [
+        "gameplay/gamemodes/timeattack_014_nar",
+        "gameplay/gamemodes/timeattack_014",
+    ] {
+        assert!(ids.iter().any(|id| id == wanted), "{wanted}");
+        let entry = installed.roster.iter().find(|e| e.id == wanted).unwrap();
+        assert!(super::request::event(entry).is_some(), "{wanted} selected");
+    }
+    let prepared = installed.prepare(&[
+        "gameplay/gamemodes/timeattack_014_nar",
+        "gameplay/gamemodes/timeattack_014",
+        "gameplay/gamemodes/time_trial_020_nar",
+    ]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let mut records = BTreeMap::new();
+    for content in prepared.contents() {
+        let id = content.event().game_mode_id.clone();
+        if id.ends_with("time_trial_020_nar") {
+            assert_eq!(content.family(), super::Family::TimeTrial);
+            continue;
+        }
+        let mode = &content.event().game_mode;
+        assert_eq!(content.family(), super::Family::TimeAttack, "{id}");
+        assert_eq!(mode.event_time, Some(180.), "{id}");
+        assert_eq!((mode.laps, mode.checkpoints.len()), (7, 8), "{id}");
+        assert!(!content.has_state(super::State::Finish), "{id}");
+        assert!(!content.has_state(super::State::Holding), "{id}");
+        assert_eq!(
+            content.wall_layout(),
+            nfs_services::speedwall::Layout::TimeRepPosition,
+            "{id}"
+        );
+        assert_eq!(content.category(), "SpeedWall_TimeAttack", "{id}");
+        // Placement tiers from `gameplay/timeattackrewards` and the REP
+        // channel; the first is the start area's offer.
+        let tiers = content.event().placement_rewards.unwrap();
+        eprintln!("{id} tiers {tiers:?}");
+        assert_eq!(tiers[0], content.event().rewards, "{id}");
+        records.insert(id, content.record_id());
+    }
+    assert_eq!(
+        records,
+        BTreeMap::from([
+            (
+                "gameplay/gamemodes/timeattack_014".to_owned(),
+                3_837_778_086
+            ),
+            (
+                "gameplay/gamemodes/timeattack_014_nar".to_owned(),
+                2_089_716_292
+            ),
+        ])
+    );
 }
 
 /// Every touge variant prepares as the touge family: the holding state sits

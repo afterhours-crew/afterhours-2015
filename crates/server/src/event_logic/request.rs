@@ -59,7 +59,7 @@ pub fn sprint(entry: &nfs_content::events::discovery::Entry) -> Option<Request> 
 /// family stays visible on the map without a start prompt. A drag runs its
 /// pre-race (lane choice, approaches, start states) before the shared race
 /// lifecycle's countdown (`net::players::events::drag_race`).
-pub const PLAYABLE_MODES: [&str; 7] = [
+pub const PLAYABLE_MODES: [&str; 8] = [
     SPRINT_MODE,
     CIRCUIT_MODE,
     TIME_TRIAL_MODE,
@@ -67,6 +67,7 @@ pub const PLAYABLE_MODES: [&str; 7] = [
     DRIFT_CONTEST_MODE,
     TOUGE_MODE,
     DRAG_MODE,
+    TIME_ATTACK_MODE,
 ];
 pub const CIRCUIT_MODE: &str = "gameplay/gamemodes/circuitracegamemode";
 pub const TIME_TRIAL_MODE: &str = "gameplay/gamemodes/timetrialgamemode";
@@ -77,6 +78,10 @@ pub const TOUGE_MODE: &str = "gameplay/gamemodes/tougegamemode";
 /// the line (official touge 002 ghost 1903, MRO runs 1/3/6).
 pub const TOUGE_HOLDING: &str = "gameplay/gamemodes/states/tougeholdingstatelogic";
 pub const DRAG_MODE: &str = "gameplay/gamemodes/dragracegamemode";
+/// Time attacks: `timeattack_014_nar` (Amy's Build 02 `Obj01b Circuit Race`)
+/// and the ordinary `timeattack_014`, each its own root and record (official
+/// flow 9: root 6413 record 2089716292, root 8111 record 3837778086).
+pub const TIME_ATTACK_MODE: &str = "gameplay/gamemodes/timeattackgamemode";
 
 /// Select any event of a playable family. The template's start-area,
 /// game-mode and sequence lists are replaced by the installed composition
