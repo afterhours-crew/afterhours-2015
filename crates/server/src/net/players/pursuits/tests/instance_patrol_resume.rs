@@ -16,7 +16,12 @@ use nfs_world::replication::{Initial, Update, target_goal::LookForLawbreakers, w
 /// 26 s in; the tick of the outcome. The outcome must be an escape.
 fn run_to_the_escape(listener: &mut PlayerListener, cop: u16, pursued: u16) -> u64 {
     trigger(listener, 1_000, cop, pursued);
-    for t in (1_050..=120_000).step_by(50) {
+    run_to_the_escape_from(listener, 1_050, cop)
+}
+
+/// [`run_to_the_escape`] for a pursuit already triggered, from tick `from`.
+fn run_to_the_escape_from(listener: &mut PlayerListener, from: u64, cop: u16) -> u64 {
+    for t in (from..=120_000).step_by(50) {
         if t == 27_000 {
             unseen(listener, t, cop);
         }
@@ -204,20 +209,19 @@ fn goal_ids(listener: &PlayerListener, cop: u16) -> Vec<u16> {
     actor.references_a.clone().unwrap_or_default()
 }
 
-/// Advance from the outcome's tick until the pursuit's ghosts are deleted;
-/// that tick. The deletion answers the client's GameModeRoot method 0 on
-/// the mode after the end row (official: 0.02 to 0.25 s after it,
-/// `pursuit::session` module docs); the call is offered on every tick from
-/// 3.6 s after the code 3, and one before the end row does nothing.
-/// `each` sees the listener before every tick's advance.
-fn run_to_the_modes_end(
-    listener: &mut PlayerListener,
-    outcome: u64,
-    mut each: impl FnMut(&PlayerListener, u64),
-) -> u64 {
+/// Advance from the outcome's tick until the pursuit's ghosts are deleted:
+/// the tick at which `cop`'s goals change (the end row's update, checked
+/// here: ONE Actor record naming the wander pair with `flag_a` true, the
+/// goals the cop had deleted in that update, the mode still live) and the
+/// tick of the mode's deletion. The deletion answers the client's
+/// GameModeRoot method 0 on the mode after the end row (official: 0.02 to
+/// 0.25 s after it, `pursuit::session` module docs); the call is offered
+/// on every tick after the end row's.
+fn run_through_the_end_row(listener: &mut PlayerListener, cop: u16, outcome: u64) -> (u64, u64) {
+    let before = goal_ids(listener, cop);
+    let mut wandered = None;
     for t in (outcome + 50..=outcome + 10_000).step_by(50) {
-        each(listener, t);
-        if t >= outcome + 3_600 {
+        if wandered.is_some() {
             listener
                 .pursuit
                 .inputs
@@ -225,8 +229,32 @@ fn run_to_the_modes_end(
         }
         listener.outbound.entries.clear();
         listener.advance_pursuit(t).unwrap();
+        match &wandered {
+            None if goal_ids(listener, cop) != before => {
+                assert!(
+                    listener.pursuit.session.is_some(),
+                    "the mode is live at {t} ms"
+                );
+                assert_eq!(goals(listener, cop), wander_pair(), "at {t} ms");
+                let records = actor_records(listener, cop);
+                let [(update, deleted)] = records.as_slice() else {
+                    panic!("one Actor record in the end row's update, found {records:?}");
+                };
+                assert_eq!(update.references_a, Some(goal_ids(listener, cop)));
+                assert_eq!((update.flag_a, &update.references_b), (Some(true), &None));
+                assert!(
+                    before.iter().all(|g| deleted.contains(g)),
+                    "the earlier goals are deleted in the end row's update"
+                );
+                wandered = Some((t, goal_ids(listener, cop)));
+            }
+            None => {}
+            // No second pair, at the mode's deletion either.
+            Some((_, pair)) => assert_eq!(&goal_ids(listener, cop), pair, "at {t} ms"),
+        }
         if listener.pursuit.session.is_none() {
-            return t;
+            let (at, _) = wandered.expect("the mode was deleted before the cop was let go");
+            return (at, t);
         }
     }
     panic!("the pursuit's ghosts were not deleted");
@@ -251,35 +279,34 @@ fn wander_pair() -> [Initial; 2] {
 /// sets them (`r33/cops/TRACE.md`). OBSERVED mro-easy actor 7068: its
 /// patrol pair 7256, 7257 of the code 3 (3008.882) is replaced by
 /// `[WanderGoal 7274 [false, false, true], LookForLawbreakers 7275 {0,
-/// true}]` at 3012.581 in one Actor record with `flag_a` true, one row
-/// before mode 7108's deletion (3012.780). Here the pair comes in the
-/// update that deletes the mode.
-// Spec: PUR-DSP-HOLD-002 (partly: asserts the wander and look-for-lawbreakers orders when the pursuit's mode ends; the hold count is not read, and the cop here did take its patrol route at the code 3 first.)
+/// true}]` at 3012.581 (+3.699 s) in one Actor record with `flag_a` true,
+/// one row after the end row (3012.482) and before mode 7108's deletion
+/// (3012.780). Here the pair comes in the end row's update, 3.6 s after
+/// the code 3.
+// Spec: PUR-DSP-HOLD-002 (partly: asserts the wander and look-for-lawbreakers orders when the pursuit's mode lets the cop go; the hold count is read only through the cop being despawnable afterwards, and the cop here did take its patrol route at the code 3 first.)
 #[test]
-fn an_instance_patrol_cop_takes_the_wander_pair_when_its_mode_ends() {
+fn an_instance_patrol_cop_takes_the_wander_pair_at_the_end_row() {
     let (mut listener, cop, pursued, route) = instance_lane();
     let outcome = run_to_the_escape(&mut listener, cop, pursued);
-    let patrol = goal_ids(&listener, cop);
-    // The patrol pair of the code 3 stands until the mode goes.
-    let end = run_to_the_modes_end(&mut listener, outcome, |listener, t| {
-        assert_eq!(goal_ids(listener, cop), patrol, "before {t} ms");
-    });
+    assert_eq!(goals(&listener, cop), patrol_pair(&route));
+    assert!(listener.pursuit.moded.contains(&cop), "held at the outcome");
+    let (wandered, end) = run_through_the_end_row(&mut listener, cop, outcome);
     assert!(
-        end >= outcome + 3_500,
-        "mode deleted at {end}, code 3 at {outcome}"
+        (outcome + 3_550..=outcome + 3_700).contains(&wandered),
+        "let go at {wandered}, code 3 at {outcome}"
     );
-    assert_eq!(goals(&listener, cop), wander_pair(), "at {end} ms");
-    let records = actor_records(&listener, cop);
-    let [(update, deleted)] = records.as_slice() else {
-        panic!("one Actor record in the mode's last update, found {records:?}");
-    };
-    assert_eq!(update.references_a, Some(goal_ids(&listener, cop)));
-    assert_eq!((update.flag_a, &update.references_b), (Some(true), &None));
     assert!(
-        patrol.iter().all(|g| deleted.contains(g)),
-        "the patrol pair is deleted in the mode's last update"
+        end > wandered,
+        "mode deleted at {end}, let go at {wandered}"
     );
-    assert_eq!(patrol_pair(&route).len(), patrol.len());
+    // The end row took the cop out of the mode's set: its hold is over,
+    // so the dispatch may despawn it 400 m from every human.
+    assert!(
+        listener
+            .pursuit
+            .dispatch
+            .despawnable(cop, [5_000., 0., 0.], &[[0.; 3]])
+    );
 }
 
 /// A cop created with the LookForLawbreakersGoal alone takes that goal
@@ -305,17 +332,12 @@ fn an_escaped_cop_outside_an_instance_takes_its_own_list_then_the_wander_pair() 
         panic!("one Actor record in the outcome's update, found {records:?}");
     };
     assert_eq!((update.flag_a, &update.references_b), (None, &None));
-    let look = goal_ids(&listener, cops[0]);
-    let end = run_to_the_modes_end(&mut listener, outcome, |listener, t| {
-        assert_eq!(goal_ids(listener, cops[0]), look, "before {t} ms");
-    });
-    assert_eq!(goals(&listener, cops[0]), wander_pair(), "at {end} ms");
-    let records = actor_records(&listener, cops[0]);
-    let [(update, deleted)] = records.as_slice() else {
-        panic!("one Actor record in the mode's last update, found {records:?}");
-    };
-    assert_eq!(update.flag_a, Some(true));
-    assert!(look.iter().all(|g| deleted.contains(g)));
+    let (wandered, end) = run_through_the_end_row(&mut listener, cops[0], outcome);
+    assert!(
+        (outcome + 3_550..=outcome + 3_700).contains(&wandered),
+        "let go at {wandered}, code 3 at {outcome}"
+    );
+    assert!(end > wandered);
 }
 
 /// A busted pursuit halts an instance cop like any other (the handbrake
@@ -428,8 +450,46 @@ fn a_surrender_gives_each_cop_its_own_list_again() {
         panic!("one Actor record in the surrender's update, found {records:?}");
     };
     assert_eq!((update.flag_a, &update.references_b), (None, &None));
+    // The surrender's end row comes 1.0 s after the code 2.
+    let (wandered, end) = run_through_the_end_row(&mut listener, cops[0], at);
+    assert!(
+        (at + 950..=at + 1_100).contains(&wandered),
+        "let go at {wandered}, surrender at {at}"
+    );
+    assert!(end > wandered);
 
     let (mut listener, cop, pursued, route) = instance_lane();
     let at = surrender(&mut listener, cop, pursued);
     assert_eq!(goals(&listener, cop), patrol_pair(&route), "at {at} ms");
+}
+
+/// After its pursuit's outcome a held cop's car leaves the client at 800 m
+/// or more from every human (the participant view's distance), not while
+/// it still chases or searches. MEASURED mro-easy: car 6868 gone at
+/// 801.0 m 2.299 s after its code 3, car 7289 at 984.9 m 0.299 s after its
+/// code 3 (it had searched beyond 800 m with its car on the client), car
+/// 7069 kept at 420.4 m (`r33/cops/carpos-mro.txt`).
+// Proposal: specs/proposals/police-goal-lists-at-a-pursuits-outcome.md (no scenario states this yet)
+#[test]
+fn a_held_cop_past_its_outcome_leaves_the_view_at_800_m() {
+    let (mut listener, cop, pursued, _) = instance_lane();
+    trigger(&mut listener, 1_000, cop, pursued);
+    listener.advance_pursuit(1_050).unwrap();
+    let humans = [[0.; 3]];
+    let far = [(cop, [0., 600., 530.])]; // 800.6 m in 3D, 530 m on the ground
+    let near = [(cop, [0., 600., 520.])]; // 794.0 m
+    // Chasing: held, and never taken for its distance.
+    assert!(listener.pursuit_despawnable_cops(&far, &humans).is_empty());
+    let outcome = run_to_the_escape_from(&mut listener, 1_100, cop);
+    assert!(
+        listener.pursuit.moded.contains(&cop),
+        "still held at {outcome}"
+    );
+    assert_eq!(
+        listener.pursuit_despawnable_cops(&far, &humans),
+        BTreeSet::from([cop])
+    );
+    assert!(listener.pursuit_despawnable_cops(&near, &humans).is_empty());
+    // No human known: nothing is beyond it.
+    assert!(listener.pursuit_despawnable_cops(&far, &[]).is_empty());
 }

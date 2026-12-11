@@ -1062,6 +1062,7 @@ fn the_goal_steps_follow_the_official_carriers() {
             (4, Chasers::All, PoliceGoals::Restore),
             (5, Chasers::All, PoliceGoals::Halted),
             (6, Chasers::Halted, PoliceGoals::Resume),
+            (8, Chasers::Restored, PoliceGoals::Resume),
         ]
     );
 }

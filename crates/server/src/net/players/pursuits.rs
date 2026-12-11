@@ -435,6 +435,9 @@ enum Chasers {
     All,
     /// Every chaser halted at a bust.
     Halted,
+    /// Every chaser that took its own list back at the outcome
+    /// ([`PoliceGoals::Restore`]): the end row lets it go.
+    Restored,
 }
 
 fn length([x, y, z]: [f32; 3]) -> f32 {
@@ -465,7 +468,20 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// - the closing fine display (result tag 4): release the arresting
 ///   officer's handbrake. The officer resumes patrol in this update or the
 ///   next publication (MRO rows 31558/31563, drag row 66253), even if the
-///   driver's results sequence is still running.
+///   driver's results sequence is still running;
+/// - the end row (the illegalactivityplb's deletion, 3.6 s after an escape
+///   and 1.0 s after a surrender): the mode removes its cops from its set
+///   and the dispatch's game-mode remove gives a cop whose last hold ends
+///   there a NEW wander pair, whatever it held (TRACED 0x144609e30,
+///   `r33/cops/TRACE.md`). OBSERVED, 5 of 5 cops still on the recording
+///   client then: mro-easy 7068 3012.581 (+3.699 s after its code 3, the
+///   end row 3012.482) and 1478 2764.276 (+3.699); E1026 1221 904.594
+///   (+3.700; it held a wander pair already), 1229 302.794 (+1.001 after
+///   its surrender) and 1733 583.696 (+1.001, an emptied list one row
+///   before); here in the end row's update (officially one row later,
+///   DIVERGENCE). A cop halted at a bust left the mode at the fine
+///   display's close and took its pair there; no second pair is OBSERVED
+///   for it (mro-easy 1695: one pair, 621.047).
 ///
 /// INFERRED, from one cop per outcome: that every chaser follows the
 /// outcome step. Each of the 9 official outcome lists
@@ -504,6 +520,12 @@ fn goal_steps(pursued: u16, carriers: &[(f64, Carrier)]) -> Vec<(usize, Chasers,
                 _ => None,
             },
             Carrier::ResultTag { tag: 4, .. } => Some((Chasers::Halted, PoliceGoals::Resume)),
+            // The end row: the mode lets its cops go (`Session::end_row`,
+            // the host's selector 46 method 1 naming each), and a cop whose
+            // last hold ends takes the dispatch's wander pair.
+            Carrier::Delete(Ghost::IllegalActivity) => {
+                Some((Chasers::Restored, PoliceGoals::Resume))
+            }
             _ => None,
         };
         steps.extend(step.map(|(who, goals)| (n, who, goals)));
@@ -1407,9 +1429,31 @@ impl PlayerListener {
         // car, its despawn call is not in the recording). Empty on every
         // start of the server itself.
         let simulated = &self.pursuit.host_motion_cops;
+        // A cop whose pursuit has had its outcome is scored by distance
+        // again in the clients' participant views: at 800 m or more (3D)
+        // from every human its car leaves the client although the mode
+        // still holds it (`Population::hold_cops`: it departs). MEASURED,
+        // mro-easy time_trial_020_nar (`r33/cops/carpos-mro.txt`): car 6868
+        // deleted 2972.381, 2.299 s after its code 3, 801.0 m from the
+        // racer's car; car 7289 deleted 3049.980, 0.299 s after its code 3,
+        // at 984.9 m (it had searched beyond 800 m with its car on the
+        // client); car 7069, 420.4 m away, stays until its participant
+        // goes. TRACED earlier (police-r13, `traffic_content::population`
+        // module docs): the view skips a candidate at `MaxDistance` 800 m
+        // or more. DIVERGENCE: officially only the car and its goals leave
+        // the client and the actor stays until the hold ends (actor 6867
+        // deleted 2973.683); here the departure takes the actor too.
+        let chasers = &self.pursuit.chasers;
+        let out_of_view = |cop: u16, at: [f32; 3]| {
+            chasers.get(&cop) == Some(&PoliceGoals::Restore)
+                && !humans.is_empty()
+                && humans.iter().all(|&h| {
+                    distance(h, at) >= crate::traffic_content::population::VIEW_MAX_DISTANCE
+                })
+        };
         cops.iter()
             .filter(|&&(cop, _)| !others.keeps(cop) && !simulated.contains(&cop))
-            .filter(|&&(cop, at)| dispatch.despawnable(cop, at, humans))
+            .filter(|&&(cop, at)| dispatch.despawnable(cop, at, humans) || out_of_view(cop, at))
             .map(|&(cop, _)| cop)
             .collect()
     }
@@ -2877,8 +2921,19 @@ impl PlayerListener {
                             .filter(|&(_, &g)| g == PoliceGoals::Halted)
                             .map(|(&cop, _)| cop)
                             .collect(),
+                        Chasers::Restored => lane
+                            .chasers
+                            .iter()
+                            .filter(|&(_, &g)| g == PoliceGoals::Restore)
+                            .map(|(&cop, _)| cop)
+                            .collect(),
                     };
                     for cop in targets {
+                        // S5: the end row takes the cop out of the mode's
+                        // set; its hold ends, so S6 may despawn it.
+                        if who == Chasers::Restored && lane.moded.remove(&cop) {
+                            lane.dispatch.mode_remove(cop);
+                        }
                         let Some(key) = population.and_then(|p| p.cop_key(cop)) else {
                             lane.chasers.remove(&cop);
                             continue;
@@ -2925,39 +2980,12 @@ impl PlayerListener {
                     changed_event = Some(event);
                 }
                 lane.session = None;
-                // S5: the mode's deletion releases its holds. A cop that
-                // took its own list back at the outcome
-                // ([`PoliceGoals::Restore`]) is given the wander pair of
-                // its last hold's end now. TRACED: the dispatch's
-                // game-mode remove 0x144609e30 lowers the cop's hold count
-                // (`dec dword [entry + 0x24]`) and at 0 builds a WanderGoal
-                // (0x143fbd610) and a LookForLawbreakersGoal (0x14463a9f0)
-                // and sets them (0x143fcf300), whatever list the cop held.
-                // OBSERVED, 4 of 4 cops still on the recording client then:
-                // mro-easy actor 7068 `[WanderGoal 7274, LookForLawbreakers
-                // 7275]` at 3012.581 (+3.699 s after its code 3, mode 7108
-                // deleted 3012.780) and 1478 `[6223, 6224]` at 2764.276
-                // (+3.699 s, mode 5418 deleted 2764.476); E1026 1221
-                // `[4256, 4257]` at 904.594 (+3.700 s; it held a wander
-                // pair already and takes a new one) and 1229 `[1726, 1727]`
-                // at 302.794 (+1.001 s after its surrender, mode 1692
-                // deleted 302.993). Here the pair comes in the pass that
-                // deletes the mode (officially 0.2 s before, DIVERGENCE). A
-                // cop halted at a bust took the pair at the fine display's
-                // close and a dropped cop at its drop (`goal_steps`): no
-                // second pair is OBSERVED for them (mro-easy 1695: one pair
-                // at 621.047, mode 2926 deleted 621.348).
-                let restored: BTreeSet<u16> = lane
-                    .chasers
-                    .iter()
-                    .filter(|&(_, &goals)| goals == PoliceGoals::Restore)
-                    .map(|(&cop, _)| cop)
-                    .collect();
                 lane.chasers.clear();
+                // S5: the mode's deletion releases the holds it still has
+                // (the end row released its chasers' and gave them the
+                // wander pair, `goal_steps`).
                 for cop in std::mem::take(&mut lane.moded) {
-                    if lane.dispatch.mode_remove(cop) && restored.contains(&cop) {
-                        dispatch_goals.push((cop, PoliceGoals::Resume));
-                    }
+                    lane.dispatch.mode_remove(cop);
                 }
             }
         }
