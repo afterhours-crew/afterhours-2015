@@ -18,6 +18,7 @@ mod finish_bank;
 mod flow;
 mod installed;
 mod outro;
+mod peer_actions;
 mod presence;
 mod recovery;
 mod reporting;

@@ -35,6 +35,91 @@ fn seen_map_binding_requires_a_registered_scene_and_a_plain_rpc_serializer() {
     }
 }
 
+/// Spec: none (proposal `other-players-activity-in-a-replay.md`, rule 3;
+/// draft WLD-PEER-LIV). Another player's livery key handed over by a
+/// replay (RECORDED INPUT) goes out as `liveryCacheUpdated` on this
+/// world's garage component, an empty key for a leaver too; the own
+/// persona and a zero persona are not passed on, and a world without the
+/// garage role passes nothing on. OBSERVED mro-easy: the 11 empty calls
+/// each name a player that leaves (proposal).
+#[test]
+fn another_players_livery_keys_are_passed_on_through_the_garage_component() {
+    use crate::peers::{Action, Tally};
+    use nfs_protocol::world::rpc::Serial;
+    use nfs_world::replication::sublevel;
+    let (mut listener, _) = binding_refresh_listener();
+    let own = listener.persona;
+    let livery = |persona: u64, key: &[u8]| Action::Livery {
+        persona,
+        key: key.to_vec(),
+    };
+    // No garage role yet: refused, nothing queued.
+    listener.roles = None;
+    let before = listener.outbound.rpcs.len();
+    assert_eq!(
+        listener.apply_peer_actions(vec![livery(855_928_882, b"BakedLivery_0X0")]),
+        Tally {
+            liveries_refused: 1,
+            ..Tally::default()
+        }
+    );
+    assert_eq!(listener.outbound.rpcs.len(), before);
+    let mut kinds = vec![Kind::Noop; 9];
+    kinds[8] = Kind::Rpc;
+    let scenes = Content::new(vec![(101, Profile::new(false, &kinds).unwrap())]).unwrap();
+    let creation = sublevel::ordinary::creation(
+        1,
+        101,
+        None,
+        Serial::new(7).unwrap(),
+        &sublevel::ordinary::unpopulated(scenes.profile(101).unwrap()).unwrap(),
+        &scenes,
+    )
+    .unwrap();
+    listener
+        .players
+        .create_scenes(&[1], vec![creation], &scenes)
+        .unwrap();
+    let scene = listener.players.objects().scene(101).unwrap();
+    let mut roles = content().roles.unwrap();
+    roles.garage = 101;
+    listener.roles = Some(roles);
+    let tally = listener.apply_peer_actions(vec![
+        livery(855_928_882, b"BakedLivery_0X0"),
+        livery(own, b"BakedLivery_0X1"),
+        livery(0, b"BakedLivery_0X2"),
+        livery(1_006_560_218_264, b""),
+    ]);
+    assert_eq!(
+        tally,
+        Tally {
+            liveries: 2,
+            // The count covers every action given so far: 1 before.
+            liveries_refused: 3,
+            ..Tally::default()
+        }
+    );
+    let sent: Vec<(u16, u64, Vec<u8>)> = listener
+        .outbound
+        .rpcs
+        .iter()
+        .skip(before)
+        .map(|r| match r {
+            nfs_world::participants::HostRpc::LiveryInvalidation(i) => {
+                (i.endpoint.scene, i.persona, i.key.bytes().to_vec())
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (scene, 855_928_882, b"BakedLivery_0X0".to_vec()),
+            (scene, 1_006_560_218_264, Vec::new()),
+        ]
+    );
+}
+
 #[test]
 fn garage_livery_cache_update_uses_owned_scene_and_reliable_reply_queue() {
     use nfs_protocol::world::rpc::Serial;
