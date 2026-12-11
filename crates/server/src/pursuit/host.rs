@@ -302,6 +302,9 @@ pub struct Host {
     /// sample (+0x342), checked even before the racer enters cooldown.
     racer_crashed: bool,
     racer_crashed_last_walk: bool,
+    /// The first host frame whose HeatEscalation pass may activate the
+    /// mode ([`Self::start_late`]); `None`: from the creation.
+    escalates_from: Option<f64>,
 }
 
 impl Host {
@@ -340,7 +343,21 @@ impl Host {
             frame_clock: None,
             racer_crashed: false,
             racer_crashed_last_walk: false,
+            escalates_from: None,
         })
+    }
+
+    /// The mode's entities start at `at`, after its creation: no
+    /// HeatEscalation pass activates it on an earlier frame. TRACED: the
+    /// activation's charge comes from the HeatEscalation PreSim update
+    /// 0x1446344a0, which takes a new mode's entity only once it is
+    /// registered (0x14375e1f0 at 0x1446344ac; registration at the init
+    /// 0x144631350) and writes BustingEnabled on its first pass
+    /// (0x14463451b..0x1446345a1); `activate` 0x14466a8d0 has no other gate
+    /// than the escape state's state. When the start is late is the
+    /// caller's (proposal `pursuit-chase-starts-late-after-a-recent-pursuit`).
+    pub fn start_late(&mut self, at: f64) {
+        self.escalates_from = Some(at);
     }
 
     pub(super) fn loudhailer_busting_threshold(&self) -> f32 {
@@ -665,7 +682,9 @@ impl Host {
         // HeatEscalation reads the fine tracker's published heat during
         // PreSim and writes BustingEnabled (0x144634519–0x1446345a1).
         // A trigger raised by a PostSim road query waits for this pass.
-        if self.pursuit.state() == State::Spotted && self.pursuit.heat() > self.pursuit.threshold()
+        if self.pursuit.state() == State::Spotted
+            && self.pursuit.heat() > self.pursuit.threshold()
+            && self.escalates_from.is_none_or(|from| now >= from)
         {
             out.extend(self.pursuit.activate_now(
                 now,

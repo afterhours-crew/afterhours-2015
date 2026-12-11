@@ -2973,6 +2973,7 @@ mod road_sighting;
 mod searchlight;
 mod siren;
 
+mod late_start;
 mod opening_publication;
 mod queue_order;
 
