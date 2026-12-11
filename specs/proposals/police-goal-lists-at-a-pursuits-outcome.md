@@ -113,7 +113,17 @@ end row (the illegal-activity ghost's deletion, 3.6 s after an escape and 1.0 s 
 surrender) takes every chaser that took `Restore` out of the mode's set, which ends its hold, and
 gives it the wander pair in that row's update (server commit c6bf72e9), only when that ends the
 cop's last hold: a cop with another hold keeps its orders (TRACED `0x144609e30`, draft
-`PUR-DSP-HOLD-003`; round 33c, test `a_cop_held_twice_keeps_its_orders_at_the_end_row`). A police
+`PUR-DSP-HOLD-003`; round 33c, test `a_cop_held_twice_keeps_its_orders_at_the_end_row`).
+Round 35: the same rule at the ChaseInterface drop-off. TRACED: `0x144609e30` has no direct
+caller; its only reference is slot 1 of the dispatch's set-listener vtable `0x1422b9590` (slot 0
+is the add, `0x144609a80`, `inc dword [rdi+0x24]` at `0x144609b5a`), so every removal of a cop
+from a mode's set, the drop-off's (the host's selector 46 method 1) included, goes through the
+hold count. Built: a dropped cop another mode still holds leaves the chasers with its orders
+(`Chasers::Kept`; test `a_dropped_cop_held_twice_keeps_its_orders`). No capture holds a cop twice
+at a drop. OPEN DIFFERENCE: a cop another racer's pursuit takes (recorded input
+`pursuit::others`) always has that pursuit's hold when this mode removes it, so the client builds
+no wander pair there either; its official orders are the other pursuit's chase, which this server
+cannot give, and it keeps the CONSTRUCTED wander pair. A police
 list change is one Actor record: `references_a`, and `flag_a` true only on the dispatch's lists.
 Tests: `net::players::pursuits::tests::instance_patrol_resume`,
 `traffic_content::population::tests::instance_resume`,
@@ -179,8 +189,14 @@ wrong. Rows are 0-based indices in the decode's `rows` (chain `3f39bf73-56722cea
    step 8 (the illegal-activity ghost's deletion, `Restored`, `Resume`) is added. Old: the wander
    pair at the code 3 and nothing at the end row. Official: at the code 3 the cop takes its own
    list, not the wander pair: mro-easy 6867 route pair 2970.082 (row 154408), 7068 route pair
-   3008.882 (row 156489), 1478 lone LookForLawbreakers 2760.577 (row 143214), 1904 lone goal
-   554.949 (row 27991); E1026 1229 lone goal 301.793 (row 15443). The wander pair comes at the end
+   3008.882 (row 156489), 1904 lone goal 554.949 (row 27991), each with an entity 5 `[3]` fire.
+   Label corrected (round 35): two rows cited here as code 3 are not. E1026 1229 lone goal 301.793
+   (row 15443) is at the surrender: the row fires `[2]` on mode 1692 entity 5, not `[3]`. mro-easy
+   1478 lone LookForLawbreakers 2760.577 (row 143214) has no logic fire in its row, and no outcome
+   code fire on its mode 5418. Both still show the cop taking its creation's lone
+   LookForLawbreakers goal at a non-bust outcome, and `goal_steps` maps every non-bust code to
+   `Restore`, so the restatement stands on 6867, 7068 and 1904 (round 33c review, row reads of
+   the chain decodes). The wander pair comes at the end
    row instead: mro-easy end row 3012.482 (row 156672), 7068's pair 3012.581 (row 156679); 1478
    2764.276 (rows 143409 / 143410); E1026 1221 904.594 (row 47112), 1229 302.794 (rows 15496 /
    15497).
