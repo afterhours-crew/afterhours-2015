@@ -46,6 +46,17 @@ held 184 of the official start volumes and missed 65 (all of the above hidden on
 trains, gymkhanas and time attacks are families this server does not prepare). See the lane
 report for the keyed rows after the change.
 
+Measured on server 954a950e (lane story, round 36, runs `r36/story/runs/a1`, keyed rows `r36/story/after-a1`,
+research tools at join35 ee777555f): both -mro-account cases and the plain drift case pass their case
+checks; the plain won-time-trial-020-nar now fails its pursuit episode ep5 (creation-snapshot fine
+folded, wire fields 10/12), the same one-tick timing shape the -mro-account TT case failed with in
+rounds 34-35 (lane seed r35 NOTES: fine call against ghost creation within one 50 ms tick), which
+that case now passes. Keyed rows on the -mro-account decodes: drifttrial-023-nar 10 -> 8 failing
+classes (externalsetfilter 3/1 -> 3/3 closed: sprint_race_042 answered; district03_drifttrials #81
+closed: drifttrial_026's start volume is held from the session start instead of being subscribed at
+our level change); timetrial-020-nar 6 -> 6 (externalsetfilter 9/3 -> 9/5: circuitrace_019 answered;
+the 4 left are drifttrain_015/018, a family this server does not prepare).
+
 ## Not built
 
 - Families the server does not prepare (drifttrain, gymkhana, timeattack): no catalog content, so
