@@ -2865,6 +2865,7 @@ fn executes_evt_drf_002() {
 }
 
 mod busted_in_event;
+mod completion_fires;
 mod crew01;
 mod crew01_session;
 mod dragrace01_announce;

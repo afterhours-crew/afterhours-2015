@@ -956,6 +956,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 );
                 let nitrous = index.nitrous_configurations()?;
                 let hides = index.progression_debug_hides();
+                let completion_fires = index.progression_completion_fires();
                 let messages = nfs_server::messages::installed(&mut index);
                 // build01's FMV invitation and the composite video mission it
                 // enables, prepared together (E1288 story-save 5.7.4/5.7.5,
@@ -1100,7 +1101,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     nitrous,
                     event,
                     story,
-                    hides,
+                    (hides, completion_fires),
                     (messages, garage_composite, narrative),
                     tutorials,
                     chapters,
@@ -1121,7 +1122,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     nitrous,
                     event,
                     story,
-                    hides,
+                    (hides, completion_fires),
                     (messages, garage_composite, narrative),
                     tutorials,
                     chapters,
@@ -1377,6 +1378,24 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         Err(error) => tracing::warn!(
                             %error,
                             "progression debug-print hides unavailable; objective debug prints stay as created"
+                        ),
+                    }
+                    match completion_fires {
+                        Ok(fires) => {
+                            if let Some(current) = progression.take() {
+                                let count = fires.len();
+                                progression = Some(Arc::new(
+                                    (*current).clone().with_completion_fires(fires)?,
+                                ));
+                                tracing::info!(
+                                    count,
+                                    "objective completion fires read from the installation"
+                                );
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            %error,
+                            "objective completion fires unavailable; a completion sends its calls only"
                         ),
                     }
                     match story {

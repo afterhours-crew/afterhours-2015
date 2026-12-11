@@ -701,6 +701,7 @@ fn progression_call_lists(
         .map_err(|_| replication::Error::Shape)?;
     let mut activated = vec![];
     let mut completed = vec![];
+    let mut fires = vec![];
     for branch in [Branch::Intro, Branch::Main] {
         let blueprint = content
             .construction
@@ -744,9 +745,16 @@ fn progression_call_lists(
             }
             if !old.completed && new.completed {
                 completed.push(call(2));
+                // The mission chapter's networked rows of this completion
+                // (the objective's debug-print Hide, its result row), on
+                // the main progression root with the completion calls.
+                if let (Branch::Main, Some(rows)) = (branch, content.completion_fires.get(id)) {
+                    fires.extend(crate::net::players::debug_hide_fires(ghost, rows)?);
+                }
             }
         }
     }
+    completed.extend(fires);
     Ok((activated, completed))
 }
 
