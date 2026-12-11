@@ -227,8 +227,13 @@ const EXPECTED: &[Chapter] = &[
         ],
         ..Chapter::named("gameplay/progression/missionchapters/outlaw02")
     },
-    // build02
-    Chapter::named("gameplay/progression/missionchapters/build02"),
+    // build02 (#409 round 37, lane build02; DRAFT STY-B02-001/002): `Obj01
+    // Delay` (120 s) and `Obj01b Delay` (10 s). Official Amy Medium: 746 s
+    // BuildFMV02, 866 s completions, 876.246 s flat 906 (flow 9 row 41291).
+    Chapter {
+        delays: &[2_630_848_869_652_559_346, 2_789_926_376_615_505_061],
+        ..Chapter::named("gameplay/progression/missionchapters/build02")
+    },
     // dragrace01 (#409 gap 22, lane travis): `TravisIntroDelay` (120 s).
     Chapter {
         delays: &[2_324_061_522_921_597_822],

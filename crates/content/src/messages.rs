@@ -21,6 +21,7 @@ pub(crate) mod conditional;
 pub mod context_guarded;
 pub mod out_driving;
 pub mod power;
+pub mod power_latch;
 pub mod reminders;
 pub mod result;
 pub mod result_fork;

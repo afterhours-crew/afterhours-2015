@@ -12,8 +12,22 @@ use super::Content;
 use crate::Failure;
 use nfs_content::{
     messages::context_guarded::Guarded,
-    progression::delays::{Delay, GatedDelay, level::LevelGatedDelay},
+    progression::delays::{Delay, GatedDelay, level::LevelGatedDelay, power::PowerGate},
 };
+
+/// The power-gated objectives, read from the installation: build02's
+/// `Obj01 Msg 1` and `Obj01a Upgrade car HP`
+/// (`crate::messages::chapters::build02::POWER_GATES`).
+pub fn power_gates(
+    index: &mut nfs_content::assets::AssetIndex,
+) -> Result<Vec<PowerGate>, nfs_content::Error> {
+    index.objective_power_gates(
+        &crate::messages::chapters::build02::POWER_GATES
+            .iter()
+            .copied()
+            .collect(),
+    )
+}
 
 /// The REP-level-gated timers and the context-guarded senders, read from
 /// the installation: dragrace01's (#409 gap 22) `ThreadStartDelay` and
@@ -54,6 +68,8 @@ pub struct StoryTimers {
     pub level_gated_delays: Vec<LevelGatedDelay>,
     /// The context-guarded invitations ([`level_gated_and_guarded`]).
     pub guarded_invitations: Vec<Guarded>,
+    /// The power-gated objectives ([`power_gates`]).
+    pub power_gates: Vec<PowerGate>,
 }
 
 impl StoryTimers {
@@ -65,6 +81,7 @@ impl StoryTimers {
             .with_objective_delays(self.objective_delays)?
             .with_gated_delays(self.gated_delays)?
             .with_level_gated_delays(self.level_gated_delays)?
+            .with_power_gates(self.power_gates)?
             .with_guarded_invitations(self.guarded_invitations)
     }
 }

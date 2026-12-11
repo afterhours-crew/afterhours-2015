@@ -253,6 +253,10 @@ pub(super) struct PlayerListener {
     level_poll: nfs_world::level_poll::LevelPoll,
     /// World car ghost -> (participant, spawn assigned).
     world_cars: BTreeMap<u16, (u16, bool)>,
+    /// Test sessions without an owned car's inventory: the maximum power a
+    /// power-gated objective reads (`objective_timers`).
+    #[cfg(test)]
+    test_car_power: Option<u32>,
     /// World car ghost -> garage car deletions sent once the client reports it.
     deferred_deletions: BTreeMap<u16, Vec<u16>>,
     /// Spawn assignments held until their car's teleport has left.
@@ -1372,6 +1376,8 @@ impl PlayerListener {
             spawn_points: nfs_world::spawn_points::SpawnPoints::default(),
             level_poll: nfs_world::level_poll::LevelPoll::default(),
             world_cars: BTreeMap::new(),
+            #[cfg(test)]
+            test_car_power: None,
             deferred_deletions: BTreeMap::new(),
             pending_spawns: VecDeque::new(),
             pending_teleport_calls: VecDeque::new(),

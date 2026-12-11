@@ -65,7 +65,25 @@ pub fn installed(
     let names = |list: &[&str]| -> BTreeSet<String> {
         list.iter().map(|name| (*name).to_owned()).collect()
     };
-    let invitations = index.active_objective_messages(&names(&ACTIVE_INVITATIONS))?;
+    let mut invitations = index.active_objective_messages(&names(&ACTIVE_INVITATIONS))?;
+    // build02: the already-powerful member of restrictor #122, sent on
+    // `Obj01b Circuit Race`'s activation. Its latch (Bool #59) is set only by
+    // the power comparisons, and those are the only completers of `Obj01a`
+    // this server runs (the low-power path is held), so in owned play the
+    // latch is set whenever the objective turns active.
+    {
+        use super::chapters::build02;
+        let latched = index.power_latched_message(
+            build02::POWER_LATCHED,
+            build02::POWER_LATCHED_MEMBER,
+            &build02::POWER_GATES.iter().copied().collect(),
+        )?;
+        invitations.push(nfs_content::messages::active::Invitation {
+            objective: latched.objective,
+            hash: latched.hash,
+            manager: latched.manager,
+        });
+    }
     let power = index.power_objective_messages(POWER_INVITATIONS)?;
     let result = index.result_objective_messages(RESULT_INVITATIONS)?;
     let unlocks = index.unlock_delivery(&unlock_senders())?;

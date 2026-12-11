@@ -749,7 +749,7 @@ impl PlayerListener {
     }
     /// The participant's current owned, ready vehicle's power and stock
     /// power; `None` without a vehicle (an authored delayed-default case).
-    fn participant_power(
+    pub(super) fn participant_power(
         &self,
         participant: u16,
     ) -> Result<Option<(u32, u32)>, replication::Error> {

@@ -27,9 +27,27 @@ fn the_start_assembly_links_every_installed_message_plan() {
 
     // Every plan of the list, read from the installation on its own.
     let base = Content::prepare(&mut index).unwrap();
-    let active = index
+    let mut active = index
         .active_objective_messages(&names(&ACTIVE_INVITATIONS))
         .unwrap();
+    // build02's power-latched member of restrictor #122 (DRAFT STY-B02-002;
+    // official Amy Medium flow 9 row 41291, flat 906), read on its own.
+    let latched = index
+        .power_latched_message(
+            super::chapters::build02::POWER_LATCHED,
+            super::chapters::build02::POWER_LATCHED_MEMBER,
+            &super::chapters::build02::POWER_GATES
+                .iter()
+                .copied()
+                .collect(),
+        )
+        .unwrap();
+    assert_eq!(latched.power, 350);
+    active.push(nfs_content::messages::active::Invitation {
+        objective: latched.objective,
+        hash: latched.hash,
+        manager: latched.manager,
+    });
     let power = index.power_objective_messages(POWER_INVITATIONS).unwrap();
     let result = index.result_objective_messages(RESULT_INVITATIONS).unwrap();
     let unlocks = index.unlock_delivery(&unlock_senders()).unwrap();

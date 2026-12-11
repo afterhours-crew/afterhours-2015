@@ -71,6 +71,7 @@ fn build_story(installed: &mut Installed) -> Arc<crate::progression::Content> {
         gated_delays: gated,
         level_gated_delays: level_gated_delays.unwrap(),
         guarded_invitations: guarded_invitations.unwrap(),
+        power_gates: crate::progression::story_timers::power_gates(index).unwrap(),
     }
     .attach(crate::progression::Content::load(&installed.generated.progression_content).unwrap())
     .unwrap()

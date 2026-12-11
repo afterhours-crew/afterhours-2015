@@ -264,6 +264,10 @@ pub struct Content {
     /// Selected objective delays behind the participant's REP level
     /// (`messages::chapters::dragrace01::LEVEL_GATED_DELAYS`).
     pub level_gated_delays: Vec<nfs_content::progression::delays::level::LevelGatedDelay>,
+    /// Selected objectives the participant's car power completes
+    /// (`messages::chapters::build02::POWER_GATES`): timed as zero-length
+    /// delays that run only while the car is at or above the power.
+    pub power_gates: Vec<nfs_content::progression::delays::power::PowerGate>,
     /// Unique senders behind their objective's `IsActive` and a participant
     /// context guard (`messages::chapters::dragrace01::GUARDED_INVITATIONS`).
     pub guarded_invitations: Vec<nfs_content::messages::context_guarded::Guarded>,
@@ -392,6 +396,29 @@ impl Content {
         self.level_gated_delays = gated;
         Ok(self)
     }
+    /// Attach power-gated objectives: each names a distinct main objective
+    /// that no other timer times. Call after
+    /// [`Self::with_level_gated_delays`].
+    pub fn with_power_gates(
+        mut self,
+        gates: Vec<nfs_content::progression::delays::power::PowerGate>,
+    ) -> Result<Self, Failure> {
+        let known = self.catalog.objective_ids(Branch::Main);
+        let mut ids: BTreeSet<u64> = self
+            .timer_definitions()
+            .iter()
+            .map(|d| d.objective)
+            .collect();
+        if gates.len() > 16
+            || gates
+                .iter()
+                .any(|g| !known.contains(&g.objective) || !ids.insert(g.objective) || g.power == 0)
+        {
+            return Err(Failure::ProfileConfig);
+        }
+        self.power_gates = gates;
+        Ok(self)
+    }
     /// Attach context-guarded invitations: each on a distinct main
     /// objective, with at least one guarding category.
     pub fn with_guarded_invitations(
@@ -452,6 +479,16 @@ impl Content {
                     duration: g.duration,
                 }
             }))
+            // Installed build02 #86 and #88: the comparison's `A>=B`
+            // completes the objective itself, with no Delay between.
+            .chain(
+                self.power_gates
+                    .iter()
+                    .map(|g| nfs_content::progression::delays::Delay {
+                        objective: g.objective,
+                        duration: std::time::Duration::ZERO,
+                    }),
+            )
             .collect()
     }
     /// The timer's view of `id`: a gated delay's objective is active only
@@ -472,7 +509,7 @@ impl Content {
         id: u64,
         objective: impl Fn(u64) -> Option<Objective>,
     ) -> Option<Objective> {
-        self.timer_objective_at_level(id, None, objective)
+        self.timer_objective_at_level(id, None, None, objective)
     }
     /// [`Self::timer_objective`] with the participant's REP level: a
     /// level-gated delay's objective counts as active only while `level` is
@@ -486,13 +523,23 @@ impl Content {
     /// and the completion 0.960 s later. INFERRED (lesson j): a save
     /// restored at level 10 or more with the objective active runs the
     /// delay from its first tick (untraced in the game).
+    ///
+    /// `power` is the participant's car's current maximum power: a
+    /// power-gated objective counts as active only while it is at least the
+    /// gate's (installed build02 CompareInt #86/#88, on the activation edge
+    /// and on every power change while active); no readable car keeps it
+    /// inactive. Official Amy Medium: the three completions of 866 s.
     pub(crate) fn timer_objective_at_level(
         &self,
         id: u64,
         level: Option<i32>,
+        power: Option<u32>,
         objective: impl Fn(u64) -> Option<Objective>,
     ) -> Option<Objective> {
         let mut state = objective(id)?;
+        if let Some(g) = self.power_gates.iter().find(|g| g.objective == id) {
+            state.active &= power.is_some_and(|power| power >= g.power);
+        }
         if let Some(g) = self.gated_delays.iter().find(|g| g.objective == id) {
             state.active &= objective(g.opener)?.completed;
         }
@@ -712,6 +759,7 @@ impl Content {
             objective_delays: Vec::new(),
             gated_delays: Vec::new(),
             level_gated_delays: Vec::new(),
+            power_gates: Vec::new(),
             guarded_invitations: Vec::new(),
             objective_results: Vec::new(),
             pursuit_completions: Vec::new(),

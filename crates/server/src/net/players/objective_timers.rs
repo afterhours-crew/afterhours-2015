@@ -30,6 +30,18 @@ const RESULT_DELAY_ORIGIN_LAG_MS: u64 = super::traffic::WORLD_TICK_MS;
 const RESULT_DELAY_COMMIT_LEAD_MS: u64 = super::traffic::WORLD_TICK_MS;
 
 impl PlayerListener {
+    /// The participant's owned, ready car's current maximum power, as a
+    /// power-gated objective reads it; none without a readable car.
+    fn timer_car_power(&self, participant: u16) -> Option<u32> {
+        #[cfg(test)]
+        if let Some(power) = self.test_car_power {
+            return Some(power);
+        }
+        self.participant_power(participant)
+            .ok()
+            .flatten()
+            .map(|(current, _)| current)
+    }
     /// The clock of the delays an event result activates, from the world
     /// tick on which the result's outro ended (the cooldown's creation).
     pub(super) fn result_delay_origin(
@@ -69,6 +81,7 @@ impl PlayerListener {
         if progression.objective_delays.is_empty()
             && progression.gated_delays.is_empty()
             && progression.level_gated_delays.is_empty()
+            && progression.power_gates.is_empty()
         {
             return Ok(());
         }
@@ -124,13 +137,22 @@ impl PlayerListener {
             let capacity = MAX_PENDING
                 .saturating_sub(self.story_pending.len())
                 .saturating_sub(jobs.len());
+            // The car's current maximum power, which a power-gated
+            // objective's comparison reads (installed build02 #86/#88 on
+            // `VehicleStatsProvider`): the participant's owned, ready car's
+            // persisted dyno figure; none without a readable car.
+            let power = if progression.power_gates.is_empty() {
+                None
+            } else {
+                self.timer_car_power(participant)
+            };
             let due = timers.entry(participant).or_default().advance_from(
                 &definitions,
                 loaded.generation(),
                 committed_ms,
                 world_ms,
                 |id| {
-                    progression.timer_objective_at_level(id, level, |id| {
+                    progression.timer_objective_at_level(id, level, power, |id| {
                         restored
                             .as_ref()?
                             .branch(Branch::Main)
@@ -174,6 +196,19 @@ impl PlayerListener {
             // plans) falls back to the plain completion; the invitation path
             // then reports it on the next tick as before.
             for objective in due {
+                if let Some(gate) = progression
+                    .power_gates
+                    .iter()
+                    .find(|g| g.objective == objective)
+                {
+                    tracing::info!(
+                        participant,
+                        objective,
+                        power = ?power,
+                        gate = gate.power,
+                        "power-gated objective completed at or above its power"
+                    );
+                }
                 let invitations = self
                     .delay_invitations(participant, world_ms, objective)
                     .unwrap_or_else(|error| {
