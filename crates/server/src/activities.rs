@@ -1023,7 +1023,14 @@ impl Runs {
         }
         let mut out = vec![];
         if state.run.is_none() {
-            refresh_gates(content, state, &tick);
+            // A gate's set is fed by its notification logic, which a blocked
+            // participant never has (`activity_modes`: no notification logic
+            // while blocked); so a gate crossed in an owned event arms nothing
+            // (official mro 2961.420: P's report of a d5_driftcorners gate
+            // inside its time trial got no answer).
+            if !tick.blocked {
+                refresh_gates(content, state, &tick);
+            }
             refresh_notifications(content, state, &tick);
         } else {
             state.launch_since.clear();

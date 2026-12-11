@@ -341,7 +341,10 @@ impl PlayerListener {
         let mut events = vec![];
         // Volume transitions from the crossing reports on published
         // memberships (a revoked membership counts as leaving).
-        for (&participant, (inside_now, sample, _, _, _)) in inputs {
+        for (&participant, (inside_now, sample, blocked, _, _)) in inputs {
+            // A blocked participant has no gate notification logic, so its
+            // facing test joins no gate set (`activities::Runs::tick`).
+            let facing_sample = sample.filter(|_| !*blocked);
             for &volume in volumes {
                 let inside = inside_now.contains(&volume);
                 let previous = state
@@ -356,7 +359,7 @@ impl PlayerListener {
                 for event in
                     state
                         .runs
-                        .crossing(content, participant, volume, inside, now, *sample)?
+                        .crossing(content, participant, volume, inside, now, facing_sample)?
                 {
                     events.push((participant, event));
                 }

@@ -574,6 +574,48 @@ fn corner_key() -> u32 {
     nfs_content::collectibles::key("DriftCorner_901")
 }
 
+/// A driver in an owned event who crosses a drift corner's gate facing it
+/// joins no gate set, so reaching the corner right after the event starts
+/// nothing; free roaming, the same approach starts it. Proposal
+/// recorded-volume-reports-in-a-replay.md (OBSERVED official mro 2961.420 /
+/// 2964.788: P's report of a d5_driftcorners gate inside its time trial got
+/// no answer from the host).
+// Spec: ACT-DRF-003
+#[test]
+fn a_gate_crossed_in_an_owned_event_arms_nothing() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::new(&empty);
+    h.advance(100);
+    h.listener.event_suspended.insert(h.participant);
+    h.sample(Sample {
+        forward: [1., 0., 0.],
+        velocity: [20., 0., 0.],
+        crashed: false,
+    });
+    h.inside(GATE, true);
+    assert!(h.advance(300).is_empty());
+    assert!(
+        !h.listener
+            .activity_runs
+            .runs
+            .in_gate(h.participant, corner_key(), 0)
+    );
+    h.inside(GATE, false);
+    h.advance(1_000);
+    // The event ends within the armed time; the corner stays unarmed.
+    h.listener.event_suspended.clear();
+    h.inside(CORNER, true);
+    assert!(h.advance(2_000).is_empty());
+    assert_eq!(h.listener.activity_runs.running(h.participant), None);
+    h.inside(CORNER, false);
+    h.advance(200);
+    assert_eq!(h.arm_and_enter(), [(GATE_FLAG, 1)]);
+    assert_eq!(
+        h.listener.activity_runs.running(h.participant),
+        Some(corner_key())
+    );
+}
+
 impl Harness {
     fn drift(&mut self, chain: i32, banked: i32) {
         let participant = self.participant;
