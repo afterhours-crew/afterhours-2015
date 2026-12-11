@@ -123,6 +123,45 @@ pub(super) fn append(out: &mut Out, changes: GoalChanges) {
     out.deleted.extend(changes.deleted);
 }
 
+/// The opponents' intro goals and spawn calls as entries the session
+/// admits: the goals of as many opponents as one frame holds per section,
+/// the calls with the last section (split over call-only entries after it
+/// when they do not fit, `admitted_entries`).
+pub(super) fn intro_entries(
+    changes: Vec<GoalChanges>,
+    calls: Vec<HostRpc>,
+) -> Result<Vec<(Section, Vec<HostRpc>)>, replication::Error> {
+    let mut full = Vec::new();
+    let (mut records, mut deleted) = (Vec::new(), Vec::new());
+    for change in changes {
+        let mut more = records.clone();
+        more.extend(change.records.iter().cloned());
+        let mut gone = deleted.clone();
+        gone.extend(change.deleted.iter().copied());
+        if !records.is_empty()
+            && !crate::net::players::entry_admitted(&packed(more.clone(), gone.clone()), &[])
+        {
+            full.push((
+                packed(std::mem::take(&mut records), std::mem::take(&mut deleted)),
+                Vec::new(),
+            ));
+            records = change.records;
+            deleted = change.deleted;
+        } else {
+            records = more;
+            deleted = gone;
+        }
+    }
+    if records.is_empty() && deleted.is_empty() && calls.is_empty() {
+        return Ok(full);
+    }
+    full.extend(crate::net::players::admitted_entries(
+        packed(records, deleted),
+        calls,
+    )?);
+    Ok(full)
+}
+
 impl State {
     /// The racers of the events still running (their grids' members; a
     /// left event's outro racers are in `teardowns`, not here).
@@ -251,6 +290,17 @@ impl PlayerListener {
         }))
     }
 
+    /// The opponents' intro: their spawn calls on the game mode and their
+    /// intro goals, as entries that leave together after the driver's start
+    /// output (proposal `opponent-intro-goals-follow-their-cars`, OBSERVED in
+    /// 15 official intros with AI opponents, mro-easy and E1026: the
+    /// opponents' goals in one row after the driver's goal and after the
+    /// last opponent car, with the spawn calls, e.g. mro-easy drift trial
+    /// 023 goal 1756 and `s0 m2` .. `s61 m0` at 363.443, E1026 race 649 ten
+    /// goals and `s0 m2`/`s51 m0` at 102.189). Each entry waits for every
+    /// earlier call (`outbound`), so the goals never lead their calls. The
+    /// goals are assigned only while the intro runs; a race already past it
+    /// keeps its route goals.
     pub(super) fn event_ai_intro(
         &self,
         content: &event_logic::Content,
@@ -273,7 +323,10 @@ impl PlayerListener {
                     .first,
             )?],
         })?;
+        let assign = race.phase == Phase::Intro;
         let spawner = content.spawner(content.intro_sequence())?;
+        let mut calls = Vec::new();
+        let mut changes = Vec::new();
         for member in &grid.racers.members {
             let p = Some(member.ids.participant);
             for (state, method) in [
@@ -283,7 +336,7 @@ impl PlayerListener {
                 (Gm::AiSpawned, 0),
                 (Gm::AiSpawned, 1),
             ] {
-                out.rpcs.push(HostRpc::GameMode(content.state_call(
+                calls.push(HostRpc::GameMode(content.state_call(
                     players.objects(),
                     race.game_mode,
                     state,
@@ -292,20 +345,56 @@ impl PlayerListener {
                     Arguments::None,
                 )?));
             }
-            out.rpcs.push(HostRpc::GameMode(content.field_call(
+            calls.push(HostRpc::GameMode(content.field_call(
                 players.objects(),
                 race.game_mode,
                 spawner,
                 0,
                 p,
             )?));
+            if assign {
+                changes.push(players.replace_ai_goals(
+                    HOST_SELECTOR as u8,
+                    self.persona,
+                    member.selection.car_key,
+                    intro.clone(),
+                    None,
+                )?);
+            }
+        }
+        out.entries.extend(intro_entries(changes, calls)?);
+        Ok(())
+    }
+
+    /// The opponents switch their scripted input on their own clock, from
+    /// their own first goal (official drift trial 023: the opponent's goal
+    /// 1758 replaces 1756 at 369.541, 6.10 s after its creation, 1.30 s
+    /// after the driver's switch).
+    pub(super) fn event_ai_intro_switch(
+        &self,
+        content: &event_logic::Content,
+        players: &mut Players,
+        race: &Race,
+        out: &mut Out,
+    ) -> Result<(), replication::Error> {
+        let Some(grid) = &race.ai else {
+            return Ok(());
+        };
+        if race.phase != Phase::Intro {
+            return Ok(());
+        }
+        let Some(switch) = content.intro_scripted()?.and_then(|s| s.switch.as_ref()) else {
+            return Ok(());
+        };
+        let goal = event_logic::Content::scripted_goal(&switch.controls)?;
+        for member in &grid.racers.members {
             append(
                 out,
                 players.replace_ai_goals(
                     HOST_SELECTOR as u8,
                     self.persona,
                     member.selection.car_key,
-                    intro.clone(),
+                    goals(vec![goal.clone()])?,
                     None,
                 )?,
             );

@@ -929,11 +929,51 @@ pub(crate) fn wander_content() -> Content {
 }
 
 pub(crate) fn ai_content(ai: crate::event_ai::Content) -> Content {
+    ai_content_with(ai, |_| {})
+}
+
+/// `ai_content` with a cinematic intro instead of the waypoint one: the
+/// participants hold a scripted input (handbrake 1) that the timeline
+/// switches (handbrake 0) at 6.0 s, on the intro's participant-state field
+/// (shape of the installed `driftintrosequence`, CONSTRUCTED).
+pub(crate) fn scripted_ai_content(ai: crate::event_ai::Content) -> Content {
+    use nfs_content::events::{Controls, Scripted, Switch};
+    let controls = |handbrake| Controls {
+        throttle: 0.,
+        steering: 0.,
+        brake: 0.,
+        handbrake,
+        use_nos: false,
+    };
+    ai_content_with(ai, |event| {
+        let intro = event
+            .sequences
+            .iter_mut()
+            .find(|s| s.layout.blueprint == request::INTRO_SEQUENCE)
+            .unwrap();
+        intro.goto = None;
+        intro.scripted = Some(Scripted {
+            first: controls(1.),
+            first_state: ("q".into(), 3),
+            switch: Some(Switch {
+                controls: controls(0.),
+                at_ms: 6_000,
+                state: ("q".into(), 3),
+            }),
+        });
+    })
+}
+
+fn ai_content_with(
+    ai: crate::event_ai::Content,
+    edit: impl FnOnce(&mut nfs_content::events::Event),
+) -> Content {
     use nfs_world::{
         race_pacing::{AiOnlyMode, Config, Schedule},
         road_distance::*,
     };
     let mut event = event();
+    edit(&mut event);
     event.ai = ai.roster().clone();
     event.game_mode.pacing = Some(
         Config::new(

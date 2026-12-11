@@ -274,9 +274,15 @@ enum Step {
     OutroCompletionDeadline {
         sequence: u16,
     },
-    /// The intro's timeline moves its participants to the second scripted
-    /// input state.
+    /// The intro's timeline moves the driver to the second scripted input
+    /// state.
     IntroSwitch,
+    /// The opponents' spawn calls and intro goals, one host frame after the
+    /// driver's (`ai::event_ai_intro`).
+    OpponentIntro,
+    /// The opponents' own switch to the second scripted input state, from
+    /// their own first goal (`ai::event_ai_intro_switch`).
+    OpponentIntroSwitch,
     /// The drag pre-race's host steps (`drag_race`).
     DragLane,
     DragApproach,
@@ -3049,6 +3055,7 @@ impl PlayerListener {
             )
         };
         let mut follow = None;
+        let mut later = Vec::new();
         match step {
             Step::Started => {
                 if race.started {
@@ -3197,7 +3204,11 @@ impl PlayerListener {
                         ),
                     }
                 }
-                self.event_ai_intro(content, players, race, out)?;
+                // The opponents get their intro goals after the driver's
+                // (proposal `opponent-intro-goals-follow-their-cars`).
+                if race.ai.is_some() {
+                    later.push((now_ms + FOLLOW_MS, Step::OpponentIntro));
+                }
                 // The game mode starts after the launcher's call and the
                 // opponents' joins (E1288 R11).
                 follow = Some((now_ms + TELEMETRY_START_MS, Step::TelemetryStart));
@@ -3482,22 +3493,8 @@ impl PlayerListener {
                     return Ok(());
                 }
                 let goal = event_logic::Content::scripted_goal(&switch.controls)?;
-                // The opponents switch with the same timeline (official drift
-                // trial 023: the opponent's goal 1758 replaces 1756).
-                if let Some(grid) = &race.ai {
-                    for member in &grid.racers.members {
-                        ai::append(
-                            out,
-                            players.replace_ai_goals(
-                                HOST_SELECTOR as u8,
-                                self.persona,
-                                member.selection.car_key,
-                                ai::goals(vec![goal.clone()])?,
-                                None,
-                            )?,
-                        );
-                    }
-                }
+                // The opponents switch on their own clock
+                // (`Step::OpponentIntroSwitch`).
                 let old = std::mem::take(&mut race.goals);
                 match players.replace_controlled_goals(
                     HOST_SELECTOR as u8,
@@ -3532,6 +3529,18 @@ impl PlayerListener {
                         );
                     }
                 }
+            }
+            Step::OpponentIntro => {
+                self.event_ai_intro(content, players, race, out)?;
+                // Each opponent's timeline runs from its own first goal
+                // (official drift trial 023: 6.10 s, goal 1756 at 363.443,
+                // switch 369.541; the driver 6.09 s, 362.151 and 368.241).
+                if let Some(switch) = content.intro_scripted()?.and_then(|s| s.switch.as_ref()) {
+                    later.push((now_ms + u64::from(switch.at_ms), Step::OpponentIntroSwitch));
+                }
+            }
+            Step::OpponentIntroSwitch => {
+                self.event_ai_intro_switch(content, players, race, out)?;
             }
             Step::IntroFallback => {
                 if let Some((Sequence::Intro, ghost, stopping)) = race.sequence.as_mut()
@@ -3764,6 +3773,9 @@ impl PlayerListener {
         }
         out.rpcs.extend(held);
         if let Some((due, step)) = follow {
+            state.steps.push_back((due, participant, step));
+        }
+        for (due, step) in later {
             state.steps.push_back((due, participant, step));
         }
         Ok(())
