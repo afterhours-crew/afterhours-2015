@@ -78,15 +78,18 @@ fn text(bytes: &[u8]) -> String {
 
 /// A directory link as Frosty Mod Manager makes one (`mklink /D`); a
 /// junction resolves the same way on Windows and needs no privilege.
+/// `mklink` takes only backslashes; the tests join "ModData/Pack/Data".
 fn link_dir(target: &Path, link: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
     #[cfg(windows)]
+    let windows = |path: &Path| path.to_string_lossy().replace('/', "\\");
+    #[cfg(windows)]
     assert!(
         Command::new("cmd")
             .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
+            .arg(windows(link))
+            .arg(windows(target))
             .stdout(std::process::Stdio::null())
             .status()
             .unwrap()

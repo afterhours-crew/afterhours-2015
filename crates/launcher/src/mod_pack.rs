@@ -124,12 +124,14 @@ pub(crate) mod fixture {
 
     /// Frosty Mod Manager uses `mklink /D`; a junction resolves the same
     /// way and needs no privilege, so tests run as an ordinary user.
+    /// `mklink` takes only backslashes; the tests join "ModData/Pack/Data".
     #[cfg(windows)]
     pub(crate) fn link_dir(target: &Path, link: &Path) {
+        let windows = |path: &Path| path.to_string_lossy().replace('/', "\\");
         let status = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
+            .arg(windows(link))
+            .arg(windows(target))
             .stdout(std::process::Stdio::null())
             .status()
             .unwrap();
