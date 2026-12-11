@@ -1184,9 +1184,7 @@ fn world_ticks(
         // mro-easy row 31583, 621.348 s). The pursuit pass queues the bust
         // after this tick's event pass, so a second event pass takes it, and
         // only it (`advance_event_busts`: nothing else of the event step runs
-        // twice in a tick; nothing at all without a pending bust). A release
-        // an event held for a live pursuit goes the same way, in the tick of
-        // the end row's plb deletion (`events::Held`, proposal PUR-REL-001).
+        // twice in a tick; nothing at all without a pending bust).
         events_pass(listener, tick, connection, true)?;
         // After the event step: a mode it created is observed in this tick.
         if let Err(error) = listener.advance_presence(tick) {

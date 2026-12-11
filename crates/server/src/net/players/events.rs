@@ -126,12 +126,6 @@ pub(in crate::net) enum Input {
     Busted {
         participant: u16,
     },
-    /// The end row of the participant's pursuit has deleted its
-    /// `illegalactivityplb` (`net::players::pursuits`): a release held at
-    /// its event's result goes in that frame ([`State::holds_release`]).
-    PursuitEnded {
-        participant: u16,
-    },
 }
 
 /// A racer whose event's result came while a pursuit of it was live: its
@@ -568,7 +562,7 @@ impl State {
         self.cooldowns.iter().map(|(_, ghost)| *ghost)
     }
     /// Whether the participant's release waits for its pursuit's end row
-    /// ([`Held`], `net::players::pursuits` passes [`Input::PursuitEnded`]).
+    /// ([`Held`]; `net::players::pursuits` releases it, [`State::release_held`]).
     pub(super) fn holds_release(&self, participant: u16) -> bool {
         self.held.contains_key(&participant)
     }
@@ -1055,9 +1049,50 @@ fn hold_release(
     Ok(())
 }
 
-/// Release a racer held for its pursuit ([`Held`]): create its cooldown
-/// logic and delete the event's `participantingamemodelogic`, in this pass's
-/// section. Nothing without a held release.
+impl State {
+    /// Release a racer held for its pursuit ([`Held`]) in `players`: create
+    /// its cooldown logic and delete the event's `participantingamemodelogic`.
+    /// Returns the cooldown's creation record and the deleted ids, which
+    /// the caller sends in its own frame: the pursuit pass puts them in the
+    /// end row that deletes the plb (`net::players::pursuits`), so the three
+    /// leave in one host frame as officially (mro-easy row 158855). Nothing
+    /// without a held release; on an error the release stays held.
+    pub(super) fn release_held(
+        &mut self,
+        catalog: &Catalog,
+        players: &mut Players,
+        participant: u16,
+        now_ms: u64,
+    ) -> Result<Option<(replication::Record, Vec<u16>)>, replication::Error> {
+        let Some(held) = self.held.get(&participant) else {
+            return Ok(None);
+        };
+        let content = catalog
+            .get(held.event_id)
+            .ok_or(replication::Error::UnknownObject)?;
+        let cooldown =
+            content.scene_logic_creation(names::COOLDOWN, players.objects(), participant)?;
+        let gone: Vec<u16> = held
+            .presence
+            .iter()
+            .copied()
+            .filter(|&ghost| players.objects().get(ghost).is_some())
+            .collect();
+        let mut next = players.clone();
+        let record = next
+            .spawn_entities(vec![cooldown], content.creation_content())?
+            .remove(0);
+        next.remove_entities(&gone)?;
+        *players = next;
+        self.held.remove(&participant);
+        self.cooldowns.push_back((now_ms + COOLDOWN_MS, record.id));
+        tracing::info!(participant, "owned event release held for the pursuit sent");
+        Ok(Some((record, gone)))
+    }
+}
+
+/// Release a racer held for its pursuit ([`State::release_held`]) in this
+/// pass's section: the fallback for a pursuit gone without its end row.
 fn event_release_held(
     catalog: &Catalog,
     players: &mut Players,
@@ -1066,26 +1101,10 @@ fn event_release_held(
     now_ms: u64,
     out: &mut Out,
 ) -> Result<(), replication::Error> {
-    let Some(held) = state.held.remove(&participant) else {
-        return Ok(());
-    };
-    let content = catalog
-        .get(held.event_id)
-        .ok_or(replication::Error::UnknownObject)?;
-    let cooldown = content.scene_logic_creation(names::COOLDOWN, players.objects(), participant)?;
-    let record = players
-        .spawn_entities(vec![cooldown], content.creation_content())?
-        .remove(0);
-    state.cooldowns.push_back((now_ms + COOLDOWN_MS, record.id));
-    out.records.push(record);
-    let gone: Vec<u16> = held
-        .presence
-        .into_iter()
-        .filter(|&ghost| players.objects().get(ghost).is_some())
-        .collect();
-    players.remove_entities(&gone)?;
-    out.deleted.extend(gone);
-    tracing::info!(participant, "owned event release held for the pursuit sent");
+    if let Some((record, gone)) = state.release_held(catalog, players, participant, now_ms)? {
+        out.records.push(record);
+        out.deleted.extend(gone);
+    }
     Ok(())
 }
 
@@ -1213,13 +1232,11 @@ impl PlayerListener {
     /// Whether a bust inside an event waits for the event pass
     /// ([`Input::Busted`]); the world loop takes it in the tick the pursuit
     /// pass queued it (`advance_event_busts`, `net::world_ticks`).
-    /// A held release's pursuit end ([`Input::PursuitEnded`]) is taken the
-    /// same way, in the tick of the end row's plb deletion.
     pub(in crate::net) fn event_bust_pending(&self) -> bool {
         self.event_state
             .inputs
             .iter()
-            .any(|input| matches!(input, Input::Busted { .. } | Input::PursuitEnded { .. }))
+            .any(|input| matches!(input, Input::Busted { .. }))
     }
     /// Whether a pursuit of `participant` is live for its event's release
     /// ([`Held`]).
@@ -1266,8 +1283,7 @@ impl PlayerListener {
 
     /// The world loop's second event pass in a tick, after the pursuit pass
     /// (`net::world_ticks`): only the busts that pass queued
-    /// ([`Input::Busted`]) and the pursuit ends of held releases
-    /// ([`Input::PursuitEnded`]). Every other part of the event step (discovery,
+    /// ([`Input::Busted`]). Every other part of the event step (discovery,
     /// world volumes, mode notifications, invitations, membership, other
     /// inputs, due steps, deadlines, AI, restarts, scene membership, held
     /// Alive) ran in the tick's first pass and runs again in the next tick's,
@@ -1416,17 +1432,14 @@ impl PlayerListener {
                 self.event_teardown_end(&mut players, &mut teardown, &mut out)?;
             }
         } else if !full {
-            // Only the busts and the held releases' pursuit ends; any other
-            // input waits for the next full pass.
+            // Only the busts; any other input waits for the next full pass.
             let (busts, rest): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut state.inputs)
                 .into_iter()
-                .partition(|input| {
-                    matches!(input, Input::Busted { .. } | Input::PursuitEnded { .. })
-                });
+                .partition(|input| matches!(input, Input::Busted { .. }));
             state.inputs = rest;
             for input in busts {
-                match input {
-                    Input::Busted { participant } => self.event_busted(
+                if let Input::Busted { participant } = input {
+                    self.event_busted(
                         &catalog,
                         &mut players,
                         &mut state,
@@ -1434,18 +1447,7 @@ impl PlayerListener {
                         participant,
                         now_ms,
                         &mut out,
-                    )?,
-                    Input::PursuitEnded { participant } => {
-                        event_release_held(
-                            &catalog,
-                            &mut players,
-                            &mut state,
-                            participant,
-                            now_ms,
-                            &mut out,
-                        )?;
-                    }
-                    _ => {}
+                    )?;
                 }
             }
         } else {
@@ -1522,17 +1524,6 @@ impl PlayerListener {
                         &mut players,
                         &mut state,
                         &mut suspended,
-                        participant,
-                        now_ms,
-                        &mut out,
-                    )?;
-                    continue;
-                }
-                if let Input::PursuitEnded { participant } = input {
-                    event_release_held(
-                        &catalog,
-                        &mut players,
-                        &mut state,
                         participant,
                         now_ms,
                         &mut out,
@@ -2674,10 +2665,7 @@ impl PlayerListener {
                     _ => Ok(()),
                 }
             }
-            Input::Logic(_)
-            | Input::MapTravel { .. }
-            | Input::Busted { .. }
-            | Input::PursuitEnded { .. } => Ok(()),
+            Input::Logic(_) | Input::MapTravel { .. } | Input::Busted { .. } => Ok(()),
             Input::Rpc(bytes, bits) => {
                 let body = BitSpan::new(&bytes, 0, bits).map_err(|_| replication::Error::Shape)?;
                 self.event_rpc(

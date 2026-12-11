@@ -11,9 +11,9 @@
 //! cites them yet). OBSERVED, two official recordings, seven pursued rows
 //! (mro-easy 158855; outlaw-medium-long 11200, 25508, 43117, 100311,
 //! 130656, 147551) and 24 + 11 controls. The pursuit is a test hold here
-//! (`State::pursued`) and its end row is the input the pursuit lane passes
-//! on ([`Input::PursuitEnded`]); the real end row in the world loop is
-//! `pursuits::tests::event_release`. All times are CONSTRUCTED, after
+//! (`State::pursued`) and its end row is what the pursuit pass does with a
+//! held release ([`end_row`], [`State::release_held`] in one entry); the
+//! real end row in the world loop is `pursuits::tests::event_release`. All times are CONSTRUCTED, after
 //! `a_win_runs_the_official_order_and_pays_once`: the outro ends at 8,100,
 //! the client leaves at 8,400 and the pursuit's end row is at 15,600.
 use super::*;
@@ -78,6 +78,24 @@ fn tick(h: &mut Harness, now: u64, inputs: Vec<Input>) -> Frame {
     }
 }
 
+/// The pursuit pass's end row for the racer: a held release goes in its
+/// entry (`net::players::pursuits`); without one nothing changes.
+fn end_row(h: &mut Harness, now: u64) {
+    let catalog = h.listener.events.clone().unwrap();
+    let mut players = h.listener.players.clone();
+    if let Some((record, gone)) = h
+        .listener
+        .event_state
+        .release_held(&catalog, &mut players, h.participant, now)
+        .unwrap()
+    {
+        h.listener.players = players;
+        h.listener
+            .outbound
+            .push_entry((packed(vec![record], gone), Vec::new()));
+    }
+}
+
 /// How a run ends its event and whether a pursuit is live.
 #[derive(Clone, Copy, PartialEq)]
 enum Run {
@@ -123,13 +141,10 @@ fn record(run: Run) -> Recorded {
         } else {
             h.listener.event_state.pursued.remove(&h.participant);
         }
-        // The pursuit lane passes its end row on only for a held release;
-        // the control passes it on anyway, which must change nothing.
-        if (run == Run::B && now == 6_600) || (matches!(run, Run::P | Run::Q) && now == T_END) {
-            inputs.push(Input::PursuitEnded {
-                participant: h.participant,
-            });
-        }
+        // The pursuit's end row; in the control nothing is held, which must
+        // change nothing.
+        let end =
+            (run == Run::B && now == 6_600) || (matches!(run, Run::P | Run::Q) && now == T_END);
         match (run, now) {
             (Run::Q, 8_000) => {
                 let target = h.race().logics[&Logic::Leave];
@@ -177,6 +192,9 @@ fn record(run: Run) -> Recorded {
             .iter()
             .map(|(_, g)| *g)
             .collect();
+        if end {
+            end_row(&mut h, now);
+        }
         let frame = tick(&mut h, now, inputs);
         cooldowns.extend(
             h.listener

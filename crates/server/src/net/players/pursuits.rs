@@ -2837,26 +2837,24 @@ impl PlayerListener {
                             racer.driven = None;
                         }
                         // A release its event held for this pursuit goes in
-                        // the end row's frame: the world loop's second event
-                        // pass takes it in this tick (`events::Held`,
-                        // proposal PUR-REL-001; `net::world_ticks`).
+                        // this end row, beside the plb's deletion: one host
+                        // row creates the cooldown and deletes the presence
+                        // logic and the plb (`events::Held`, proposal
+                        // PUR-REL-001; official mro-easy row 158855).
                         if changed_event
                             .as_ref()
                             .unwrap_or(&self.event_state)
                             .holds_release(*pursued)
+                            && let Some(catalog) = self.events.clone()
                         {
                             let mut event = changed_event
                                 .take()
                                 .unwrap_or_else(|| self.event_state.clone());
-                            if event.inputs.len() < events::MAX_INPUTS {
-                                event.inputs.push_back(events::Input::PursuitEnded {
-                                    participant: *pursued,
-                                });
-                            } else {
-                                tracing::warn!(
-                                    pursued,
-                                    "event input queue full; pursuit end not passed on"
-                                );
+                            if let Some((record, gone)) =
+                                event.release_held(&catalog, &mut players, *pursued, now_ms)?
+                            {
+                                out.records.push(record);
+                                out.deleted.extend(gone);
                             }
                             changed_event = Some(event);
                         }

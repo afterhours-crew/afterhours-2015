@@ -42,8 +42,9 @@ fn cooldowns(listener: &PlayerListener) -> BTreeSet<u16> {
 /// A racer finishes its event with a pursuit of it live (triggered at
 /// 3.5 s; the outro ends at 8.1 s and the client leaves the mode at 8.4 s),
 /// then escapes. Nothing of the release goes before the end row; in the
-/// world-loop tick whose pursuit pass deletes the plb, the second event
-/// pass creates the cooldown and deletes the presence logic.
+/// world-loop tick whose pursuit pass deletes the plb, that end row also
+/// creates the cooldown and deletes the presence logic, in one queued item
+/// (one host frame, as official mro-easy row 158855).
 // Proposal: event-pursuit-instance-game-mode.md PUR-REL-001
 #[test]
 fn the_world_loop_releases_a_pursued_finisher_in_the_tick_of_the_plb_deletion() {
@@ -175,6 +176,29 @@ fn the_world_loop_releases_a_pursued_finisher_in_the_tick_of_the_plb_deletion() 
                         .iter()
                         .any(|r| r.id == created[0] && r.initial.is_some())),
                 "the cooldown's creation in the tick's output"
+            );
+            // Each queued section or entry is one host frame: the three
+            // changes share one (the official one-row form).
+            let rows: Vec<&Section> = listener
+                .outbound
+                .sections
+                .iter()
+                .chain(listener.outbound.entries.iter().map(|(s, _)| s))
+                .filter(|s| {
+                    s.deleted.contains(&plb)
+                        || s.deleted.contains(&presence)
+                        || s.records.iter().any(|r| r.id == created[0])
+                })
+                .collect();
+            assert_eq!(rows.len(), 1, "one host frame for the release: {rows:?}");
+            assert!(
+                rows[0].deleted.contains(&plb)
+                    && rows[0].deleted.contains(&presence)
+                    && rows[0]
+                        .records
+                        .iter()
+                        .any(|r| r.id == created[0] && r.initial.is_some()),
+                "the cooldown, the presence and the plb in that frame"
             );
             released = Some(t);
             break;
