@@ -179,9 +179,9 @@ fn top_up(call: &HostRpc) -> Option<u32> {
     }
 }
 
-// Spec: PUR-ACT-NEW-005 (DRAFT; the $405 arrives with the chase notification, after a snapshot that held only the earlier fine)
-// Spec: PUR-FIN-OPEN-002 (DRAFT; ignoring police after the announcement adds the charge once)
-// Spec: none for the send timing (proposal `pursuit-snapshot-sampled-at-the-next-send.md`)
+/// The send timing follows proposal `pursuit-snapshot-sampled-at-the-next-send.md`.
+// Spec: PUR-ACT-NEW-005 (partly: the top-up arrives once, after a creation that holds only the earlier fines; the $95/$405 amounts are not asserted, this fixture's top-up is $0)
+// Spec: PUR-FIN-OPEN-002 (partly: the opening and final totals are not asserted)
 #[test]
 fn an_unrelated_section_ahead_does_not_fold_the_activation_into_the_creation() {
     for ahead in [false, true] {
