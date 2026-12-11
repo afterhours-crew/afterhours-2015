@@ -113,8 +113,10 @@ fn record(run: Run) -> Recorded {
         let mut inputs = Vec::new();
         let pursued = match run {
             Run::A => false,
-            Run::B => (T_P0..6_600).contains(&now),
-            Run::P | Run::Q => (T_P0..T_END).contains(&now),
+            // The escape mode lives until the client's leave 250 ms after
+            // the end row (`pursuing` holds until the mode's deletion).
+            Run::B => (T_P0..6_850).contains(&now),
+            Run::P | Run::Q => (T_P0..T_END + 250).contains(&now),
         };
         if pursued {
             h.listener.event_state.pursued.insert(h.participant);
@@ -396,6 +398,9 @@ fn a_held_release_whose_pursuit_is_gone_goes_in_the_next_full_pass() {
 fn a_held_presence_goes_with_a_failed_event_state_or_free_roam() {
     let mut h = started();
     let presence = held_after_quit(&mut h);
+    // With no event entry left for the racer the failed state's own
+    // teardown still deletes it.
+    h.listener.event_state.entries.remove(&h.participant);
     assert!(h.listener.disable_events());
     let torn = tick(&mut h, 5_300, vec![]);
     assert!(torn.deleted.contains(&presence));
