@@ -194,7 +194,7 @@ fn a_held_result_fire_leaves_after_the_ending_passs_last_call() {
             let sent_now = h
                 .listener
                 .event_state
-                .hold_completion_fires(h.participant, vec![fire.clone()]);
+                .hold_completion_fires(h.participant, vec![fire]);
             assert!(sent_now.is_empty(), "held until the Ending pass");
             let batch = h.race().credit_batch.unwrap();
             h.listener.event_credit_committed(h.participant, batch);
@@ -215,7 +215,7 @@ fn a_held_result_fire_leaves_after_the_ending_passs_last_call() {
     assert_eq!(
         h.listener
             .event_state
-            .hold_completion_fires(participant, vec![fire.clone()]),
+            .hold_completion_fires(participant, vec![fire]),
         vec![fire]
     );
 }

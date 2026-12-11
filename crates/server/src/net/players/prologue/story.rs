@@ -697,6 +697,9 @@ fn progression_calls(
     Ok((activated, fires))
 }
 
+/// Activations, completions and the completions' fires of a commit.
+type CallLists = (Vec<HostRpc>, Vec<HostRpc>, Vec<HostRpc>);
+
 /// The objective calls of a commit: activations (method 0), then
 /// completions (method 2); then the completions' mission-chapter fires.
 fn progression_call_lists(
@@ -705,7 +708,7 @@ fn progression_call_lists(
     after: &crate::persistent::Loaded,
     players: &Players,
     participant: u16,
-) -> Result<(Vec<HostRpc>, Vec<HostRpc>, Vec<HostRpc>), replication::Error> {
+) -> Result<CallLists, replication::Error> {
     let old = content
         .catalog
         .restore(before, content.settings)
