@@ -37,10 +37,30 @@ pub(super) struct State {
     selected: BTreeMap<u16, (Site, Destination)>,
     street: BTreeMap<u16, MapChoice>,
     cursors: BTreeMap<Site, usize>,
+    /// RECORDED INPUT of a replay: the locator the official host took at a
+    /// teleport location's first use in this session (see [`Self::recorded`]).
+    recorded: BTreeMap<Site, [f32; 3]>,
     /// Choices of an installed destination this server does not serve.
     unserved: usize,
 }
 impl State {
+    /// RECORDED INPUT of a replay (`crate::net::RecordedLocator`): a
+    /// teleport location rotates through its installed locators by one per
+    /// use, shared by the whole session and from the first locator in a
+    /// fresh session (OBSERVED E994 81.480/141.082/248.588: slots 0, 1, 2;
+    /// mro 867.451/1137.652/1484.957: 2, 3, 4; every first use in E1026 and
+    /// E994 slot 0). Where an official session had used a location before
+    /// the recorded driver's first use (its other players), the rotation
+    /// stood elsewhere; a one-driver recording does not hold those uses.
+    /// The named location's first use takes the locator at exactly this
+    /// position and the rotation continues after it (proposal
+    /// `teleport-location-rotation.md`). A live server never sets it.
+    pub(super) fn recorded(&mut self, locators: &[crate::net::RecordedLocator]) {
+        self.recorded = locators
+            .iter()
+            .map(|l| (l.location, l.position))
+            .collect();
+    }
     pub(super) fn retain(&mut self, participants: &Lifecycle) {
         self.selected.retain(|&id, _| {
             matches!(
@@ -78,6 +98,14 @@ impl State {
             && !self.cursors.contains_key(&site)
         {
             return Err(replication::Error::Bound);
+        }
+        if let Some(position) = self.recorded.get(&site) {
+            // The recorded locator must be one of the installed ones, exactly.
+            let Some(at) = points.iter().position(|p| p.position == *position) else {
+                return Err(replication::Error::Shape);
+            };
+            self.recorded.remove(&site);
+            self.cursors.insert(site, at);
         }
         let next = self.cursors.entry(site).or_default();
         let index = *next % points.len();

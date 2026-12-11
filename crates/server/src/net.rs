@@ -116,6 +116,19 @@ pub struct WorldServe {
     /// ([`crate::pursuit::roadblocks::recorded`]). Only a program that
     /// embeds the server sets it; this server's own starts give `None`.
     pub recorded_roadblocks: Option<Arc<crate::pursuit::roadblocks::recorded::Decisions>>,
+    /// RECORDED INPUT of a replay: the locator the official host took at a
+    /// teleport location's first use (`players::destinations`). Only a
+    /// program that embeds the server sets it; this server's own starts
+    /// give `None`.
+    pub recorded_locators: Option<Arc<Vec<RecordedLocator>>>,
+}
+
+/// One teleport location of a replay's recorded session and the position of
+/// the installed locator the official host took at its first use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecordedLocator {
+    pub location: nfs_content::events::discovery::Endpoint,
+    pub position: [f32; 3],
 }
 
 mod items;
@@ -894,6 +907,7 @@ pub async fn serve(
                             ai,
                             map_feed,
                             recorded_roadblocks: None,
+                            recorded_locators: None,
                         },
                         n,
                         recorder.clone(),
@@ -1677,6 +1691,7 @@ pub async fn run_world<I: WorldIo>(
         mut ai,
         map_feed,
         recorded_roadblocks,
+        recorded_locators,
     } = serve;
     let Some(template) = template else {
         warn!(connection, "world host needs the MAC template; not serving");
@@ -1825,7 +1840,8 @@ pub async fn run_world<I: WorldIo>(
         .with_garage_logic(garage_logic)
         .with_scoring(scoring, io.unix_micros().max(0) as u64)
         .with_events(events)
-        .with_recorded_roadblocks(recorded_roadblocks);
+        .with_recorded_roadblocks(recorded_roadblocks)
+        .with_recorded_locators(recorded_locators.as_deref().map(Vec::as_slice));
     let mut items = items::Exchanges::new(inventory, connection);
     if let Some(content) = &content
         && let Err(error) = listener.initialize_world(content)

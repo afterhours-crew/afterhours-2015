@@ -544,6 +544,7 @@ pub async fn prepare_world(
             ai,
             map_feed: None,
             recorded_roadblocks: None,
+            recorded_locators: None,
         },
         prepared.resume,
         prepared.account_lease,

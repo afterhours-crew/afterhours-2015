@@ -774,3 +774,110 @@ fn a_story_place_of_the_attached_narrative_is_chosen_through_the_session() {
         ))
     );
 }
+
+/// Spec: none (proposal `teleport-location-rotation.md`, TEL-ROT-001).
+/// OBSERVED E994 81.480 / 141.082 / 248.588: one location's slots 0, 1, 2;
+/// mro 867.451 / 1137.652 / 1484.957: slots 2, 3, 4.
+#[test]
+fn a_location_rotates_by_one_per_use_shared_by_every_participant() {
+    let site = Site {
+        scene_key: 123,
+        serializer: 8,
+    };
+    let other = Site {
+        serializer: 9,
+        ..site
+    };
+    let points = [point(1.), point(2.), point(3.)];
+    let mut state = State::default();
+    let taken: Vec<_> = (0..4)
+        .map(|_| state.next_point(site, &points).unwrap().position[0])
+        .collect();
+    assert_eq!(taken, [1., 2., 3., 1.]);
+    // Another location keeps its own rotation, from its first locator.
+    assert_eq!(state.next_point(other, &points).unwrap(), point(1.));
+    // A garage choice and a street choice of two participants share it.
+    state
+        .select(20, site, Some(Stage::Customization), &points)
+        .unwrap();
+    assert_eq!(state.position(20), Some(point(2.)));
+    state.select_street(21, site, &points, 0).unwrap();
+    assert_eq!(state.street[&21].destination, point(3.));
+}
+
+/// Spec: none (proposal `teleport-location-rotation.md`, TEL-ROT-002).
+/// OBSERVED mro 2858.079: TT020's location took slot 1 at the recorded
+/// driver's first use; 276.246: drift023's took slot 4.
+#[test]
+fn a_recorded_first_locator_is_taken_once_and_the_rotation_continues_after_it() {
+    let site = Site {
+        scene_key: 123,
+        serializer: 8,
+    };
+    let other = Site {
+        serializer: 9,
+        ..site
+    };
+    let points = [point(1.), point(2.), point(3.)];
+    let mut state = State::default();
+    state.recorded(&[crate::net::RecordedLocator {
+        location: site,
+        position: point(3.).position,
+    }]);
+    let taken: Vec<_> = (0..4)
+        .map(|_| state.next_point(site, &points).unwrap().position[0])
+        .collect();
+    assert_eq!(taken, [3., 1., 2., 3.]);
+    assert!(state.recorded.is_empty());
+    // A location the input does not name rotates from its first locator.
+    assert_eq!(state.next_point(other, &points).unwrap(), point(1.));
+}
+
+/// Spec: none (proposal `teleport-location-rotation.md`, TEL-ROT-002).
+#[test]
+fn a_recorded_locator_that_is_not_installed_is_refused_and_nothing_is_used() {
+    let site = Site {
+        scene_key: 123,
+        serializer: 8,
+    };
+    let points = [point(1.), point(2.)];
+    let mut state = State::default();
+    let mut near = point(2.).position;
+    near[1] += 0.001;
+    state.recorded(&[crate::net::RecordedLocator {
+        location: site,
+        position: near,
+    }]);
+    assert!(matches!(
+        state.next_point(site, &points),
+        Err(replication::Error::Shape)
+    ));
+    assert!(state.cursors.is_empty());
+    assert_eq!(state.recorded.get(&site), Some(&near));
+}
+
+/// Spec: none (proposal `teleport-location-rotation.md`, TEL-ROT-002).
+#[test]
+fn a_recorded_locator_given_to_the_session_is_the_garage_choice() {
+    let (listener, participant, defs) = fixture();
+    let site = *defs.locations.keys().next().unwrap();
+    let mut listener = listener.with_recorded_locators(Some(&[crate::net::RecordedLocator {
+        location: site,
+        position: point(456.).position,
+    }]));
+    let valid = selection(&listener, &defs, participant, 0);
+    assert!(send(&mut listener, &[valid], 1));
+    assert_eq!(
+        listener.selected_destinations.position(participant),
+        Some(point(456.))
+    );
+    // No input: the first locator, as before.
+    let (listener, participant, defs) = fixture();
+    let mut listener = listener.with_recorded_locators(None);
+    let valid = selection(&listener, &defs, participant, 0);
+    assert!(send(&mut listener, &[valid], 1));
+    assert_eq!(
+        listener.selected_destinations.position(participant),
+        Some(point(123.))
+    );
+}
