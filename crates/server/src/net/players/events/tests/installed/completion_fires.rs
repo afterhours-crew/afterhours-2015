@@ -224,6 +224,63 @@ fn a_committed_completion_is_announced_with_its_fires_on_the_main_root() {
     }
 }
 
+/// Spec: none (proposal `progression-fires-at-an-objective-completion.md`).
+/// A completion committed with a credit (the scoring path, for example a
+/// pursuit outcome or a REP grant that completes an objective) announces
+/// the same fires as a story commit: after its completion call, on the
+/// main progression root. CONSTRUCTED: the drift trial's completion driven
+/// through `committed_progression_calls`; the official rows are the ones
+/// the story-commit test cites (mro-easy 477.747 s bus 107 [0], [24]).
+#[test]
+fn a_credit_commit_announces_the_completion_fires_too() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let fires = installed.index.progression_completion_fires().unwrap();
+    let story = Arc::new(
+        (*installed_story(&mut installed))
+            .clone()
+            .with_completion_fires(fires)
+            .unwrap(),
+    );
+    let save = Save::new(&story, &[Fact::Active(DRIFT_TRIAL)], &[], 0);
+    let (listener, participant, _) = session(&installed, &story, save.loaded());
+    let request = Request {
+        participant,
+        player_index: 0,
+        progression: story.clone(),
+        action: Action::Complete {
+            objective: DRIFT_TRIAL,
+        },
+    };
+    let after = save.commit(&request);
+    let calls = listener
+        .committed_progression_calls(&story, &after, participant)
+        .unwrap();
+    let completion = calls
+        .iter()
+        .position(|c| matches!(c, HostRpc::Query(q) if q.method == 2))
+        .unwrap_or_else(|| panic!("no completion call in {calls:?}"));
+    let HostRpc::Query(done) = &calls[completion] else {
+        unreachable!()
+    };
+    let expected: Vec<HostRpc> = [(107, 0), (107, 24)]
+        .iter()
+        .map(|&(bus, ordinal)| {
+            HostRpc::Event(Fire {
+                events: Events::one(ordinal),
+                player: None,
+                target: EntityRef {
+                    ghost: done.entity,
+                    entity: bus,
+                },
+            })
+        })
+        .collect();
+    assert_eq!(&calls[calls.len() - 2..], &expected[..], "{calls:?}");
+    assert!(completion < calls.len() - 2, "{calls:?}");
+}
+
 /// The attached rows are bounded: an objective without rows or with more
 /// than the installed bound is refused, as is an oversized table.
 #[test]
