@@ -44,7 +44,9 @@ pub(super) fn order_final_standings(out: &mut Out) -> Result<(), replication::Er
 /// final states the host creates the mode's third
 /// `addsetparticipantnoevent` and deletes the results frame's set logic,
 /// awards logic and result analysis logic; the new set logic goes with the
-/// game mode.
+/// game mode. Returns whether the frame was produced: the step's calls
+/// then leave in that frame or later (`Out::follow_from`), never ahead of
+/// it (officially creation, deletions and the calls are one row).
 ///
 /// OBSERVED, official mro-easy (world seconds; proposal
 /// `specs/proposals/time-trial-end-rows-against-the-official-runs.md`):
@@ -57,24 +59,28 @@ pub(super) fn order_final_standings(out: &mut Out) -> Result<(), replication::Er
 /// game mode authors three spawners of this logic (sub-ID 7, channels 79,
 /// 80 and 81 in time_trial_027_nar); the first is the race's
 /// (`event_countdown_frame`), the second the results frame's
-/// (`event_finish_presentation`). INFERRED: the third spawner is the one
-/// this row uses (the creation record does not name its spawner). A mode
+/// (`event_finish_presentation`). OBSERVED: the creation record names its
+/// spawner, the `target_selector` of its reference to the mode. All ten
+/// time trial set logics of mro-easy: 79 at the countdown (2298, 3702,
+/// 6577, 6819), 80 at the finish (4331, 7392), 81 in the result or exit
+/// row (4445, 7421, 3166, 6606): the third spawner is this row's. A mode
 /// that authors no third spawner keeps its results logics to the
-/// departure. NOT BUILT: with an opponent still in the world the official
-/// set logic outlives the mode and goes with the opponent (3166 at
-/// 624.946); a quit creates one in its exit row (6606 at 2850.279).
+/// departure. NOT BUILT: after a race with an opponent the official set
+/// logic and the mode's telemetry logic outlive the mode (4445 and 3642
+/// deleted at 829.149, 27.3 s after mode 3640; 3166 at 624.946 after a
+/// bust); a quit creates one in its exit row (6606 at 2850.279).
 pub(super) fn result_set(
     content: &event_logic::Content,
     players: &mut Players,
     race: &mut Race,
     participant: u16,
     out: &mut Out,
-) -> Result<(), replication::Error> {
+) -> Result<bool, replication::Error> {
     if content.family() != event_logic::Family::TimeTrial {
-        return Ok(());
+        return Ok(false);
     }
     let Ok(layout) = content.logic(Owner::GameMode, names::ADD_SET, 2) else {
-        return Ok(());
+        return Ok(false);
     };
     let creation =
         content.game_mode_logic(layout, players.objects(), participant, race.game_mode, None)?;
@@ -85,12 +91,11 @@ pub(super) fn result_set(
     for logic in [Logic::AddSet(1), Logic::Outro, Logic::Awards] {
         gone.extend(race.logics.remove(&logic));
     }
-    gone.retain(|g| players.objects().get(*g).is_some());
     players.remove_entities(&gone)?;
     race.logics.insert(Logic::AddSet(2), record.id);
     out.records.push(record);
     out.deleted.extend(gone);
-    Ok(())
+    Ok(true)
 }
 
 impl PlayerListener {

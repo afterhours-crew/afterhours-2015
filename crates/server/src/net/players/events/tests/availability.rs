@@ -494,3 +494,5 @@ fn executes_evt_map_001() {
         },
     );
 }
+
+mod swap_notifications;

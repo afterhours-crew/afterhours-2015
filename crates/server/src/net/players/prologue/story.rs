@@ -152,7 +152,10 @@ impl PlayerListener {
             .persistent
             .as_deref()
             .ok_or(replication::Error::Unsupported)?;
-        progression_calls(content, before, after, &self.players, participant)
+        let (mut calls, fires) =
+            progression_calls(content, before, after, &self.players, participant)?;
+        calls.extend(fires);
+        Ok(calls)
     }
 
     pub(in crate::net) fn story_committed(
@@ -175,7 +178,7 @@ impl PlayerListener {
             return Err(replication::Error::Shape);
         }
         let event_reported = self.event_story_reported(request, &committed.loaded)?;
-        let mut calls = match &request.action {
+        let (mut calls, fires) = match &request.action {
             crate::net::items::story::Action::CompleteAndInvite { invitations, .. } => {
                 invited_completion_calls(
                     request,
@@ -193,6 +196,16 @@ impl PlayerListener {
                 request.participant,
             )?,
         };
+        // An event result's fires wait for the race's last Ending pass
+        // (`events::State::hold_completion_fires`); any other completion's
+        // close its calls.
+        let fires = if event_reported {
+            self.event_state
+                .hold_completion_fires(request.participant, fires)
+        } else {
+            fires
+        };
+        calls.extend(fires);
         let mut unlock_notifications = self.unlock_notifications.clone();
         let seen_points = self.committed_map_points(request, &committed.loaded)?;
         // A collectible completion: its notifications go first, in the
@@ -669,28 +682,33 @@ impl PlayerListener {
     }
 }
 
+/// The objective calls of a commit, and the completions' fires that follow
+/// them (`progression_call_lists`).
 fn progression_calls(
     content: &crate::progression::Content,
     before: &crate::persistent::Loaded,
     after: &crate::persistent::Loaded,
     players: &Players,
     participant: u16,
-) -> Result<Vec<HostRpc>, replication::Error> {
-    let (mut activated, completed) =
+) -> Result<(Vec<HostRpc>, Vec<HostRpc>), replication::Error> {
+    let (mut activated, completed, fires) =
         progression_call_lists(content, before, after, players, participant)?;
     activated.extend(completed);
-    Ok(activated)
+    Ok((activated, fires))
 }
 
+/// Activations, completions and the completions' fires of a commit.
+type CallLists = (Vec<HostRpc>, Vec<HostRpc>, Vec<HostRpc>);
+
 /// The objective calls of a commit: activations (method 0), then
-/// completions (method 2).
+/// completions (method 2); then the completions' mission-chapter fires.
 fn progression_call_lists(
     content: &crate::progression::Content,
     before: &crate::persistent::Loaded,
     after: &crate::persistent::Loaded,
     players: &Players,
     participant: u16,
-) -> Result<(Vec<HostRpc>, Vec<HostRpc>), replication::Error> {
+) -> Result<CallLists, replication::Error> {
     let old = content
         .catalog
         .restore(before, content.settings)
@@ -701,6 +719,7 @@ fn progression_call_lists(
         .map_err(|_| replication::Error::Shape)?;
     let mut activated = vec![];
     let mut completed = vec![];
+    let mut fires = vec![];
     for branch in [Branch::Intro, Branch::Main] {
         let blueprint = content
             .construction
@@ -744,10 +763,48 @@ fn progression_call_lists(
             }
             if !old.completed && new.completed {
                 completed.push(call(2));
+                // The mission chapter's networked rows of this completion
+                // (the objective's debug-print Hide, its result row), on
+                // the objective's own root with the completion calls. Only
+                // main-progression objectives have rows attached.
+                if let Some(rows) = content.completion_fires.get(id) {
+                    fires.extend(completion_fires(ghost, rows)?);
+                }
             }
         }
     }
-    Ok((activated, completed))
+    Ok((activated, completed, fires))
+}
+
+/// One single-row Fire, without a player, per completion row on the main
+/// progression root `ghost`, in installed order, leaving out a video
+/// mission's telemetry row: the narrative fires that row, with the
+/// participant's player index, at the client's VideoSkipped
+/// (`crate::narrative`, the mission's `skip_rows`), which the client sends
+/// with its VideoFinished. OBSERVED, official: one telemetry fire per video
+/// completion, the player variant (mro-easy 1,887.963 s `[20] player
+/// Some(3)` beside `[9] player None`; 5 of 5 in three captures). RAN
+/// (round 33c, won-crew-01-fmv): with the row also sent here, `[20]` went
+/// out twice (91.000 s from the narrative, 91.050 s with the Hide).
+fn completion_fires(
+    ghost: u16,
+    rows: &[nfs_content::logic_events::CompletionFire],
+) -> Result<Vec<HostRpc>, replication::Error> {
+    rows.iter()
+        .filter(|row| !row.telemetry)
+        .map(|row| {
+            let fire = nfs_world::logic::Fire {
+                events: nfs_world::logic::Events::one(row.ordinal),
+                player: None,
+                target: nfs_world::logic::EntityRef {
+                    ghost,
+                    entity: row.bus,
+                },
+            };
+            fire.encode().map_err(|_| replication::Error::Shape)?;
+            Ok(HostRpc::Event(fire))
+        })
+        .collect()
 }
 
 /// The world calls of a committed Delay completion that carried invitations:
@@ -762,7 +819,7 @@ fn invited_completion_calls(
     before: &crate::persistent::Loaded,
     after: &crate::persistent::Loaded,
     players: &Players,
-) -> Result<Vec<HostRpc>, replication::Error> {
+) -> Result<(Vec<HostRpc>, Vec<HostRpc>), replication::Error> {
     let messages = request
         .progression
         .messages
@@ -771,7 +828,7 @@ fn invited_completion_calls(
     if invitations.is_empty() || invitations.len() > crate::net::items::story::MAX_INVITATIONS {
         return Err(replication::Error::Bound);
     }
-    let (mut calls, completed) = progression_call_lists(
+    let (mut calls, completed, fires) = progression_call_lists(
         &request.progression,
         before,
         after,
@@ -816,7 +873,7 @@ fn invited_completion_calls(
         }
     }
     calls.extend(completed);
-    Ok(calls)
+    Ok((calls, fires))
 }
 
 #[cfg(test)]

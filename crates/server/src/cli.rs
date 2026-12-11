@@ -950,12 +950,14 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     "levels/genesis01/gameplay",
                     &scoring.categories.keys().copied().collect(),
                 );
+                let level_awards = index.level_achievements();
                 let road = nfs_server::prepared_content::roads::network(
                     &mut index,
                     runtime_cache.as_ref(),
                 );
                 let nitrous = index.nitrous_configurations()?;
                 let hides = index.progression_debug_hides();
+                let completion_fires = index.progression_completion_fires();
                 let messages = nfs_server::messages::installed(&mut index);
                 // build01's FMV invitation and the composite video mission it
                 // enables, prepared together (E1288 story-save 5.7.4/5.7.5,
@@ -1100,13 +1102,13 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     nitrous,
                     event,
                     story,
-                    hides,
+                    (hides, completion_fires),
                     (messages, garage_composite, narrative),
                     tutorials,
                     chapters,
                     collectibles,
                     activities,
-                    keepers,
+                    (keepers, level_awards),
                     (objective_delays, gated_delays, travis),
                     (objective_results, pursuit_completions),
                     (presence, pursuit),
@@ -1121,13 +1123,13 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     nitrous,
                     event,
                     story,
-                    hides,
+                    (hides, completion_fires),
                     (messages, garage_composite, narrative),
                     tutorials,
                     chapters,
                     collectibles,
                     activities,
-                    keepers,
+                    (keepers, level_awards),
                     (objective_delays, gated_delays, travis),
                     (objective_results, pursuit_completions),
                     (presence, pursuit),
@@ -1379,6 +1381,24 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                             "progression debug-print hides unavailable; objective debug prints stay as created"
                         ),
                     }
+                    match completion_fires {
+                        Ok(fires) => {
+                            if let Some(current) = progression.take() {
+                                let count = fires.len();
+                                progression = Some(Arc::new(
+                                    (*current).clone().with_completion_fires(fires)?,
+                                ));
+                                tracing::info!(
+                                    count,
+                                    "objective completion fires read from the installation"
+                                );
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            %error,
+                            "objective completion fires unavailable; a completion sends its calls only"
+                        ),
+                    }
                     match story {
                         Ok(content) => {
                             prologue = Some(Arc::new(content));
@@ -1475,6 +1495,21 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                             producer = "score keepers",
                             reason = "installed keepers unreadable or not the keeper table's",
                             "score keepers unavailable; award keeper calls stay off"
+                        ),
+                    }
+                    match level_awards {
+                        Ok(awards) => {
+                            tracing::info!(
+                                bounds = ?awards.awards,
+                                "REP level achievements read from the installation"
+                            );
+                            content = content.with_level_awards(awards);
+                        }
+                        Err(error) => tracing::error!(
+                            ?error,
+                            producer = "REP level achievement calls",
+                            reason = "installed level calculator or achievement manager unreadable",
+                            "REP level achievements unavailable; award calls stay off"
                         ),
                     }
                     match event {

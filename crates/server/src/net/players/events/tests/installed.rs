@@ -388,13 +388,27 @@ fn drive_from_countdown_at(
 /// it releases: the harness (its listener holds the queued story requests
 /// and the session state the report changed), the run and the time.
 pub(super) fn drive_to_report(
+    h: Harness,
+    run: Run,
+    now: u64,
+    frame: Delivered,
+    resumed: &mut impl FnMut(&mut Harness, u64),
+    speed: f64,
+) -> (Harness, Run, u64) {
+    let (h, run, now, _) = drive_to_report_frame(h, run, now, frame, resumed, speed);
+    (h, run, now)
+}
+
+/// `drive_to_report`, with the delivery of its last pass (the credit's
+/// commit, which ends a result without a story).
+pub(super) fn drive_to_report_frame(
     mut h: Harness,
     mut run: Run,
     mut now: u64,
     frame: Delivered,
     resumed: &mut impl FnMut(&mut Harness, u64),
     speed: f64,
-) -> (Harness, Run, u64) {
+) -> (Harness, Run, u64, Delivered) {
     let id = h.content.event().game_mode_id.clone();
     // Every family plays the countdown sequence, created stopping with the
     // human alone, and starts the route in the same frame (E1288).
@@ -544,14 +558,14 @@ pub(super) fn drive_to_report(
     // A configured storage worker commits the credit; mark it as it would.
     let batch = h.race().credit_batch.unwrap();
     h.listener.event_credit_committed(h.participant, batch);
-    step(&mut h, vec![], &mut run, &mut now);
+    let last = step(&mut h, vec![], &mut run, &mut now);
     run.story = h
         .listener
         .story_pending
         .iter()
         .map(|r| r.action.clone())
         .collect();
-    (h, run, now)
+    (h, run, now, last)
 }
 
 // Spec: AMY-RACE-001 (partly: drives installed sprint checkpoints through the server finish path; the client's position and waypoint display require the game)
@@ -1470,6 +1484,109 @@ fn latched_result_messages_leave_with_the_reported_result() {
         won.story
     );
     assert!(sent(&won.story).is_empty(), "{:?}", won.story);
+}
+
+/// The free-roam participants are created with each collision query's
+/// Boolean equal to the query's state after the host's next update: the
+/// client stores the creation bit in the byte Begin and Terminate set
+/// (TRACED 0x14433c9fe, 0x144337540, 0x14433dca0). Official mro-easy: 25 of
+/// 28 driving-style creations read 4 false, 6 false, 9 true (9 is
+/// `slamcopscoringlogic`'s query, begun by an AutoStart Delay of 0); 19 of
+/// 19 acquisition creations read 3 true (the same slam query).
+/// Proposal: specs/proposals/collision-query-creation-state.md (no approved scenario).
+#[test]
+fn the_free_roam_participants_carry_their_queries_state_after_the_next_update() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &prepared);
+    let scoring = scoring_for(&installed, &prepared);
+    let content = prepared.contents().next().unwrap().clone();
+    let mut h = harness(&world, Arc::new(content));
+    h.listener.scoring = Some(scoring);
+    h.listener
+        .open_free_roam_scoring(h.participant, 1_000)
+        .unwrap();
+    let ghost = |which: crate::scoring::Which| {
+        h.listener.scoring_state.live[&h.participant]
+            .entities
+            .iter()
+            .find(|e| e.which == which)
+            .map(|e| e.ghost)
+            .unwrap()
+    };
+    let bools = |ghost: u16| -> Vec<bool> {
+        let Some(nfs_world::replication::Initial::Entity { fields, .. }) =
+            h.listener.players.objects().get(ghost).map(|o| &o.initial)
+        else {
+            panic!("entity {ghost}");
+        };
+        fields
+            .iter()
+            .filter_map(|f| match f {
+                nfs_world::replication::entity::Initial::RpcBool { value, .. } => Some(*value),
+                _ => None,
+            })
+            .collect()
+    };
+    let driving = ghost(crate::scoring::Which::Scoring);
+    let acquisition = ghost(crate::scoring::Which::Acquisition);
+    assert_eq!(bools(driving), [false, false, true], "selectors 4, 6, 9");
+    assert_eq!(bools(acquisition), [true], "selector 3");
+}
+
+/// The slam query's Begin that the next update fires (its AutoStart Delay of
+/// 0) is not sent: the creation already shows the query querying. Official
+/// mro-easy: no `s9 m1` after any of 28 driving-style creations.
+/// Proposal: specs/proposals/collision-query-creation-state.md (no approved scenario).
+#[test]
+fn the_free_roam_participants_first_update_begin_is_not_sent() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &prepared);
+    let scoring = scoring_for(&installed, &prepared);
+    let content = prepared.contents().next().unwrap().clone();
+    let mut h = harness(&world, Arc::new(content));
+    h.listener.scoring = Some(scoring);
+    h.listener
+        .open_free_roam_scoring(h.participant, 1_000)
+        .unwrap();
+    let queued = h.listener.outbound.rpcs.len();
+    h.listener
+        .step_free_roam_zero_delays(h.participant, 1_050)
+        .unwrap();
+    let live = &h.listener.scoring_state.live[&h.participant];
+    let ghosts: Vec<u16> = live.entities.iter().map(|e| e.ghost).collect();
+    // The delay fired: each slam query is querying on the host now.
+    let begun: Vec<(crate::scoring::Which, Option<bool>)> = live
+        .entities
+        .iter()
+        .flat_map(|e| {
+            e.session
+                .first_update_begins()
+                .into_iter()
+                .map(move |node| (e.which, e.session.collision_querying(node)))
+        })
+        .collect();
+    assert_eq!(
+        begun,
+        [
+            (crate::scoring::Which::Acquisition, Some(true)),
+            (crate::scoring::Which::Scoring, Some(true)),
+        ]
+    );
+    let calls: Vec<_> = h
+        .listener
+        .outbound
+        .rpcs
+        .iter()
+        .skip(queued)
+        .filter(|rpc| matches!(rpc, HostRpc::Query(c) if ghosts.contains(&c.entity)))
+        .collect();
+    assert!(calls.is_empty(), "{calls:?}");
 }
 
 /// The event start retires the free-roam driving-style participant in the
@@ -2865,21 +2982,26 @@ fn executes_evt_drf_002() {
 }
 
 mod busted_in_event;
+mod completion_fires;
 mod crew01;
 mod crew01_session;
 mod dragrace01_announce;
 mod dragrace01_session;
 mod drift_trial_opponent_order;
 mod drift_trial_order;
+mod drift_trial_start_order;
 mod level_unlock_order;
 mod ordinary_story_category;
 mod outlaw02_tail;
+mod pursuit_instance_mode;
 mod speed01;
 mod speed01_fork_session;
 mod speed01_session;
 mod speed_matching;
+mod start_area_swap_order;
 mod story_session;
 mod style01;
 mod thread_past_items;
+mod time_trial_result_frame;
 mod time_trial_result_set;
 mod trial_position;

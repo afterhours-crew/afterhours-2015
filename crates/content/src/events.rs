@@ -30,6 +30,7 @@ pub mod awards;
 pub mod bounds;
 pub mod discovery;
 pub mod drag;
+pub mod instance_mode;
 pub mod intro;
 mod invitations;
 pub mod lifecycle;
@@ -311,6 +312,11 @@ pub struct Event {
     /// neither links the start area.
     #[serde(default)]
     pub pursuit_instance: Option<crate::pursuit::instance::EventInstance>,
+    /// The pursuit instance game mode the start area's instance launcher
+    /// launches beside the event's own mode (`instance_mode`); None when no
+    /// `instancegamemodelauncher` links the start area.
+    #[serde(default)]
+    pub instance_mode: Option<instance_mode::InstanceMode>,
 }
 
 /// The Events scene's invitation-availability output. Its threshold is authored
@@ -824,6 +830,10 @@ impl AssetIndex {
             let r = self.reference(&scene_name, &blueprint)?;
             scene_registries.push((scene_name, blueprint, scene_bundle, scene_catalog, r));
         }
+        // The scene's instance launchers and the instance mode's registry
+        // reference, before the graph borrows the assets.
+        let instance_launchers = self.instance_launcher_links(&scene)?;
+        let instance_registry = self.reference(&bundle_scene, instance_mode::MODE).ok();
         phase("registries");
         let mut graph = Graph::new(&mut self.assets);
         let mut scenes = SceneLookup {
@@ -1610,6 +1620,27 @@ impl AssetIndex {
         let drag = (gm_name == drag::MODE)
             .then(|| drag::extract(&mut graph, &gm_fields, &gm_index, &gm_binding, &gm_spawners))
             .transpose()?;
+        let instance_mode = {
+            let mut linked = instance_launchers
+                .iter()
+                .filter(|(_, area)| *area == instance)
+                .map(|(launcher, _)| launcher);
+            match (linked.next(), linked.next()) {
+                (None, _) => None,
+                (Some(reference), None) => instance_mode::extract(
+                    &mut graph,
+                    &mut scenes,
+                    &rules,
+                    &scene_nodes,
+                    scene_content_key,
+                    reference,
+                    game_mode.root_bindings,
+                    game_mode.layout.sub_id,
+                    instance_registry.map(|r| (bundle, catalog.as_slice(), r)),
+                )?,
+                (Some(_), Some(_)) => return Err(bad("pursuit instance count")),
+            }
+        };
         drop(graph);
         let pursuit_instance = self.pursuit_event_instance(&scene, &instance)?;
         phase("pursuit_instance");
@@ -1640,6 +1671,7 @@ impl AssetIndex {
             dnf_timeout,
             drag,
             pursuit_instance,
+            instance_mode,
         })
     }
     /// The SpeedWall category of a game-mode ID: the `CategoryName` of the SpeedWall

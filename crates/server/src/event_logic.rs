@@ -64,6 +64,8 @@ pub const TELEMETRY_START_ENTITY: u32 = 1;
 
 pub mod availability;
 pub mod catalog;
+mod instance_mode;
+pub use instance_mode::InstanceState;
 pub mod lifecycle;
 pub mod request;
 
@@ -1292,6 +1294,7 @@ impl Content {
         layouts.extend(event.sequences.iter().map(|s| &s.layout));
         layouts.extend(event.scene_logics.iter().map(|s| &s.layout));
         layouts.extend(&event.linked_logics);
+        layouts.extend(event.instance_mode.as_ref().map(|m| &m.layout));
         let mut catalogs: BTreeMap<u16, &Vec<(u32, u32)>> = BTreeMap::new();
         let mut profiles = BTreeMap::new();
         for layout in &layouts {

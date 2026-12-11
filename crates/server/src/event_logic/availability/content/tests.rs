@@ -212,6 +212,83 @@ pub(crate) fn gated_fixture(event: &crate::event_logic::Content) -> Arc<Content>
     Arc::new(Content::new(source, &known()).unwrap())
 }
 
+/// Constructed definition of an ordinary event and its narrative variant on
+/// one scene, for the real listener's start-area swap (#409, round 33).
+/// Each roster entry lists the event's own notifications and then one map
+/// notification (the given serializer), the shape READ from the installed
+/// roster (`installed::start_area_swap_order`). The ordinary event's
+/// notifications are on while the story condition is false, the narrative
+/// event's while it is true; each event is offered while its own
+/// notifications are on. A notification both entries list is the ordinary
+/// event's (its membership and visibility).
+pub(crate) fn swap_fixture(
+    ordinary: (&crate::event_logic::Content, usize),
+    narrative: (&crate::event_logic::Content, usize),
+) -> Arc<Content> {
+    let mut source = source();
+    let manager = Identity {
+        asset: "constructed/manager".into(),
+        index: 3,
+        instances: vec![],
+    };
+    let mut entries = Vec::new();
+    let mut memberships: BTreeMap<Endpoint, Program> = BTreeMap::new();
+    let mut start_volumes = BTreeMap::new();
+    let mut visibility = BTreeMap::new();
+    for ((content, map), story) in [(ordinary, false), (narrative, true)] {
+        let e = content.event();
+        let site = |serializer| Endpoint {
+            scene_key: e.scene_content_key,
+            serializer,
+        };
+        let notifications: Vec<Endpoint> = e
+            .area_notifications
+            .iter()
+            .chain(&e.scene_notifications)
+            .copied()
+            .chain([map])
+            .map(site)
+            .collect();
+        let combine = if story { "Intersection" } else { "Difference" };
+        let membership = program(json!([
+            {"Fact":{"Player":manager}}, {"Fact":{"Boolean":"story"}},
+            {"Combine":[combine,0,1]}
+        ]));
+        let mut own = BTreeMap::new();
+        for &notification in &notifications {
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                memberships.entry(notification)
+            {
+                slot.insert(membership.clone());
+                own.insert(notification, true);
+            }
+        }
+        visibility.insert(e.game_mode_id.clone(), Visibility { conditions: own });
+        start_volumes.insert(
+            site(e.start_volume),
+            program(json!([{"Fact":{"Player":manager}}])),
+        );
+        entries.push(Entry {
+            id: e.game_mode_id.clone(),
+            scene: e.scene.clone(),
+            game_mode: e.game_mode.layout.blueprint.clone(),
+            volume: site(e.start_volume),
+            notifications,
+        });
+    }
+    source.availability.entries = entries;
+    source.availability.start_volumes = start_volumes;
+    source.availability.memberships = memberships
+        .into_iter()
+        .map(|(notification, program)| Binding {
+            notification,
+            program,
+        })
+        .collect();
+    source.availability.visibility = visibility;
+    Arc::new(Content::new(source, &known()).unwrap())
+}
+
 pub(crate) fn level_fixture(event: &crate::event_logic::Content) -> Arc<Content> {
     use nfs_content::events::discovery::integers::Store;
     let base = gated_fixture(event);

@@ -15,6 +15,7 @@
 //!
 //! The library is synchronous and owns no runtime: a server or launcher calls
 //! it before starting, or from a blocking worker.
+pub mod achievements;
 pub mod ai;
 pub mod assets;
 pub mod builds;
@@ -74,7 +75,7 @@ pub const FORMAT: &str = "nfs-install-content";
 pub const VERSION: u64 = 1;
 /// Increment whenever a builder's output for an unchanged installation changes,
 /// so existing cache entries are rebuilt.
-pub const BUILDER_REVISION: u64 = 48;
+pub const BUILDER_REVISION: u64 = 49;
 /// Executable file name relative to the installation root.
 pub const EXECUTABLE: &str = "NFS16.exe";
 

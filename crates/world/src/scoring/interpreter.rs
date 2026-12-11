@@ -525,6 +525,50 @@ impl Session {
         self.state.store.read(port)
     }
 
+    /// Whether collision query `node` is querying now (after commit); None
+    /// when the node is not a collision query of this program.
+    pub fn collision_querying(&self, node: u16) -> Option<bool> {
+        self.state
+            .collisions
+            .get(&node)
+            .map(collision::Node::querying)
+    }
+
+    /// The collision queries whose Begin an AutoStart Delay of 0 seconds or
+    /// less fires: the startup schedules it and it runs at the host's next
+    /// update (`slamcopscoringlogic` Delay #1: Delay 0.0, AutoStart, RunOnce,
+    /// OUT to the query's BEGIN).
+    pub fn first_update_begins(&self) -> std::collections::BTreeSet<u16> {
+        self.program
+            .connections
+            .iter()
+            .filter(|c| {
+                c.target.event == collision::BEGIN
+                    && c.source.event == delay::OUT
+                    && self.state.collisions.contains_key(&c.target.node)
+                    && matches!(
+                        self.program.nodes.get(usize::from(c.source.node)).map(|n| &n.behavior),
+                        Some(Behavior::Delay(d)) if d.auto_start
+                    )
+                    && {
+                        // As the delay resolves its input: the bound value,
+                        // else the authored default.
+                        let port = Port {
+                            node: c.source.node,
+                            field: delay::DELAY,
+                        };
+                        let value = match self.state.store.read(port) {
+                            Ok(Some(value)) => Ok(Some(value)),
+                            Ok(None) | Err(Error::MissingInput) => self.program.default(port),
+                            Err(error) => Err(error),
+                        };
+                        matches!(value, Ok(Some(Value::Float(v))) if v <= 0.0)
+                    }
+            })
+            .map(|c| c.target.node)
+            .collect()
+    }
+
     /// The IsDrifting value the first created NosBuildup observer's
     /// DRIFTING input holds now (`drivingdataacquisition`: prefab #1's
     /// SimpleDriftScoringLogic IsDrifting into NosBuildup #10 .Drifting,

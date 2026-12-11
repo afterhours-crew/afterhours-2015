@@ -19,6 +19,8 @@ pub struct Catalog {
     events: BTreeMap<u32, Arc<Content>>,
     starts: BTreeMap<Endpoint, u32>,
     discovery: BTreeSet<Endpoint>,
+    /// Each event's own map notifications (its roster entry), by record ID.
+    notifications: BTreeMap<u32, Vec<Endpoint>>,
     availability: Option<Arc<super::availability::Content>>,
 }
 
@@ -49,6 +51,7 @@ impl Catalog {
         }
         let mut events = BTreeMap::new();
         let mut starts = BTreeMap::new();
+        let mut notifications = BTreeMap::new();
         for content in contents {
             let event = content.event();
             let entry = identities
@@ -67,11 +70,13 @@ impl Catalog {
             {
                 return Err(Error::DuplicateObject);
             }
+            notifications.insert(id, entry.notifications.clone());
         }
         Ok(Self {
             events,
             starts,
             discovery,
+            notifications,
             availability: None,
         })
     }
@@ -152,6 +157,11 @@ impl Catalog {
     pub fn discovery_notifications(&self) -> &BTreeSet<Endpoint> {
         &self.discovery
     }
+    /// The map notifications of one event's own roster entry (none for an
+    /// event prepared without a roster).
+    pub fn notifications(&self, id: u32) -> &[Endpoint] {
+        self.notifications.get(&id).map_or(&[], Vec::as_slice)
+    }
 }
 
 /// Preserve the single-event adapter for isolated/reference callers. It has
@@ -167,6 +177,7 @@ impl From<Content> for Catalog {
             discovery: content.discovery_notifications().clone(),
             starts: BTreeMap::from([(endpoint, id)]),
             events: BTreeMap::from([(id, Arc::new(content))]),
+            notifications: BTreeMap::new(),
             availability: None,
         }
     }
