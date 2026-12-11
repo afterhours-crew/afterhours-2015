@@ -342,7 +342,11 @@ fn a_build02_time_attack_lapless_human_places_after_lapped_opponents_and_the_ord
         let analysis = t.h.race().logics[&Logic::Outro];
         let fields = i32_fields(&delivered, analysis);
         let cash = t.h.content.rewards_for_finish(finish).unwrap().cash;
-        assert_eq!((fields[3], fields[4]), (Some(finish.position), Some(cash)), "{id}");
+        assert_eq!(
+            (fields[3], fields[4]),
+            (Some(finish.position), Some(cash)),
+            "{id}"
+        );
     }
 }
 
