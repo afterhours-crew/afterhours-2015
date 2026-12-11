@@ -225,6 +225,20 @@ async fn world_host_handshakes_syncs_publishes_the_proof_and_closes() {
     assert_eq!(world["persona_id"], (0x1000_0007u64).to_string());
     assert_eq!(world["drivers"], serde_json::json!([]));
     assert_eq!(world["traffic_ring"], serde_json::Value::Null);
+    // Proposal peer-clients-share-actions rule 1 (a draft, no spec ID yet):
+    // the running world host takes what the other seated connection's player
+    // did (this world has no garage, so the livery itself sends nothing).
+    other.publish([nfs_server::peers::Action::Livery {
+        persona: 0x2000_0009,
+        key: b"BakedLivery_0X0".to_vec(),
+    }]);
+    timeout(Duration::from_secs(5), async {
+        while hub.waiting(3) != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the running host takes the other player's action within 5 s");
 
     client.send(&game.close(host_index)).await.unwrap();
     timeout(Duration::from_secs(5), task)

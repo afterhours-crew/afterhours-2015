@@ -70,3 +70,6 @@ persona (one deployment identity) pass nothing to each other by the draft's own-
 - `net::players::deployment_tests::a_connections_livery_report_and_its_leave_reach_the_other_connection_through_the_hub`
 - `net::players::deployment_tests::garage_livery_cache_update_uses_owned_scene_and_reliable_reply_queue`
   (each accepted report once, the repeat and the refused frame add none)
+- `tests/world_endpoint.rs` `world_host_handshakes_syncs_publishes_the_proof_and_closes` (the running
+  world host takes what another seated connection published, and that connection is told of the leave
+  once)

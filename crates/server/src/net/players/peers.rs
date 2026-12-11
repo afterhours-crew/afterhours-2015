@@ -11,11 +11,12 @@ use nfs_world::game_mode::Arguments;
 use nfs_world::participants::HostRpc;
 
 impl PlayerListener {
-    /// RECORDED INPUT of a replay: other players' actions since the last
-    /// pass. Each becomes this connection's calls, queued now and sent with
-    /// the next flush; the returned count covers every action given so far.
-    /// Reached only through `net::WorldIo::recorded_peer_actions`, which the
-    /// live socket never answers.
+    /// Other players' actions since the last pass: RECORDED INPUT of a
+    /// replay (`net::WorldIo::recorded_peer_actions`, which the live socket
+    /// never answers), or what the other connections seated at this server's
+    /// hub published (`exchange_with_peers`). Each becomes this connection's
+    /// calls, queued now and sent with the next flush; the returned count
+    /// covers every action given so far.
     pub(in crate::net) fn apply_peer_actions(&mut self, actions: Vec<Action>) -> Tally {
         for action in actions {
             match action {

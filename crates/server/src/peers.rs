@@ -145,7 +145,7 @@ pub struct Hub {
 
 impl Hub {
     /// Seats `connection` (player `persona`) until the returned seat drops;
-    /// the drop tells the others that player left (rule 3: its persona with
+    /// the drop tells the others that player left (rule 2: its persona with
     /// an empty key).
     pub fn seat(&self, connection: u32, persona: u64) -> Seat {
         self.inboxes().entry(connection).or_default();
@@ -154,6 +154,12 @@ impl Hub {
             connection,
             persona,
         }
+    }
+
+    /// How many other players' actions wait for `connection` that it has
+    /// not taken yet (none when it is not seated).
+    pub fn waiting(&self, connection: u32) -> usize {
+        self.inboxes().get(&connection).map_or(0, Vec::len)
     }
 
     fn inboxes(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<u32, Vec<Action>>> {
@@ -233,7 +239,14 @@ mod tests {
         let c = hub.seat(3, 7);
         b.publish([livery_of(855_928_882, b"BakedLivery_0X0")]);
         assert!(b.take().is_empty(), "a connection never hears itself");
+        assert_eq!((hub.waiting(1), hub.waiting(2), hub.waiting(3)), (1, 0, 1));
+        assert_eq!(
+            hub.waiting(4),
+            0,
+            "nothing waits for a connection not seated"
+        );
         assert_eq!(a.take(), [livery_of(855_928_882, b"BakedLivery_0X0")]);
+        assert_eq!(hub.waiting(1), 0);
         assert_eq!(c.take(), [livery_of(855_928_882, b"BakedLivery_0X0")]);
         assert!(a.take().is_empty(), "each action is taken once");
         let event = Action::Event {
