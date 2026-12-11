@@ -140,10 +140,6 @@ impl PlayerListener {
             .event_time
             .ok_or(replication::Error::Shape)?;
         let best = race.laps.best_ms(participant);
-        // The timer ends the human's race: its DNF deadline goes with it
-        // (the drift contest's runs to the timer; a time attack's must not
-        // fire into the results).
-        race.deadline = None;
         tracing::info!(
             participant,
             best_lap_ms = ?best,
