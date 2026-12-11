@@ -308,9 +308,13 @@ is made, the tests name the proposal):
   regression design in the research workspace `cache/scratch/post-prologue/r37/release/DESIGN.md`.
   BUILT on lane release (round 37c), pending a decision on the scenarios: for a finish (the
   outro's end) or a Leave choice of a non-drag event while the racer's pursuit is live, the
-  cooldown and the presence wait, and the frame of our pursuit end row's plb deletion creates the
-  cooldown and deletes the presence (the "same row" form, 4 of 7 official rows; the 98-402 ms
-  early form has no traced trigger and is not built). The Speedwall progress is now handed over
+  cooldown and the presence wait, and our pursuit end row that deletes the plb also creates the
+  cooldown and deletes the presence, in one host frame (the "same row" form, 4 of 7 official rows;
+  the 98-402 ms early form has no traced trigger and is not built). Measured on the account case
+  after the change: row 13278 at 239.550 creates cooldown 548 and deletes presence 327 and plb 491;
+  the escape mode is deleted at 239.800 as before. A first build released from a second event pass
+  as its own section and the plb went one host frame later (239.600), which is why the world-loop
+  test checks that the three changes share one queued frame. The Speedwall progress is now handed over
   with the outro end's section itself, not found by the cooldown, so it stays at the outro's end.
   CONSTRUCTED, local policy: a held release whose pursuit ends without that end row (the lane
   disabled, the mode deleted first) goes in the next full event pass; a failed event state or a
