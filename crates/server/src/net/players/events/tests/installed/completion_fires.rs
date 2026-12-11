@@ -44,6 +44,9 @@ fn the_installed_completions_fire_the_official_rows_in_the_official_order() {
         return;
     };
     let fires = installed.index.progression_completion_fires().unwrap();
+    // READ, installed: 127 objectives of the main progression carry rows; an
+    // objective with more than one completing source carries none.
+    assert_eq!(fires.len(), 127);
     let rows = |objective: u64| fires.get(&objective).cloned().unwrap_or_default();
     for (objective, official) in [
         (DRIFT_TRIAL, vec![(107, 0), (107, 24)]),

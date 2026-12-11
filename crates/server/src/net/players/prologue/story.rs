@@ -747,8 +747,9 @@ fn progression_call_lists(
                 completed.push(call(2));
                 // The mission chapter's networked rows of this completion
                 // (the objective's debug-print Hide, its result row), on
-                // the main progression root with the completion calls.
-                if let (Branch::Main, Some(rows)) = (branch, content.completion_fires.get(id)) {
+                // the objective's own root with the completion calls. Only
+                // main-progression objectives have rows attached.
+                if let Some(rows) = content.completion_fires.get(id) {
                     fires.extend(crate::net::players::debug_hide_fires(ghost, rows)?);
                 }
             }
