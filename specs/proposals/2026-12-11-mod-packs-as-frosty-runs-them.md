@@ -6,9 +6,8 @@ Status: PROPOSAL (awaiting owner approval). Changes
 Frosty Mod Manager's own source was compared with what `--mod-pack` does.
 Two differences are fixed in code with this proposal (LCH-MOD-006 changed,
 LCH-MOD-010 and LCH-MOD-011 new), because they let the game start from a
-broken or stale pack. Two more change what a modded start does to files and
-arguments; they need the owner's decision before anything is built
-(LCH-MOD-012 and LCH-MOD-013).
+broken or stale pack. Two more would change what a modded start does to files and
+arguments (LCH-MOD-012 and LCH-MOD-013); they are not taken up for now.
 
 ## Evidence
 
@@ -73,7 +72,12 @@ The launcher shows the same: a pack without `mods.json` is "Build not
 finished", one whose `head` differs or cannot be read is "Built for an
 earlier game version", and neither can be played.
 
-## For the owner's decision (not built)
+## Not now (decided 2026-12-11)
+
+Neither of the two below is built or planned for now: a modded start keeps
+passing only `-dataPath` and the pack's full path, and copies no `user.cfg`.
+They stay here as the record of what Frosty Mod Manager does, for when
+this is taken up again.
 
 ```gherkin
   @LCH-MOD-012
@@ -104,6 +108,4 @@ argument checked); (b) the server reads Frosty's settings itself; (c) keep
 only `-dataPath`, as now: a player's Frosty arguments are then not used when
 the game is started from Afterhours.
 
-Recommendation: LCH-MOD-012 (a), since playing with mods should keep the
-player's settings; LCH-MOD-013 (a) or (c), (a) keeping Frosty's settings
-file read only by the desktop launcher, which reads it already.
+Decided for now: LCH-MOD-012 (b) and LCH-MOD-013 (c).
