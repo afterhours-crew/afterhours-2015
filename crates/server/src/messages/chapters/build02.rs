@@ -35,8 +35,17 @@
 //! of `Obj01b Circuit Race` is prepared as a Time Attack ([`OBJ01B_EVENT`];
 //! official host object 6413 created at flow 9 row 74661, tracking row
 //! 75383, result analysis row 85283; `event_logic::Family::TimeAttack`).
-//! Not built: its `messagefork_top2ornot` feedback
-//! `build_02_obj01b_pho_feedback_01` (flat 624, row 85856, read 86600).
+//! Its `messagefork_top2ornot` feedback needs no sender here: the
+//! production result readers select it from the installed result rule.
+//! First or second place completes `Obj01b Circuit Race` and adds
+//! `build_02_obj01b_pho_feedback_01` (flat 624; OBSERVED official row
+//! 85856, read 86600, with the ignition offer `0d33c208` 250/162 in the
+//! same row). RAN, story case `won-build02-time-attack-014-nar-challenger`
+//! (#409 round 37): first place, flat 624 and the 82-byte ignition offer
+//! in the same 50 ms step, 9.65 s after the result analysis (official
+//! 10.594 s). Third or fourth place selects the retry flat 974 and keeps
+//! the objective active (READ, installed categories; not replayed); the
+//! ordinary `timeattack_014` sends no story feedback.
 use super::Chapter;
 
 const NAME: &str = "gameplay/progression/missionchapters/build02";
