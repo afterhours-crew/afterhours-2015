@@ -1734,3 +1734,121 @@ fn executes_evt_ai_002() {
         },
     );
 }
+
+/// The sections a world-loop tick queues when the client's intro completion
+/// arrives with a coalesced scoring update waiting (an update of object 7,
+/// no creation), the periodic flush due (`due`) or not; the race's
+/// countdown sequence; and the sections of the next tick (3.15 s), which has
+/// no event frame.
+fn countdown_tick_sections(due: bool) -> (Vec<Section>, u16, Vec<Section>) {
+    use nfs_world::replication::{Record, Update, player_view};
+    let mut h = harness();
+    h.content = Arc::new(fixture::content());
+    h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
+    start(&mut h);
+    h.run(2100, vec![]);
+    let intro = h.race().sequence.unwrap().1;
+    h.run(3000, vec![logic(INTRO_READY, intro)]);
+    h.listener.scoring = Some(Arc::new(crate::scoring::tests::content()));
+    h.listener.scoring_state.dirty.insert(
+        7,
+        Record {
+            id: 7,
+            initial: None,
+            update: Update::PlayerView(player_view::Update {
+                base: None,
+                view: None,
+            }),
+        },
+    );
+    h.listener.scoring_state.last_flush_ms = if due { 0 } else { 3_050 };
+    h.listener.event_state.inputs.push_back(h.completed(intro));
+    let (mut host, _) = crate::net::players::test_wire::session_with_world(&h.listener);
+    let mut timing = crate::net::loop_timing::Timing::new(
+        std::time::Duration::from_millis(50),
+        std::time::Instant::now(),
+    );
+    assert!(
+        crate::net::world_ticks(&mut h.listener, &mut host, &mut timing, 3_100, 1).is_ok(),
+        "the world loop's tick runs"
+    );
+    let countdown = h.race().sequence.unwrap().1;
+    assert_ne!(
+        countdown, intro,
+        "the intro completion started the countdown"
+    );
+    let first = queued_frames(&mut h.listener);
+    h.listener.outbound.rpcs.drain(..).for_each(drop);
+    assert!(
+        crate::net::world_ticks(&mut h.listener, &mut host, &mut timing, 3_150, 1).is_ok(),
+        "the next tick runs"
+    );
+    (first, countdown, queued_frames(&mut h.listener))
+}
+
+/// The listener's queued sections and entries (an entry's section with its
+/// calls) in production order: one item is one host frame.
+fn queued_frames(listener: &mut PlayerListener) -> Vec<Section> {
+    let outbound = &mut listener.outbound;
+    let mut frames: Vec<_> = outbound
+        .sections
+        .stamps()
+        .into_iter()
+        .zip(outbound.sections.drain(..))
+        .chain(
+            outbound
+                .entries
+                .stamps()
+                .into_iter()
+                .zip(outbound.entries.drain(..).map(|(section, _)| section)),
+        )
+        .collect();
+    frames.sort_by_key(|(stamp, _)| *stamp);
+    frames.into_iter().map(|(_, section)| section).collect()
+}
+
+/// A race's countdown frame leaves in the first host frame after its tick
+/// whether or not a periodic scoring flush is due in that tick: the flush
+/// queues behind it (one queued section is one host frame). In the round 37
+/// join2 regression the second Touge 014 race's countdown frame (272.700 s)
+/// met a due free-roam acquisition update (ghost 250), which took the
+/// 272.750 s frame; the countdown creation left at 272.800 s and the race
+/// clock at 272.850 s, 50 ms later than in the first race, and the case
+/// banked 4,046 Style REP for its expected 4,044 (OBSERVED, join2 decode).
+/// The times here are CONSTRUCTED; the rule that a periodic flush yields to
+/// a queued section is the E923 one (`flush_scoring`).
+// Proposal: specs/proposals/race-start-frame-ahead-of-a-periodic-scoring-flush.md (no scenario states this yet; story case won-touge-014-twice)
+#[test]
+fn a_periodic_scoring_flush_due_in_the_countdown_frames_tick_queues_behind_that_frame() {
+    for due in [false, true] {
+        let (sections, countdown, next) = countdown_tick_sections(due);
+        let frame = sections
+            .iter()
+            .position(|s| {
+                s.records
+                    .iter()
+                    .any(|r| r.id == countdown && r.initial.is_some())
+            })
+            .unwrap_or_else(|| panic!("the countdown's creation is queued (due {due})"));
+        assert_eq!(
+            frame, 0,
+            "the countdown frame is the tick's first section (scoring flush due: {due})"
+        );
+        let scoring = sections
+            .iter()
+            .position(|s| s.records.iter().any(|r| r.id == 7 && r.initial.is_none()));
+        assert!(
+            scoring.is_none_or(|i| i > frame),
+            "the scoring update does not go ahead of the countdown frame (due {due})"
+        );
+        // It is not lost: with the queue empty and the interval passed it
+        // leaves in the next tick that queues no event frame.
+        if scoring.is_none() {
+            assert!(
+                next.iter()
+                    .any(|s| s.records.iter().any(|r| r.id == 7 && r.initial.is_none())),
+                "the scoring update is flushed in the next tick (due {due})"
+            );
+        }
+    }
+}

@@ -344,6 +344,13 @@ pub(super) struct State {
     pub dirty: BTreeMap<u16, Record>,
     pub dirty_deleted: Vec<u16>,
     pub last_flush_ms: u64,
+    /// The world tick's scoring pass is running ahead of its event step: a
+    /// periodic flush waits for `flush_deferred_scoring` after that step
+    /// (`net::world_ticks`), so it queues behind the step's frame instead
+    /// of taking the frame's host packet.
+    pub periodic_after_events: bool,
+    /// A periodic flush the scoring pass reached while it waited.
+    pub periodic_deferred: bool,
     /// Log every synchronized change (`NFS_SCORING_TRACE`), not only flags.
     pub trace: bool,
     /// Owned nitrous fuel per world car (E920), ticked with the car's reports.
@@ -1998,6 +2005,10 @@ impl PlayerListener {
         let structural = !state.dirty_deleted.is_empty()
             || state.dirty.values().any(|record| record.initial.is_some());
         let force = force || structural;
+        if !force && state.periodic_after_events {
+            state.periodic_deferred = true;
+            return;
+        }
         if !force
             && (!self.outbound.sections.is_empty()
                 || self.session_backlog > 0
@@ -2009,6 +2020,31 @@ impl PlayerListener {
         let deleted = std::mem::take(&mut state.dirty_deleted);
         state.last_flush_ms = now_ms;
         self.outbound.push_section(packed(records, deleted));
+    }
+
+    /// A world tick's scoring pass runs before its event step
+    /// (`net::world_ticks`). Until `flush_deferred_scoring`, its periodic
+    /// flush waits; forced and structural flushes do not. Otherwise a
+    /// coalesced periodic update (free-roam acquisition values) queued
+    /// first takes the tick's host frame and the event frame computed in
+    /// the same tick leaves one tick later: in join2 won-touge-014-twice
+    /// the second race's countdown creation and race clock went out at
+    /// 272.800 / 272.850 s for a countdown frame at 272.700 s (normally
+    /// +50 / +100 ms; OBSERVED, round 37 touge lane). The E923 rule (a
+    /// periodic flush yields to queued sections) is the one this keeps;
+    /// that the official host sends a race's countdown frame ahead of a
+    /// periodic scoring update of the same tick is INFERRED, not traced.
+    pub(in crate::net) fn defer_periodic_scoring_flush(&mut self) {
+        self.scoring_state.periodic_after_events = true;
+    }
+
+    /// The tick's periodic scoring flush, after its event step: it yields
+    /// to the step's queued frame like to any other queued section.
+    pub(in crate::net) fn flush_deferred_scoring(&mut self, now_ms: u64) {
+        self.scoring_state.periodic_after_events = false;
+        if std::mem::take(&mut self.scoring_state.periodic_deferred) {
+            self.flush_scoring(now_ms, false);
+        }
     }
 
     /// Flush the held records with the committed REP fields, then the held

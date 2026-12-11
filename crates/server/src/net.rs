@@ -1156,6 +1156,9 @@ fn world_ticks(
             );
         }
         timing.record(loop_timing::Stage::Rivals, Instant::now());
+        // The periodic scoring flush goes after the event step, behind its
+        // frame (`PlayerListener::defer_periodic_scoring_flush`).
+        listener.defer_periodic_scoring_flush();
         if let Err(error) = listener.advance_scoring(tick) {
             // Scoring is best effort: a fault disables it for this session
             // and never closes the world host.
@@ -1169,6 +1172,7 @@ fn world_ticks(
         timing.record(loop_timing::Stage::Scoring, Instant::now());
         listener.replication_origin_ms = host.application().and_then(|a| a.origin_ms());
         events_pass(listener, tick, connection, false)?;
+        listener.flush_deferred_scoring(tick);
         timing.record(loop_timing::Stage::Events, Instant::now());
         if let Err(error) = listener.advance_pursuit(tick) {
             warn!(
