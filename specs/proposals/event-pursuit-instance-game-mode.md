@@ -179,3 +179,18 @@ Feature: An event's pursuit instance game mode
   `00000`; READ proposal `time-trial-end-rows-against-the-official-runs.md`, point 6).
 - A host deletion 2 s after the end calls when the client never leaves the mode is local policy,
   not an official row.
+- The client's root `m0` on the instance mode in the story cases: the replay client answers only the
+  modes it knows, so in won-time-trial-020-nar (RAN on this branch, 11 December) the mode is deleted
+  by that fallback 2.000 s after its end row (official: the client's leave 0.045 s and the deletion
+  0.199 s after it). Decision d15's recorded input (the replay client sends the recorded call) is not
+  built.
+- The cooldown's place against a live pursuit. OBSERVED (mro-easy): the racer's
+  `participantincooldownlogic` is created in the row of the pursuit mode's end (3053.381) and
+  deleted 10 s later, so the instance mode's end row (3054.381) lies inside the event's comparison
+  window. Ours creates the cooldown at the event's end while the pursuit lives (won-time-trial-020-nar:
+  pursuit mode deleted 239.700, cooldown deleted 237.250), so our end row (240.500, 0.800 s after the
+  pursuit mode's deletion as officially 0.801 s) falls after the window. What makes the host wait for
+  the pursuit is not traced; the instance mode's end calls do not depend on it.
+- The release row comes 0.400 s after the client's leave of the event mode and the event mode's
+  deletion 0.500 s after it (official 0.058 s and 0.159 s); that pacing is the existing departure
+  path's and is not changed here.
