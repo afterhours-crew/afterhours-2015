@@ -460,7 +460,10 @@ impl State {
     /// release follows the STARTUP Leave and precedes the Gameplay call
     /// (the world activation pass runs after the pursuit pass); a finished
     /// or abandoned course is released at the leave. Both differences are
-    /// open in proposal `restart-mode-deletion-follows-the-leave.md`.
+    /// open in proposal `restart-mode-deletion-follows-the-leave.md`. The
+    /// Leave anchor is INFERRED from the Restart's rows alone: the abandon's
+    /// rows have no Leave and fit only a release with the mode's deferred
+    /// teardown (the proposal's two readings; the second is not built).
     pub(super) fn roadblock_course(&self, participant: u16) -> Option<(u16, u32)> {
         if let Some(race) = self.entries.get(&participant).and_then(|e| e.race.as_ref()) {
             return race.started.then_some((race.game_mode, race.event_id));
