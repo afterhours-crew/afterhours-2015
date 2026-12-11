@@ -99,9 +99,11 @@ emitted Actor record; a cop outside an instance; a bust and a surrender with an 
 - The list comes in the code 3's own update for every car. Officially car 7287's list is
   empty in that row and the patrol pair follows one row (0.100 s) later; what decides the
   emptied row is not known (1 of 3).
-- The wander pair is queued in the pass that deletes the pursuit's mode. Officially (car 7067)
-  the wander pair comes 0.199 s before the mode's deletion, in the row after the escape's REP
-  award (3012.482), and the patrol pair is deleted in the wander pair's own row.
+- The wander pair comes in the end row's update (server c6bf72e9: the end row ends the car's
+  hold, 3.6 s after the code 3). Officially (car 7067) the wander pair comes one row after the
+  end row (3012.482), 0.199 s before the mode's deletion, and the patrol pair is deleted in the
+  wander pair's own row. The story case (run3, round 33b): actor 380's pair at 160.050 in the
+  end row's update, mode 388 deleted 160.350.
 - The Actor record (corrected in round 33; round 32's sentence here had it the wrong way round).
   Officially every list change is ONE Actor record with `references_a` alone; `flag_a` is absent
   at the code 3 (2970.082, 3008.882, 3049.781) and true only with the wander pair (3012.581).
@@ -109,14 +111,21 @@ emitted Actor record; a cop outside an instance; a bust and a surrender with an 
   record (`references_a` and `references_b` empty), then the list with `flag_a` true, at the
   code 3, the wander pair, the chase and the search alike. Since round 33 it sends the one
   record, `flag_a` true only on the dispatch's lists. A cop's creation still sends the two
-  records (officially one, with an empty `references_b`).
+  records. Officially one, 0.1 s after the actor's creation: `flag_b` true, `references_a` the
+  list, `references_b` empty (6867 2937.780, 7068 2972.881, 7288 3016.381; mro-easy only). The
+  same whole-state shape recurs for unchanged lists when an actor comes into a client's scope
+  (E1026 12 times, mro-easy 5275/5280 nine times), so it is not read as a creation rule; not
+  built (scratch `r33/cops/OPEN.md` section 4).
 - Which patrol cars still have a vehicle on a client when their pursuit is removed. The
   official host had taken cars 6868 and 7289 off the recording client 2.299 and 0.299 s after
   their code 3, before their participants (3.700 s after it), and car 6866 got its patrol pair
-  once more (2972.582) after its vehicle was gone. INFERRED: the client's participant view
-  (800 m); the distances were not measured. In the story case all three cars stand where the
-  recording last had them, stay on the client, and all three take the wander pair: three
-  WanderGoals against the official one.
+  once more (2972.582) after its vehicle was gone. MEASURED (round 33, scratch
+  `r33/cops/carpos-mro.txt`): 801.0 m and 984.9 m from the racer's car when they went, car 7069
+  420.4 m; the client's participant view (800 m, TRACED round police-r13). In the story case all
+  three cars stay on the client and all three take the wander pair: the time trial row's
+  `wandergoal` class keeps 2 extra tokens. A departure at 800 m was built and taken out in round
+  33 (server 685b20e6): it took the participant out of the mode before the end row, which the
+  story case's pursuit wire rows refuted; see `police-goal-lists-at-a-pursuits-outcome.md`.
 - The removal's own times. Officially the participant goes 3.700, 3.898 and 3.700 s after the
   code 3, in the row of the mode's deletion or 0.2 to 0.3 s before it. The server deletes the
   car, the actor and the participant together after the mode's deletion.

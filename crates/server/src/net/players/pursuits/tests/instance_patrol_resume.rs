@@ -320,7 +320,8 @@ fn an_instance_patrol_cop_takes_the_wander_pair_at_the_end_row() {
 }
 
 /// A cop created with the LookForLawbreakersGoal alone takes that goal
-/// alone again at the code 3 and the wander pair when its mode ends.
+/// alone again at the code 3 and the wander pair when its mode's end row
+/// lets it go.
 /// OBSERVED mro-easy actor 1478 (no instance cop): `[5813
 /// LookForLawbreakers {0}]` before its chase, `[6218 LookForLawbreakers
 /// {0}]` at 2760.577 with `flag_a` absent, `[6223 WanderGoal, 6224
