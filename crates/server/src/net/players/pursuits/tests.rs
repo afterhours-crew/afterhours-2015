@@ -2974,6 +2974,7 @@ mod searchlight;
 mod siren;
 
 mod opening_publication;
+mod queue_order;
 
 /// lane-sched (#409, research note "Pursuit specification" §11.64): a
 /// replay's RECORDED INPUT (`pursuit::roadblocks::recorded`) decides the

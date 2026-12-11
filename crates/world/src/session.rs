@@ -606,6 +606,15 @@ pub struct Host {
     replication_bindings: Bindings,
     replication_bits: usize,
     replication_sent: usize,
+    /// Sections queued before the latest replication send, counted like
+    /// `replication_sent`. The official host serialises every pending ghost
+    /// in its next packet (OBSERVED ref-mro row 154829, 2977.884 s: the
+    /// pursuit's creations leave with 17 updates of other ghosts, and the
+    /// activation's top-up follows 0.197 s later as a call); ours sends one
+    /// section a send. A pursuit creation queued before a send is sampled no
+    /// later than that send, though it may wait behind an earlier section
+    /// (`pursuit_opening`).
+    replication_sampled: usize,
     /// A notification separates samples accepted before and after it. Once a
     /// new tail is queued, reports on that side may batch while the RPC waits.
     motion_tail_open: bool,
@@ -660,6 +669,7 @@ impl Host {
             replication_bindings: Bindings::default(),
             replication_bits: 0,
             replication_sent: 0,
+            replication_sampled: 0,
             motion_tail_open: false,
             rpc_queue: std::collections::VecDeque::new(),
             rpc_sent: 0,
@@ -1658,6 +1668,7 @@ impl Host {
             self.rpc_queue.drain(..eager);
             self.rpc_sent += eager;
             self.replication_sent += 1;
+            self.replication_sampled = self.replication_sent + self.replication_queue.len();
             if !chunks.is_empty() {
                 self.content.drain(..chunks.len());
                 self.content_sent += chunks.len();
