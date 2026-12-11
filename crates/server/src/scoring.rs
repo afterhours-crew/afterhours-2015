@@ -573,9 +573,11 @@ impl Content {
 
     /// The creation record for a started session, bound to its participant
     /// and gameplay scene. Synchronized values come from the session; rpc
-    /// serializers follow the installed layout. The collision serializer's
-    /// Boolean and the slam reference list use the official creation's
-    /// values (true, empty) pending their own contracts.
+    /// serializers follow the installed layout. A collision serializer's
+    /// Boolean is its query's state after the host's next update (see the
+    /// field below; a Boolean of no collision query stays true); the slam
+    /// reference list uses the official creation's value (empty) pending
+    /// its own contract.
     pub fn creation(
         &self,
         which: Which,
@@ -640,10 +642,22 @@ impl Content {
                     )
                 }
                 Kind::Rpc => (EntityInitial::Rpc(next_rpc()?), EntityUpdate::Noop),
+                // A collision query's Boolean is its querying state when the
+                // client first gets the entity: the client stores the
+                // creation bit in the byte its Begin and Terminate receivers
+                // set and clear (TRACED 0x14433c9fe, 0x144337540,
+                // 0x14433dca0). That is after the host's next update, so a
+                // Begin an AutoStart zero Delay fires counts as made
+                // (`first_update_begins`); mro-easy: 25 of 28 free-roam
+                // driving-style creations 4 false, 6 false, 9 true.
                 Kind::RpcBool => (
                     EntityInitial::RpcBool {
                         rpc: next_rpc()?,
-                        value: true,
+                        value: session
+                            .collision_querying(field.node)
+                            .is_none_or(|querying| {
+                                querying || session.first_update_begins().contains(&field.node)
+                            }),
                     },
                     EntityUpdate::Noop,
                 ),

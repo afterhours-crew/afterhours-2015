@@ -1472,6 +1472,56 @@ fn latched_result_messages_leave_with_the_reported_result() {
     assert!(sent(&won.story).is_empty(), "{:?}", won.story);
 }
 
+/// The free-roam participants are created with each collision query's
+/// Boolean equal to the query's state after the host's next update: the
+/// client stores the creation bit in the byte Begin and Terminate set
+/// (TRACED 0x14433c9fe, 0x144337540, 0x14433dca0). Official mro-easy: 25 of
+/// 28 driving-style creations read 4 false, 6 false, 9 true (9 is
+/// `slamcopscoringlogic`'s query, begun by an AutoStart Delay of 0); 19 of
+/// 19 acquisition creations read 3 true (the same slam query).
+/// Proposal: specs/proposals/collision-query-creation-state.md (no approved scenario).
+#[test]
+fn the_free_roam_participants_carry_their_queries_state_after_the_next_update() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &prepared);
+    let scoring = scoring_for(&installed, &prepared);
+    let content = prepared.contents().next().unwrap().clone();
+    let mut h = harness(&world, Arc::new(content));
+    h.listener.scoring = Some(scoring);
+    h.listener
+        .open_free_roam_scoring(h.participant, 1_000)
+        .unwrap();
+    let ghost = |which: crate::scoring::Which| {
+        h.listener.scoring_state.live[&h.participant]
+            .entities
+            .iter()
+            .find(|e| e.which == which)
+            .map(|e| e.ghost)
+            .unwrap()
+    };
+    let bools = |ghost: u16| -> Vec<bool> {
+        let Some(nfs_world::replication::Initial::Entity { fields, .. }) =
+            h.listener.players.objects().get(ghost).map(|o| &o.initial)
+        else {
+            panic!("entity {ghost}");
+        };
+        fields
+            .iter()
+            .filter_map(|f| match f {
+                nfs_world::replication::entity::Initial::RpcBool { value, .. } => Some(*value),
+                _ => None,
+            })
+            .collect()
+    };
+    let driving = ghost(crate::scoring::Which::Scoring);
+    let acquisition = ghost(crate::scoring::Which::Acquisition);
+    assert_eq!(bools(driving), [false, false, true], "selectors 4, 6, 9");
+    assert_eq!(bools(acquisition), [true], "selector 3");
+}
+
 /// The event start retires the free-roam driving-style participant in the
 /// game mode's frame (official amy-full-r2: deleted at 99,996 ms with the
 /// mode's creation), while data acquisition keeps running.
