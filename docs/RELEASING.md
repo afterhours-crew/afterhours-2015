@@ -29,6 +29,31 @@ or personal token is involved. No setting lifts the approval that the pull
 request's CI waits for: see
 [CI on the release pull request](#ci-on-the-release-pull-request).
 
+### The release signing key
+
+The desktop launcher updates the server between its own releases, and takes
+a release only when its `SHA256SUMS.txt` is signed with this repository's
+release signing key. The key's public half is
+`tools/release-signing/public-key.txt`, and the same value is the server's
+`public_key` in the launcher's `games/games.json`. The private half and its
+password are repository secrets, set once by a maintainer who holds them:
+
+- `RELEASE_SIGNING_KEY`: the private key file's contents (one base64 line,
+  as `tauri signer generate` writes it)
+- `RELEASE_SIGNING_KEY_PASSWORD`: its password
+
+Windows tester bundle signs with them after packaging
+(`tools/Sign-ReleaseSums.ps1`, with the Tauri CLI pinned in
+`tools/release-signing/`) and refuses to prepare a draft without them, or
+when they sign with another key than the public one here. Pull requests and
+development builds sign with a key made for the run, so the step is always
+exercised; the launcher refuses those signatures.
+
+Never commit the private key. To replace a lost or exposed key, make a new
+pair, set both secrets, and change the public key here and in the launcher's
+`games/games.json` together: launchers built with the old key take no
+server update until they update themselves.
+
 ## 1. Prepare the release
 
 Actions → **Prepare release** → Run workflow on main. Enter the version, such
@@ -130,6 +155,10 @@ it creates a **draft** containing:
 
 - `Afterhours-windows-x64.zip`
 - `SHA256SUMS.txt` (checksums of both ZIP files)
+- `SHA256SUMS.txt.minisig`: the minisign signature of `SHA256SUMS.txt`,
+  made with the release signing key. The desktop launcher installs a server
+  update only when this signature is made with the key it was built to
+  expect; see [The release signing key](#the-release-signing-key)
 - `build-info.json`
 - `Afterhours-contract.zip`: the executable's `version --json` as
   `version.json` and the JSON Schemas of its command-line records under
@@ -149,7 +178,7 @@ only. A manual development run on main can also populate main's build cache.
 ## 4. Review and publish
 
 Wait for the workflow to succeed, then open the draft in GitHub Releases. Read
-the notes once more and verify the four assets are present. The build manifest
+the notes once more and verify the five assets are present. The build manifest
 must identify the tag's commit and a clean source tree. Download the ZIP and
 verify its checksum before sharing it.
 

@@ -14,6 +14,8 @@ on:
       - .github/workflows/release.yml
       - tools/Package-TerminalBundle.ps1
       - tools/Publish-TerminalDraft.ps1
+      - tools/Sign-ReleaseSums.ps1
+      - tools/release-signing/**
       - tools/Find-ReleaseNotes.ps1
       - tools/Test-TerminalDraft.ps1
       - crates/bundle/**
@@ -101,6 +103,20 @@ jobs:
           ./tools/Package-TerminalBundle.ps1 -Executable target/x86_64-pc-windows-msvc/release/Afterhours.exe -OutputDirectory $staging -Release $env:AFTERHOURS_RELEASE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "directory=$staging"
+      - name: Sign the checksums with the release key
+        if: env.AFTERHOURS_RELEASE != 'development' && github.event_name != 'pull_request'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.RELEASE_SIGNING_KEY_PASSWORD }}
+          AFTERHOURS_PACKAGE_DIR: ${{ steps.package.outputs.directory }}
+        run: ./tools/Sign-ReleaseSums.ps1 -PackageDirectory $env:AFTERHOURS_PACKAGE_DIR
+      - name: Sign the checksums with a throwaway key
+        # Exercises signing where the release key is not given; the
+        # launcher refuses this signature.
+        if: env.AFTERHOURS_RELEASE == 'development' || github.event_name == 'pull_request'
+        env:
+          AFTERHOURS_PACKAGE_DIR: ${{ steps.package.outputs.directory }}
+        run: ./tools/Sign-ReleaseSums.ps1 -PackageDirectory $env:AFTERHOURS_PACKAGE_DIR -Throwaway
       - uses: actions/upload-artifact@v4
         with:
           name: afterhours-windows-x64
@@ -108,6 +124,7 @@ jobs:
             ${{ steps.package.outputs.directory }}/Afterhours-windows-x64.zip
             ${{ steps.package.outputs.directory }}/Afterhours-contract.zip
             ${{ steps.package.outputs.directory }}/SHA256SUMS.txt
+            ${{ steps.package.outputs.directory }}/SHA256SUMS.txt.minisig
             ${{ steps.package.outputs.directory }}/build-info.json
           if-no-files-found: error
       - name: Prepare unpublished release with verified assets
