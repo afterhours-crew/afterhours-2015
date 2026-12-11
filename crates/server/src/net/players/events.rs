@@ -278,11 +278,18 @@ enum Step {
     /// state.
     IntroSwitch,
     /// The opponents' spawn calls and intro goals, one host frame after the
-    /// driver's (`ai::event_ai_intro`).
-    OpponentIntro,
+    /// driver's (`ai::event_ai_intro`). `start` is the race's start token
+    /// (`Race::start_token`): a step of an earlier start of the participant
+    /// (before a Restart) never touches a later race's grid.
+    OpponentIntro {
+        start: u64,
+    },
     /// The opponents' own switch to the second scripted input state, from
-    /// their own first goal (`ai::event_ai_intro_switch`).
-    OpponentIntroSwitch,
+    /// their own first goal (`ai::event_ai_intro_switch`), for the race of
+    /// the same start token.
+    OpponentIntroSwitch {
+        start: u64,
+    },
     /// The drag pre-race's host steps (`drag_race`).
     DragLane,
     DragApproach,
@@ -361,6 +368,9 @@ struct Race {
     /// The result objective's completion fires, held from the story commit
     /// to the Ending pass that releases the root (`hold_completion_fires`).
     held_fires: Vec<HostRpc>,
+    /// This start's token, unique in the session (`State::starts`); steps
+    /// scheduled for this race carry it.
+    start_token: u64,
 }
 #[derive(Clone, Debug, Default)]
 struct Entry {
@@ -398,6 +408,9 @@ pub(in crate::net) struct State {
     instance_pursued: BTreeSet<u16>,
     pub(in crate::net) inputs: VecDeque<Input>,
     steps: VecDeque<(u64, u16, Step)>,
+    /// Event starts of this session, the last start token given
+    /// (`Race::start_token`).
+    starts: u64,
     cooldowns: VecDeque<(u64, u16)>,
     /// Completions of this session, the event half of the credit batch IDs.
     completed: u64,
@@ -2922,6 +2935,8 @@ impl PlayerListener {
         };
         out.next_frame_records.extend(scene);
         state.steps.retain(|(_, p, _)| *p != participant);
+        state.starts = state.starts.wrapping_add(1);
+        let start_token = state.starts;
         entry.race = Some(Race {
             event_id: content.record_id(),
             game_mode,
@@ -2958,6 +2973,7 @@ impl PlayerListener {
             next_pacing: 0,
             drag: None,
             held_fires: Vec::new(),
+            start_token,
         });
         records.push(intro);
         event_flags(content, players, state, participant, 0, now_ms, out)?;
@@ -3207,7 +3223,12 @@ impl PlayerListener {
                 // The opponents get their intro goals after the driver's
                 // (proposal `opponent-intro-goals-follow-their-cars`).
                 if race.ai.is_some() {
-                    later.push((now_ms + FOLLOW_MS, Step::OpponentIntro));
+                    later.push((
+                        now_ms + FOLLOW_MS,
+                        Step::OpponentIntro {
+                            start: race.start_token,
+                        },
+                    ));
                 }
                 // The game mode starts after the launcher's call and the
                 // opponents' joins (E1288 R11).
@@ -3530,16 +3551,26 @@ impl PlayerListener {
                     }
                 }
             }
-            Step::OpponentIntro => {
+            Step::OpponentIntro { start } => {
+                // A step of an earlier start leaves this race alone.
+                if start != race.start_token {
+                    return Ok(());
+                }
                 self.event_ai_intro(content, players, race, out)?;
                 // Each opponent's timeline runs from its own first goal
                 // (official drift trial 023: 6.10 s, goal 1756 at 363.443,
                 // switch 369.541; the driver 6.09 s, 362.151 and 368.241).
                 if let Some(switch) = content.intro_scripted()?.and_then(|s| s.switch.as_ref()) {
-                    later.push((now_ms + u64::from(switch.at_ms), Step::OpponentIntroSwitch));
+                    later.push((
+                        now_ms + u64::from(switch.at_ms),
+                        Step::OpponentIntroSwitch { start },
+                    ));
                 }
             }
-            Step::OpponentIntroSwitch => {
+            Step::OpponentIntroSwitch { start } => {
+                if start != race.start_token {
+                    return Ok(());
+                }
                 self.event_ai_intro_switch(content, players, race, out)?;
             }
             Step::IntroFallback => {

@@ -374,6 +374,81 @@ fn an_opponent_switch_after_the_intro_ended_changes_nothing() {
     );
 }
 
+fn restartable_scripted_ai_content(ai: crate::event_ai::Content) -> event_logic::Content {
+    fixture::scripted_ai_content_with(ai, super::restart::restartable)
+}
+
+fn opponent_switch(h: &Harness) -> Option<(u64, u16, Step)> {
+    h.listener
+        .event_state
+        .steps
+        .iter()
+        .find(|(_, _, step)| matches!(step, Step::OpponentIntroSwitch { .. }))
+        .copied()
+}
+
+// Proposal: specs/proposals/opponent-intro-goals-follow-their-cars.md (not approved; no scenario ID yet)
+// Spec: EVT-RST-001
+#[test]
+fn a_restart_during_the_opponents_intro_clock_switches_the_new_grid_on_its_own_clock() {
+    let mut h = harness_with(restartable_scripted_ai_content);
+    start(&mut h);
+    h.run(2100, vec![]);
+    h.run(2200, vec![]);
+    // The first race's opponents switch at 8,200 ms.
+    let stale = opponent_switch(&h).expect("the first grid's switch is queued");
+    assert_eq!(stale.0, 8200);
+    finish_countdown(&mut h);
+    super::restart::configure_lifecycle(&mut h);
+    let mut sent = Vec::new();
+    super::restart::restart_round(&mut h, 4000, &mut sent);
+    super::restart::start_again(&mut h, 5100, &mut sent);
+    // The new race is in its intro when the first grid's switch falls due.
+    super::restart::zone_pass(&mut h, 5300, vec![], &mut sent);
+    let entry = super::restart::zone_pass(&mut h, 5400, vec![], &mut sent);
+    let theirs = goal_records(entry.entries.iter().map(|e| &e.0));
+    let members = h.race().ai.as_ref().unwrap().racers.members.len();
+    assert_eq!(theirs.len(), members, "the new grid's first inputs");
+    let own = opponent_switch(&h).expect("the new grid's switch is queued");
+    assert_eq!(own.0, 11_400, "6.0 s after the new grid's own first goal");
+    assert_ne!(own.2, stale.2, "the new start has its own token");
+    // The new start dropped the first race's switch; one that was still
+    // queued (requeued here) would not touch the new grid either.
+    assert!(
+        !h.listener
+            .event_state
+            .steps
+            .iter()
+            .any(|step| step.2 == stale.2)
+    );
+    let Step::OpponentIntroSwitch { start: first } = stale.2 else {
+        unreachable!()
+    };
+    h.listener.event_state.steps.push_back(stale);
+    h.listener.event_state.steps.push_back((
+        6000,
+        h.participant,
+        Step::OpponentIntro { start: first },
+    ));
+    let again = super::restart::zone_pass(&mut h, 6000, vec![], &mut sent);
+    assert!(
+        again.entries.is_empty(),
+        "an earlier start's opponent intro queues nothing for the new grid"
+    );
+    for now in [8000, 8100, 8200, 8300] {
+        let early = super::restart::zone_pass(&mut h, now, vec![], &mut sent);
+        assert_eq!(h.race().phase, Phase::Intro);
+        assert!(
+            theirs.iter().all(|g| !early.deleted().contains(g)),
+            "no switch of the new grid at {now} ms"
+        );
+    }
+    h.run(11_300, vec![]);
+    let switch = h.run(11_400, vec![]);
+    assert!(theirs.iter().all(|g| switch.deleted().contains(g)));
+    assert_eq!(goal_records(&switch.sections).len(), members);
+}
+
 // Proposal: specs/proposals/opponent-intro-goals-follow-their-cars.md (not approved; no scenario ID yet)
 #[test]
 fn no_opponent_goal_and_no_call_queue_no_entry() {
