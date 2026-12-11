@@ -6,6 +6,11 @@ lane that found it (round 33, lane acct) had no build target and too little disk
 calls that share the opponents' row belong to the drift game-mode class another lane is building.
 Until a decision is made no test cites a scenario for it.
 
+Status (round 36, lane goals): steps 3 to 5 are built (server 7f209e92, `Step::OpponentIntro` and
+`Step::OpponentIntroSwitch`); the tests in `crates/server/src/net/players/events/tests/ai.rs` cite
+this file with a `// Proposal:` comment. Step 2 is not built: our opponents' cars are still created
+with the game mode, not after it.
+
 Labels: OBSERVED (capture, world time in seconds), READ (file), INFERRED.
 
 ## What the official host does
