@@ -165,7 +165,7 @@ fn goal_records<'a>(sections: impl IntoIterator<Item = &'a Section>) -> Vec<u16>
         .collect()
 }
 
-// Spec: proposal opponent-intro-goals-follow-their-cars
+// Proposal: specs/proposals/opponent-intro-goals-follow-their-cars.md (not approved; no scenario ID yet)
 pub(super) fn race(h: &mut Harness) {
     start(h);
     let driver = h.run(2100, vec![]);
@@ -249,7 +249,7 @@ fn finish_countdown(h: &mut Harness) {
     h.run(3400, vec![]);
 }
 
-// Spec: proposal opponent-intro-goals-follow-their-cars
+// Proposal: specs/proposals/opponent-intro-goals-follow-their-cars.md (not approved; no scenario ID yet)
 #[test]
 fn the_opponents_intro_goals_follow_the_drivers_in_one_entry_with_their_spawn_calls() {
     let mut h = harness();
@@ -295,7 +295,7 @@ fn the_opponents_intro_goals_follow_the_drivers_in_one_entry_with_their_spawn_ca
     );
 }
 
-// Spec: proposal opponent-intro-goals-follow-their-cars
+// Proposal: specs/proposals/opponent-intro-goals-follow-their-cars.md (not approved; no scenario ID yet)
 #[test]
 fn an_opponent_intro_after_the_intro_ended_assigns_no_intro_goals() {
     let mut h = harness();
@@ -322,7 +322,7 @@ fn an_opponent_intro_after_the_intro_ended_assigns_no_intro_goals() {
     );
 }
 
-// Spec: proposal opponent-intro-goals-follow-their-cars
+// Proposal: specs/proposals/opponent-intro-goals-follow-their-cars.md (not approved; no scenario ID yet)
 #[test]
 fn each_opponent_switches_its_scripted_input_on_its_own_clock() {
     let mut h = harness_with(fixture::scripted_ai_content);
@@ -355,7 +355,7 @@ fn each_opponent_switches_its_scripted_input_on_its_own_clock() {
     assert_eq!(goal_records(&switch.sections).len(), members);
 }
 
-// Spec: proposal opponent-intro-goals-follow-their-cars
+// Proposal: specs/proposals/opponent-intro-goals-follow-their-cars.md (not approved; no scenario ID yet)
 #[test]
 fn an_opponent_switch_after_the_intro_ended_changes_nothing() {
     let mut h = harness_with(fixture::scripted_ai_content);
@@ -374,7 +374,7 @@ fn an_opponent_switch_after_the_intro_ended_changes_nothing() {
     );
 }
 
-// Spec: proposal opponent-intro-goals-follow-their-cars
+// Proposal: specs/proposals/opponent-intro-goals-follow-their-cars.md (not approved; no scenario ID yet)
 #[test]
 fn no_opponent_goal_and_no_call_queue_no_entry() {
     assert!(
@@ -384,7 +384,7 @@ fn no_opponent_goal_and_no_call_queue_no_entry() {
     );
 }
 
-// Spec: proposal opponent-intro-goals-follow-their-cars
+// Proposal: specs/proposals/opponent-intro-goals-follow-their-cars.md (not approved; no scenario ID yet)
 #[test]
 fn many_opponents_intro_goals_split_into_admitted_entries_in_order() {
     let mut h = harness();
