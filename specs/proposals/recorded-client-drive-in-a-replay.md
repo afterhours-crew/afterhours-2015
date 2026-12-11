@@ -91,8 +91,23 @@ input gives the replay.
   the window, each answered by `Fire [1]`, class `#e3`). They are client calls and would be a
   separate recorded input.
 
-## Status
+## Status and the open difference
 
 Built in research (refplay `reactive_story::recorded_drive`, entry probe v2 in a resumed story,
-`recorded_client_drive.py`, the four fixtures, the four narrative cases' args). Measured results
-are in the lane report.
+`recorded_client_drive.py`, the four fixtures, capability `recorded-client-drive`). No case takes the
+option yet. Run with it on the four narrative cases (round 36, `r36/drive/runs/g2`): the resumed
+garage exit selected the TeleportLocation and our server teleported the car, but to another locator
+of the same destination than the official host chose:
+
+| fixture | official host (OBSERVED) | our server | gap |
+| --- | --- | --- | --- |
+| TT020 | [1464.133, 204.591, -1964.779] | [1461.835, 204.556, -1968.053] | 4.0 m |
+| drift023 | [-4916.655, 330.058, 3205.387] | [-4909.705, 330.058, 3209.349] | 8.0 m |
+
+Our server takes a destination's locators round-robin from the first
+(`net/players/destinations.rs` `next_point`, one cursor per destination for the server's lifetime).
+The official host's choice is not explained: it may follow the session's earlier travels (the
+official session map-travelled before both windows) or a random draw. It needs the official
+locator list of each destination and every earlier travel to the same destination in the capture,
+then, if it is a rule, a server proposal of its own. Until then refplay's position check (0.001,
+as for E1026) refuses the destination and the drive is not given to any case.
