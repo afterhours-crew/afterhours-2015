@@ -1516,7 +1516,8 @@ impl PlayerListener {
         mut self,
         locators: Option<&[crate::net::RecordedLocator]>,
     ) -> Self {
-        self.selected_destinations.recorded(locators.unwrap_or_default());
+        self.selected_destinations
+            .recorded(locators.unwrap_or_default());
         self
     }
     pub(super) fn with_returns(mut self, returns: Option<nfs_world::arrival::Arrivals>) -> Self {

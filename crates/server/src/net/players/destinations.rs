@@ -56,10 +56,7 @@ impl State {
     /// position and the rotation continues after it (proposal
     /// `teleport-location-rotation.md`). A live server never sets it.
     pub(super) fn recorded(&mut self, locators: &[crate::net::RecordedLocator]) {
-        self.recorded = locators
-            .iter()
-            .map(|l| (l.location, l.position))
-            .collect();
+        self.recorded = locators.iter().map(|l| (l.location, l.position)).collect();
     }
     pub(super) fn retain(&mut self, participants: &Lifecycle) {
         self.selected.retain(|&id, _| {
