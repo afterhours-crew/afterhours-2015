@@ -83,6 +83,21 @@ server's own comment; the moment is not traced).
   (`neighboring_filters_follow_owned_crossings_without_disturbing_the_race`); an activity volume
   of a blocked participant gets nothing.
 
-Open: whether the server holds an area for each of the four start volumes in the case's account
-(the account differs from the official one: lane seed's `-mro-account` cases), and the official
-driving path (the replayed car is not at those volumes when the reports are sent).
+## Measured (round 35, lane inputs, server e93c2c83, research 3229b15b9)
+
+RAN both plain cases with the option (runs `r35/inputs/runs/r2`, both pass their checks): every
+recorded report was sent on the same selector the official client used (TT 14 of 14, drift 2 of
+2). The server answered none of the four event start volumes (TT) nor sprint_race_042's (drift):
+it holds no start area for those events in these cases. OBSERVED official, the reason the host
+answers: it subscribed P to those start volumes before the trial (`m0` on 273 s71, 276 s47 / s134
+/ s276, 342 s6 at 2866.777-2866.879, after the map travel; also earlier at 2831.578-2831.879) and
+kept them through the race; our server sends no such subscription in the case (no host call on
+those scenes' selectors for P). Which of those events is available on the case's account (REP
+level 6-7, against the official account's 23) was not settled; lane seed's `-mro-account` cases
+carry the official account's level and are the place to measure it. The drift gate and speed-run
+area reports got no answer (as officially); the donut report (TT, after the trial) created
+`donutgamemode` with `addparticipanttosetlogic`, as officially (3054.179), outside the keyed
+window on our side.
+
+Open: the start-volume subscriptions above (server, event availability on this account), and the
+official driving path (the replayed car is not at those volumes when the reports are sent).
