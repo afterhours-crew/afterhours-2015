@@ -10,6 +10,12 @@ gave it the free-roam list of the escape (a WanderGoal and a LookForLawbreakersG
 official free-roam escape E1026 episode 3 shows for a district cop). The official story run
 of Time Trial 020 shows another list for the event's own three patrol cars, all three times.
 
+Round 33 correction: the rule is not an event patrol car's alone. The same capture and E1026
+show it for cars outside any event (mro-easy actors 1478 and 1904, E1026 1221, 1229, 1119, 1733),
+and a car that wandered at the outcome still gets new wander orders when its pursuit is removed
+(E1026 1221). The rule for all police cars, its evidence and the trace are in
+`police-goal-lists-at-a-pursuits-outcome.md`; the scenarios below are its event examples.
+
 ## Evidence
 
 OBSERVED, official capture mro-easy (decode `ref-mro`, the keyed MRO reference; times are the
@@ -59,9 +65,10 @@ only to 1699.4 s, before its patrol cars' pursuit ends).
         | cop 7067 | 1     |
         | cop 7287 | 0     |
 
-    # Evidence [TRACED, OBSERVED]: TRACED - the game-mode remove 0x144609e30 takes one hold off
-    #   and, at 0, builds the wander and look-for-lawbreakers orders (dispatch trace, rule S5; the
-    #   draft PUR-DSP-HOLD-002 of police-patrol-and-dispatch.feature). OBSERVED - mro-easy,
+    # Evidence [TRACED, OBSERVED]: TRACED (round 33, `r33/cops/TRACE.md`; round 32 had only
+    #   READ it in the draft PUR-DSP-HOLD-002) - the game-mode remove 0x144609e30 takes one hold
+    #   off (`dec dword [entry+0x24]`, 0x144609eb4) and, at 0, builds the wander (0x143fbd610) and
+    #   look-for-lawbreakers (0x14463a9f0) orders and sets them (0x143fcf300). OBSERVED - mro-easy,
     #   patrol car 7067: at 3012.581, 3.699 s after its code 3 and one row before its pursuit
     #   (mode 7108) is deleted, its list becomes [WanderGoal 7274 [false, false, true],
     #   LookForLawbreakers 7275 {0, true}] and its patrol pair 7256, 7257 is deleted. The other
@@ -76,16 +83,15 @@ only to 1699.4 s, before its patrol cars' pursuit ends).
 
 ## Built
 
-`net::players::pursuits` (`evaded`): at the code 3 a cop of the event instance's own patrols
-takes its patrol pair (`Population::resume_instance_patrol`,
-`Players::resume_ai_patrol_goals`); every other cop keeps the wander pair. When the pursuit's
-mode is deleted and the cop's hold ends, a cop that took its patrol pair there takes the wander
-pair (`Lane::patrolling`); a cop that took the wander pair at the code 3 gets no second one.
-The cop carries the route of its creation, so it takes it again also when its pursuit's code
-3 comes after the event's own game mode is gone (official cop 7287: code 3 at 3049.681, the
-time trial mode deleted 3041.482, the instance game mode 3054.580).
-Tests: `net::players::pursuits::tests::instance_patrol_resume` (the listener: an instance cop
-at the code 3 and at the mode's end, and a district cop at both) and
+Round 33 (replaces round 32's `evaded`, `Population::resume_instance_patrol` and
+`Lane::patrolling`): `PoliceGoals::Restore` gives every chaser, at an escape or a surrender, the
+list it had outside the pursuit (an event patrol car: the route of its creation, kept by the
+world's AI record, so also after the event's own game mode is gone: official cop 7287, code 3 at
+3049.681, the time trial mode deleted 3041.482, the instance game mode 3054.580). When the
+pursuit's mode is deleted and the cop's hold ends, a cop that took that list takes the wander
+pair. Tests: `net::players::pursuits::tests::instance_patrol_resume` (an instance cop's chase
+pair, search triple, route pair at the code 3 and wander pair at the mode's end, each with the
+emitted Actor record; a cop outside an instance; a bust and a surrender with an instance cop) and
 `traffic_content::population::tests::instance_resume`.
 
 ## Not built
@@ -93,13 +99,17 @@ at the code 3 and at the mode's end, and a district cop at both) and
 - The list comes in the code 3's own update for every car. Officially car 7287's list is
   empty in that row and the patrol pair follows one row (0.100 s) later; what decides the
   emptied row is not known (1 of 3).
-- The wander pair is queued in the pass that deletes the pursuit's mode. In the story case
-  `won-time-trial-020-nar` (server 75c06d7f) its creation reaches the client one row (0.050 s)
-  before the row that deletes the mode and the patrol pair (160.350 / 160.400, 199.050 /
-  199.100, 239.700 / 239.750). Officially (car 7067) the wander pair comes 0.199 s before the
-  mode's deletion, in the row after the escape's REP award (3012.482), the patrol pair is
-  deleted in the wander pair's own row, and the same Actor update sends `flag_a` as true, the
-  value it has had since the car's creation; the server's update does not resend that flag.
+- The wander pair is queued in the pass that deletes the pursuit's mode. Officially (car 7067)
+  the wander pair comes 0.199 s before the mode's deletion, in the row after the escape's REP
+  award (3012.482), and the patrol pair is deleted in the wander pair's own row.
+- The Actor record (corrected in round 33; round 32's sentence here had it the wrong way round).
+  Officially every list change is ONE Actor record with `references_a` alone; `flag_a` is absent
+  at the code 3 (2970.082, 3008.882, 3049.781) and true only with the wander pair (3012.581).
+  Before round 33 the server sent TWO Actor records for every list change of a cop: an emptying
+  record (`references_a` and `references_b` empty), then the list with `flag_a` true, at the
+  code 3, the wander pair, the chase and the search alike. Since round 33 it sends the one
+  record, `flag_a` true only on the dispatch's lists. A cop's creation still sends the two
+  records (officially one, with an empty `references_b`).
 - Which patrol cars still have a vehicle on a client when their pursuit is removed. The
   official host had taken cars 6868 and 7289 off the recording client 2.299 and 0.299 s after
   their code 3, before their participants (3.700 s after it), and car 6866 got its patrol pair
@@ -109,8 +119,17 @@ at the code 3 and at the mode's end, and a district cop at both) and
   WanderGoals against the official one.
 - The removal's own times. Officially the participant goes 3.700, 3.898 and 3.700 s after the
   code 3, in the row of the mode's deletion or 0.2 to 0.3 s before it. The server deletes the
-  car, the actor and the participant together 0.55, 0.25 and 0.20 s after the mode's deletion
-  (4.55, 4.20 and 4.10 s after the code 3; the same story case, 160.950, 199.350, 239.950).
-  Before this change (server 56722cea) the first two went 4.200 and 4.100 s after their code 3
-  (160.600, 199.250): the change moved them by 0.350 and 0.100 s. Why is not looked into.
-- The surrendered and busted outcomes of an event patrol car: in no capture; unchanged.
+  car, the actor and the participant together after the mode's deletion.
+- The surrendered and busted outcomes of an event patrol car are in no capture. Since round 33
+  the rule of the other cars is applied (SERVER RULE): the route pair again at a surrender, the
+  halt at a bust, one wander pair at the fine display's close.
+
+## Round 32 grounding of the instance game mode, corrected (review)
+
+The round 32 grounding of the event's instance game mode 6773 (scratch `r32/ttinst/GROUNDING.md`
+1.2) said "64 calls name 6773, selector = component index in every call". Corrected count: the
+host sends 63 calls naming it, 62 on the object and the launcher's `s3 m4` `[253, 6773]`, whose
+component index is 4. The 64th call is the CLIENT's GameModeRoot `s0 m0` `[6773, 377]`, 7
+argument bits `0000000`, at 3054.426: 0.045 s after the end row (3054.381) and 0.154 s before
+the instance mode's deletion (3054.580). It is the call the deletion answers on the other game
+modes; a build of the instance game mode has to wait for it, not delete 0.2 s after the end row.

@@ -14,6 +14,17 @@ pub struct GoalChanges {
     pub deleted: Vec<u16>,
 }
 
+/// How the actor's record names a replaced goal list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Assign {
+    /// An emptying record (`references_a` and `references_b` empty), then
+    /// the list with `flag_a` true: the event AI's shape.
+    Split,
+    /// One record: the list, and `flag_a` when given (a cop's lists,
+    /// [`Players::set_ai_police_goals`]).
+    One(Option<bool>),
+}
+
 impl Players {
     /// Read an owned AI's current pacing-group value. The same value is
     /// replicated to the client; callers must not substitute base personality
@@ -115,6 +126,19 @@ impl Players {
         goals: Vec<(Initial, Update)>,
         pacing: Option<u16>,
     ) -> Result<GoalChanges, Error> {
+        self.replace_goals(connection, persona, key, goals, pacing, Assign::Split)
+    }
+
+    /// [`Self::replace_ai_goals`] with the actor's record shape given.
+    pub(super) fn replace_goals(
+        &mut self,
+        connection: u8,
+        persona: u64,
+        key: u64,
+        goals: Vec<(Initial, Update)>,
+        pacing: Option<u16>,
+        assign: Assign,
+    ) -> Result<GoalChanges, Error> {
         let instance = self
             .ai
             .get(&(connection, persona, key))
@@ -133,16 +157,18 @@ impl Players {
             deleted: instance.goals.clone(),
             ..Default::default()
         };
-        out.records.extend(next.change(
-            actor,
-            Update::Actor(ActorUpdate {
-                references_a: Some(Vec::new()),
-                references_b: Some(Vec::new()),
-                ..Default::default()
-            }),
-        )?);
-        for &goal in &out.deleted {
-            next.remove(goal)?;
+        if assign == Assign::Split {
+            out.records.extend(next.change(
+                actor,
+                Update::Actor(ActorUpdate {
+                    references_a: Some(Vec::new()),
+                    references_b: Some(Vec::new()),
+                    ..Default::default()
+                }),
+            )?);
+            for &goal in &out.deleted {
+                next.remove(goal)?;
+            }
         }
         let mut serial = self.goal_allocation_serial;
         for (mut initial, update) in goals {
@@ -186,15 +212,29 @@ impl Players {
             out.goals.push(record.id);
             out.records.push(record);
         }
-        if !out.goals.is_empty() {
-            out.records.extend(next.change(
+        match assign {
+            Assign::Split if out.goals.is_empty() => {}
+            Assign::Split => out.records.extend(next.change(
                 actor,
                 Update::Actor(ActorUpdate {
                     flag_a: Some(true),
                     references_a: Some(out.goals.iter().copied().chain(pacing).collect()),
                     ..Default::default()
                 }),
-            )?);
+            )?),
+            Assign::One(flag_a) => {
+                out.records.extend(next.change(
+                    actor,
+                    Update::Actor(ActorUpdate {
+                        flag_a,
+                        references_a: Some(out.goals.iter().copied().chain(pacing).collect()),
+                        ..Default::default()
+                    }),
+                )?);
+                for &goal in &out.deleted {
+                    next.remove(goal)?;
+                }
+            }
         }
         self.objects = next;
         self.goal_allocation_serial = serial;

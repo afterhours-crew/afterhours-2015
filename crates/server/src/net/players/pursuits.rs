@@ -231,10 +231,6 @@ pub(super) struct Lane {
     /// The cops the live mode holds in the dispatch manager (S5: added
     /// once, released at a ChaseInterface drop or when the session ends).
     moded: BTreeSet<u16>,
-    /// The cops of an event instance's own patrols that took their patrol
-    /// pair at the live pursuit's code 3 ([`evaded`]): the mode's end gives
-    /// them the wander pair their last hold's end builds (S5).
-    patrolling: BTreeSet<u16>,
     inputs: Vec<(u64, Claim)>,
     /// Each player's illegal-activity record and its plb before a mode
     /// names it (the plb's ids move to the session at the trigger).
@@ -459,19 +455,24 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// - the re-spot (pursuitstatsplb `[10]`): every chaser chases again
 ///   (outlaw-drag row 44151, one frame after the `[10]` at row 44145,
 ///   where the goals are emptied; here in its frame, DIVERGENCE);
-/// - the outcome (mode entity 5): evaded and surrendered resume the wander
-///   pair (E1026 row 30173 with the code 2; row 24599, one frame before
-///   the code 3, here in its frame); busted halts the cop with a
-///   handbrake ScriptedInputGoal (MRO 608.949 row 30927, actor 1695);
+/// - the outcome (mode entity 5): at evaded and surrendered every chaser
+///   takes the list it had when the pursuit took it
+///   ([`PoliceGoals::Restore`]: E1026 row 30173 with the code 2 and row
+///   24599, one frame before the code 3, are the wander pair of two cops
+///   that were tailing; mro-easy 2970.082 the route pair, 554.949 the lone
+///   LookForLawbreakersGoal); busted halts the cop with a handbrake
+///   ScriptedInputGoal (MRO 608.949 row 30927, actor 1695);
 /// - the closing fine display (result tag 4): release the arresting
 ///   officer's handbrake. The officer resumes patrol in this update or the
 ///   next publication (MRO rows 31558/31563, drag row 66253), even if the
 ///   driver's results sequence is still running.
 ///
 /// INFERRED, from one cop per outcome: that every chaser follows the
-/// outcome step. E1026 ep3's evade rests on the creation cop 1119 alone
-/// (row 24599); its joining cop 1219 took the wander pair during the
-/// cooldown at 469.792 (row 24220), 7.1 s before the code 3. The bust
+/// outcome step. Each of the 9 official outcome lists
+/// (`specs/proposals/police-goal-lists-at-a-pursuits-outcome.md`) is the
+/// one cop still chasing then: E1026 ep3's evade rests on the creation cop
+/// 1119 alone (row 24599); its joining cop 1219 took the wander pair during
+/// the cooldown at 469.792 (row 24220), 7.1 s before the code 3. The bust
 /// rests on MRO's one cop 1695. The joins and the ChaseInterface's drops
 /// add their own steps ([`Chasers::Join`], [`Chasers::Leave`]).
 fn goal_steps(pursued: u16, carriers: &[(f64, Carrier)]) -> Vec<(usize, Chasers, PoliceGoals)> {
@@ -499,7 +500,7 @@ fn goal_steps(pursued: u16, carriers: &[(f64, Carrier)]) -> Vec<(usize, Chasers,
                 [code] if *code == Outcome::Busted as u32 => {
                     Some((Chasers::All, PoliceGoals::Halted))
                 }
-                [_] => Some((Chasers::All, PoliceGoals::Resume)),
+                [_] => Some((Chasers::All, PoliceGoals::Restore)),
                 _ => None,
             },
             Carrier::ResultTag { tag: 4, .. } => Some((Chasers::Halted, PoliceGoals::Resume)),
@@ -508,31 +509,6 @@ fn goal_steps(pursued: u16, carriers: &[(f64, Carrier)]) -> Vec<(usize, Chasers,
         steps.extend(step.map(|(who, goals)| (n, who, goals)));
     }
     steps
-}
-
-/// The evaded outcome's carrier (the mode's entity 5 `[3]`). Its step gives
-/// a cop of an event instance's own patrols its patrol pair again, where
-/// [`goal_steps`] gives every other chaser the wander pair
-/// (`Population::resume_instance_patrol`). OBSERVED mro-easy,
-/// time_trial_020_nar, 3 of 3 instance patrol cops: actor 6867 names
-/// `[TrafficGoal (68, 5373, 2), LookForLawbreakers {0, true}]` in the
-/// code 3's row (2970.082), actor 7068 `[TrafficGoal (68, 5373, 1), LFL]`
-/// in its row (3008.882), actor 7288 an empty list in its row (3049.681)
-/// and `[TrafficGoal (68, 5373, 0), LFL]` one row later (3049.781; here in
-/// the outcome's frame, DIVERGENCE by one frame for that cop). None of the
-/// three takes a WanderGoal there. The one WanderGoal of the event's cops
-/// (7274 with LFL 7275, 3012.581) comes 3.699 s after 7068's code 3, one
-/// row before its mode's deletion: the wander pair of the cop's last
-/// hold's end (S5), which the mode's end gives a cop that took its patrol
-/// pair here (`Lane::patrolling`). The other two cops' cars had left the
-/// recording client before their modes ended (6868 and 7289 deleted 2.299
-/// and 0.299 s after their code 3) and no goal of theirs is created then
-/// (`specs/proposals/instance-patrol-cops-after-an-escape.md`). The
-/// surrendered and busted outcomes of an instance cop are not in a
-/// capture and keep their lists.
-fn evaded(carrier: &Carrier) -> bool {
-    matches!(carrier, Carrier::Logic { ghost: Ghost::Mode, entity: 5, events }
-        if events.as_slice() == [pursuit::Outcome::Evaded as u32])
 }
 
 /// The busted racer's goal (EBX `gameplay/cops/gamemodes/
@@ -1460,7 +1436,6 @@ impl PlayerListener {
         self.pursuit.referenced.clear();
         self.pursuit.moded.clear();
         self.pursuit.chasers.clear();
-        self.pursuit.patrolling.clear();
         self.pursuit.inputs.clear();
         Ok(())
     }
@@ -1557,7 +1532,6 @@ impl PlayerListener {
         }
         let Some((session, live, pursued)) = self.pursuit.disable() else {
             self.pursuit.chasers.clear();
-            self.pursuit.patrolling.clear();
             if !kept {
                 self.pursuit.referenced.clear();
                 self.pursuit.moded.clear();
@@ -1578,7 +1552,6 @@ impl PlayerListener {
                     self.pursuit.moded.clear();
                 }
                 self.pursuit.chasers.clear();
-                self.pursuit.patrolling.clear();
             }
             Err(error) => {
                 tracing::warn!(
@@ -2910,36 +2883,12 @@ impl PlayerListener {
                             lane.chasers.remove(&cop);
                             continue;
                         };
-                        // An evaded pursuit's cop of the event instance's
-                        // own patrols takes its patrol pair again, not
-                        // the wander pair ([`evaded`]).
-                        let patrol = if who == Chasers::All && evaded(carrier) {
-                            population
-                                .map(|p| {
-                                    p.resume_instance_patrol(
-                                        &mut players,
-                                        HOST_SELECTOR as u8,
-                                        self.persona,
-                                        cop,
-                                    )
-                                })
-                                .transpose()?
-                                .flatten()
-                        } else {
-                            None
-                        };
-                        let changes = match patrol {
-                            Some(changes) => {
-                                lane.patrolling.insert(cop);
-                                changes
-                            }
-                            None => players.set_ai_police_goals(
-                                HOST_SELECTOR as u8,
-                                self.persona,
-                                key,
-                                goals,
-                            )?,
-                        };
+                        let changes = players.set_ai_police_goals(
+                            HOST_SELECTOR as u8,
+                            self.persona,
+                            key,
+                            goals,
+                        )?;
                         out.records.extend(changes.records);
                         out.deleted.extend(changes.deleted);
                         if matches!(who, Chasers::Leave(_)) {
@@ -2976,19 +2925,37 @@ impl PlayerListener {
                     changed_event = Some(event);
                 }
                 lane.session = None;
+                // S5: the mode's deletion releases its holds. A cop that
+                // took its own list back at the outcome
+                // ([`PoliceGoals::Restore`]) is given the wander pair of
+                // its last hold's end now. TRACED: the dispatch's
+                // game-mode remove 0x144609e30 lowers the cop's hold count
+                // (`dec dword [entry + 0x24]`) and at 0 builds a WanderGoal
+                // (0x143fbd610) and a LookForLawbreakersGoal (0x14463a9f0)
+                // and sets them (0x143fcf300), whatever list the cop held.
+                // OBSERVED, 4 of 4 cops still on the recording client then:
+                // mro-easy actor 7068 `[WanderGoal 7274, LookForLawbreakers
+                // 7275]` at 3012.581 (+3.699 s after its code 3, mode 7108
+                // deleted 3012.780) and 1478 `[6223, 6224]` at 2764.276
+                // (+3.699 s, mode 5418 deleted 2764.476); E1026 1221
+                // `[4256, 4257]` at 904.594 (+3.700 s; it held a wander
+                // pair already and takes a new one) and 1229 `[1726, 1727]`
+                // at 302.794 (+1.001 s after its surrender, mode 1692
+                // deleted 302.993). Here the pair comes in the pass that
+                // deletes the mode (officially 0.2 s before, DIVERGENCE). A
+                // cop halted at a bust took the pair at the fine display's
+                // close and a dropped cop at its drop (`goal_steps`): no
+                // second pair is OBSERVED for them (mro-easy 1695: one pair
+                // at 621.047, mode 2926 deleted 621.348).
+                let restored: BTreeSet<u16> = lane
+                    .chasers
+                    .iter()
+                    .filter(|&(_, &goals)| goals == PoliceGoals::Restore)
+                    .map(|(&cop, _)| cop)
+                    .collect();
                 lane.chasers.clear();
-                // S5: the mode's deletion releases its holds (the chasers
-                // already took the wander pair above). An instance patrol
-                // cop went back to its route instead ([`evaded`]); its last
-                // hold's end builds its wander pair now (dispatch trace S5,
-                // the game-mode remove 0x144609e30, as the draft scenario
-                // PUR-DSP-HOLD-002 records it; OBSERVED mro-easy
-                // actor 7068: `[WanderGoal 7274, LookForLawbreakers 7275]`
-                // at 3012.581, one row before its mode 7108 is deleted;
-                // here in the pass that ends the session).
-                let patrolling = std::mem::take(&mut lane.patrolling);
                 for cop in std::mem::take(&mut lane.moded) {
-                    if lane.dispatch.mode_remove(cop) && patrolling.contains(&cop) {
+                    if lane.dispatch.mode_remove(cop) && restored.contains(&cop) {
                         dispatch_goals.push((cop, PoliceGoals::Resume));
                     }
                 }

@@ -1059,7 +1059,7 @@ fn the_goal_steps_follow_the_official_carriers() {
             (1, Chasers::Join(9), PoliceGoals::Chase(7)),
             (2, Chasers::All, PoliceGoals::Search(7)),
             (3, Chasers::All, PoliceGoals::Chase(7)),
-            (4, Chasers::All, PoliceGoals::Resume),
+            (4, Chasers::All, PoliceGoals::Restore),
             (5, Chasers::All, PoliceGoals::Halted),
             (6, Chasers::Halted, PoliceGoals::Resume),
         ]

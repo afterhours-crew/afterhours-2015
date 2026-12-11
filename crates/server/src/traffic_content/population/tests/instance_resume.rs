@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A cop of an event instance's own patrols takes its patrol pair again
-//! (`Population::resume_instance_patrol`; proposal
-//! `specs/proposals/instance-patrol-cops-after-an-escape.md`).
+//! A cop takes the list of its creation again after a pursuit
+//! (`PoliceGoals::Restore`; proposal
+//! `specs/proposals/police-goal-lists-at-a-pursuits-outcome.md`).
 use super::*;
 use nfs_content::pursuit::{
     HeatRange,
@@ -121,58 +121,70 @@ pub(crate) fn patrol_pair(route: &traffic::Initial) -> [Initial; 2] {
 /// again at their pursuit's code 3 (actor 6867 `[7043, 7044]` at 2970.082
 /// with the search triple 6955 to 6957 deleted in the row; 7068 `[7256,
 /// 7257]` at 3008.882; 7288 `[7430, 7431]` at 3049.781): the route of
-/// their creation (6869 / 7071 / 7290, `(68, 5373, 2 / 1 / 0)` of 3).
-// Proposal: specs/proposals/instance-patrol-cops-after-an-escape.md (no scenario states this yet)
+/// their creation (6869 / 7071 / 7290, `(68, 5373, 2 / 1 / 0)` of 3), in
+/// ONE Actor record with `flag_a` and `references_b` absent.
+// Proposal: specs/proposals/police-goal-lists-at-a-pursuits-outcome.md (no scenario states this yet)
 #[test]
 fn an_instance_patrol_cop_takes_its_patrol_pair_again_in_place_of_its_goals() {
     let (p, mut world, cop, route) = instance_cop(1);
     assert_eq!(goals_of(&p, &world, 1, cop), patrol_pair(&route));
     let key = p.cop_key(cop).unwrap();
+    let actor = world.ai_ids(1, 100, key).unwrap().actor;
     let racer = world.player_participants().next().unwrap();
     let search = world
         .set_ai_police_goals(1, 100, key, PoliceGoals::Search(racer))
         .unwrap();
     assert_eq!(search.goals.len(), 3);
-    let resumed = p
-        .resume_instance_patrol(&mut world, 1, 100, cop)
-        .unwrap()
-        .expect("an instance patrol cop");
-    // The search triple goes in the same change; the actor names the pair.
+    let resumed = world
+        .set_ai_police_goals(1, 100, key, PoliceGoals::Restore)
+        .unwrap();
+    // The search triple goes in the same change; the actor names the pair
+    // in its one record.
     assert_eq!(resumed.deleted, search.goals);
     assert_eq!(resumed.goals.len(), 2);
-    assert!(matches!(&resumed.records.last().unwrap().update,
-            Update::Actor(a) if a.references_a.as_deref() == Some(&resumed.goals[..])));
+    let named: Vec<_> = resumed.records.iter().filter(|r| r.id == actor).collect();
+    let [record] = named.as_slice() else {
+        panic!("one Actor record, found {named:?}");
+    };
+    let Update::Actor(update) = &record.update else {
+        panic!("not an actor update");
+    };
+    assert_eq!(update.references_a.as_deref(), Some(&resumed.goals[..]));
+    assert_eq!((update.flag_a, &update.references_b), (None, &None));
     assert_eq!(goals_of(&p, &world, 1, cop), patrol_pair(&route));
 }
 
-/// Only a cop of an event instance's patrols: a cop placed on a road
-/// candidate keeps its goals, and a participant that is no cop changes
-/// nothing. The instance's cop keeps its route when the event's game mode,
-/// and with it the pool, is gone (official cop 7287: its pursuit's code 3
-/// at 3049.681 comes 8.199 s after the time trial mode 6766 was deleted,
-/// and it takes `TrafficGoal(68, 5373, 0)` again at 3049.781).
-// Proposal: specs/proposals/instance-patrol-cops-after-an-escape.md (no scenario states this yet)
+/// The list is the cop's own, not the pool's: the instance's cop keeps its
+/// route when the event's game mode, and with it the pool, is gone
+/// (official cop 7287: its pursuit's code 3 at 3049.681 comes 8.199 s after
+/// the time trial mode 6766 was deleted, and it takes `TrafficGoal(68,
+/// 5373, 0)` again at 3049.781). A cop created with the
+/// LookForLawbreakersGoal alone takes that goal alone again (OBSERVED
+/// mro-easy actor 1478: `[5813]` before its chase, `[6218]` at 2760.577;
+/// actor 1904 `[2696]` at 554.949; E1026 actor 1229 `[1719]` at 301.793).
+// Proposal: specs/proposals/police-goal-lists-at-a-pursuits-outcome.md (no scenario states this yet)
 #[test]
-fn only_an_instance_patrol_cop_takes_its_patrol_pair_also_after_the_events_end() {
+fn a_cop_takes_the_list_of_its_creation_again_also_after_the_events_end() {
     let (mut p, mut world, c) = cop_fixture(1);
     let placed = fill(&mut p, &mut world, &c, 1, 100, 1);
     let cop = placed[0].participant;
+    let racer = world.player_participants().next().unwrap();
     let before = goals_of(&p, &world, 1, cop);
     assert!(
-        p.resume_instance_patrol(&mut world, 1, 100, cop)
-            .unwrap()
-            .is_none()
+        matches!(before.as_slice(), [Initial::LookForLawbreakersGoal(g)] if g.target == 0 && g.flag),
+        "{before:?}"
     );
+    let key = p.cop_key(cop).unwrap();
+    world
+        .set_ai_police_goals(1, 100, key, PoliceGoals::Chase(racer))
+        .unwrap();
+    world
+        .set_ai_police_goals(1, 100, key, PoliceGoals::Restore)
+        .unwrap();
     assert_eq!(goals_of(&p, &world, 1, cop), before);
 
     let (mut p, mut world, cop, route) = instance_cop(1);
-    // A participant that is no cop of the population.
     let racer = world.player_participants().next().unwrap();
-    assert!(
-        p.resume_instance_patrol(&mut world, 1, 100, racer)
-            .unwrap()
-            .is_none()
-    );
     // The event's game mode is gone: the pool goes, the cop and its route stay.
     let key = p.cop_key(cop).unwrap();
     let search = world
@@ -180,10 +192,9 @@ fn only_an_instance_patrol_cop_takes_its_patrol_pair_also_after_the_events_end()
         .unwrap();
     p.set_instance(None);
     assert!(p.instance.is_none());
-    let resumed = p
-        .resume_instance_patrol(&mut world, 1, 100, cop)
-        .unwrap()
-        .expect("the instance's cop after the event's end");
+    let resumed = world
+        .set_ai_police_goals(1, 100, key, PoliceGoals::Restore)
+        .unwrap();
     assert_eq!(resumed.deleted, search.goals);
     assert_eq!(goals_of(&p, &world, 1, cop), patrol_pair(&route));
 }

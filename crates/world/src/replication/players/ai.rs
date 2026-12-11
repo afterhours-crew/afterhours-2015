@@ -9,6 +9,7 @@ use super::*;
 
 pub const MAX_AI: usize = 128;
 mod goals;
+use goals::Assign;
 pub use goals::GoalChanges;
 
 /// A cop's official goal lists around a pursuit (#409), each replacing the
@@ -43,6 +44,36 @@ pub enum PoliceGoals {
     /// [`Self::Resume`] list replaces it in one step (DIVERGENCE, one
     /// frame).
     Halted,
+    /// The list the cop had when the pursuit took it, built again with new
+    /// goals ([`PoliceBase`]): its route's TrafficGoal and
+    /// LookForLawbreakersGoal `{0, true}`, the LookForLawbreakersGoal
+    /// alone, or the wander pair. OBSERVED at the pursuit's outcome, 9 of 9
+    /// cops still chasing then in mro-easy and E1026 (the Actor record has
+    /// `flag_a` absent): route pair before and after, actors 6867
+    /// (2970.082), 7068 (3008.882), 7288 (3049.781); the lone
+    /// LookForLawbreakersGoal before and after, actors 1478 (2760.577),
+    /// 1904 (554.949) and E1026 1229 (301.793, surrendered); the wander
+    /// pair before and after, E1026 1221 (900.894); a tail (soft chase)
+    /// before and the wander pair after, E1026 1119 (476.894) and 1733
+    /// (582.695, surrendered). The receiver in the host is NOT TRACED
+    /// (`specs/proposals/police-goal-lists-at-a-pursuits-outcome.md`).
+    Restore,
+}
+
+/// What a cop does outside a pursuit, by the last list it was given there:
+/// the list [`PoliceGoals::Restore`] builds again.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) enum PoliceBase {
+    /// The wander pair ([`PoliceGoals::Resume`]); also a cop whose tail a
+    /// pursuit ended ([`PoliceGoals::SoftChase`]; draft PUR-DSP-TAIL-009)
+    /// and an AI that was given no police list.
+    #[default]
+    Wander,
+    /// The LookForLawbreakersGoal alone
+    /// ([`Players::start_ai_police_goal`]).
+    Look,
+    /// The patrol pair on this route ([`Players::start_ai_patrol_goals`]).
+    Route(traffic::Initial),
 }
 
 /// Installed serializer ordinals, supplied by content preparation. They are
@@ -122,6 +153,10 @@ pub(super) struct Instance {
     /// The persistent slot this car belongs to; removing the car then keeps
     /// the slot's participant and actor.
     slot: Option<u64>,
+    /// The cop's list outside a pursuit ([`PoliceGoals::Restore`]).
+    police_base: PoliceBase,
+    /// The cop's list is a tail's ([`PoliceGoals::SoftChase`]).
+    tailing: bool,
 }
 
 /// A persistent AI participant and actor whose car is created and removed
@@ -357,6 +392,8 @@ impl Players {
                 managers: None,
                 released: false,
                 slot: None,
+                police_base: PoliceBase::default(),
+                tailing: false,
             },
         );
         Ok(Some(Spawned {
@@ -566,6 +603,8 @@ impl Players {
                 managers: Some(managers),
                 released: false,
                 slot: Some(slot),
+                police_base: PoliceBase::default(),
+                tailing: false,
             },
         );
         if let Some(owner) = self.ai_slots.get_mut(&(connection, persona, slot)) {
@@ -856,6 +895,15 @@ impl Players {
                 Update::LookForLawbreakersGoal,
             )
         })
+        .inspect(|_| self.set_police_base(connection, persona, key, PoliceBase::Look))
+    }
+
+    /// Record the list a cop has outside a pursuit.
+    fn set_police_base(&mut self, connection: u8, persona: u64, key: u64, base: PoliceBase) {
+        if let Some(instance) = self.ai.get_mut(&(connection, persona, key)) {
+            instance.police_base = base;
+            instance.tailing = false;
+        }
     }
 
     /// Attach a patrol cop's goals in one list: its route's TrafficGoal
@@ -878,48 +926,52 @@ impl Players {
         if !instance.goals.is_empty() {
             return Err(Error::DuplicateObject);
         }
-        self.resume_ai_patrol_goals(connection, persona, key, route)
-    }
-
-    /// Give a patrol cop its patrol pair again, in place of the goals it
-    /// has: its route's TrafficGoal and a LookForLawbreakersGoal `{target
-    /// 0, flag true}`, the list of [`Self::start_ai_patrol_goals`].
-    /// OBSERVED (mro-easy, time_trial_020_nar, the event instance's three
-    /// patrol cops at their pursuit's code 3): actor 6867 names
-    /// `[TrafficGoal 7043 (68, 5373, 2), LFL 7044 {0, true}]` at 2970.082
-    /// in place of its search triple, actor 7068 `[7256 (68, 5373, 1),
-    /// 7257]` at 3008.882, actor 7288 an empty list at 3049.681 and `[7430
-    /// (68, 5373, 0), 7431]` one row later (3049.781): the route goal of
-    /// the cop's creation each time (6869, 7071, 7290), with new serials.
-    /// A failure changes nothing.
-    pub fn resume_ai_patrol_goals(
-        &mut self,
-        connection: u8,
-        persona: u64,
-        key: u64,
-        route: traffic::Initial,
-    ) -> Result<GoalChanges, Error> {
-        let look =
-            Initial::LookForLawbreakersGoal(crate::replication::target_goal::LookForLawbreakers {
-                allocation_serial: 0,
-                target: 0,
-                flag: true,
-            });
-        self.replace_ai_goals(
+        let changes = self.replace_ai_goals(
             connection,
             persona,
             key,
-            vec![
-                (Initial::TrafficGoal(route), Update::TrafficGoal),
-                (look, Update::LookForLawbreakersGoal),
-            ],
+            Self::patrol_pair(route.clone()),
             None,
-        )
+        )?;
+        self.set_police_base(connection, persona, key, PoliceBase::Route(route));
+        Ok(changes)
+    }
+
+    /// A route's TrafficGoal and a LookForLawbreakersGoal `{0, true}`.
+    fn patrol_pair(route: traffic::Initial) -> Vec<(Initial, Update)> {
+        vec![
+            (Initial::TrafficGoal(route), Update::TrafficGoal),
+            (
+                Initial::LookForLawbreakersGoal(
+                    crate::replication::target_goal::LookForLawbreakers {
+                        allocation_serial: 0,
+                        target: 0,
+                        flag: true,
+                    },
+                ),
+                Update::LookForLawbreakersGoal,
+            ),
+        ]
     }
 
     /// Replace a cop's goals with one of the official police goal lists
     /// ([`PoliceGoals`]), with consecutive allocation serials; the old goals
-    /// are deleted ([`Self::replace_ai_goals`]).
+    /// are deleted. The actor names the new list in ONE record, as the
+    /// official host's: `references_a` alone, and `flag_a` true only on a
+    /// list the dispatch manager builds. OBSERVED (`r33/cops/copgoals-*.txt`,
+    /// every list change of every chasing cop of mro-easy and E1026):
+    /// `flag_a` is absent on the chase pair, the search triple, the halt
+    /// and the outcome's list (actor 6867: 2940.979, 2950.080, 2970.082;
+    /// 1695: 608.949) and `Some(true)` on the wander pair of a hold's end
+    /// (7068 3012.581, 1478 2764.276, 1105 2748.777, E1026 1221 904.594,
+    /// 1229 302.794, 1219 469.792), on a tail's start (E1026 1119 432.693,
+    /// 1219 422.993, 1733 556.296) and on the chase pair of a pursuit that
+    /// takes a tailing cop (1119 447.294, 1219 462.793, 1733 580.496). No
+    /// emptying record precedes any of them (`references_b` absent).
+    /// TRACED: the dispatch's game-mode remove 0x144609e30 builds the
+    /// wander pair at hold 0 (WanderGoal 0x143fbd610, LookForLawbreakersGoal
+    /// 0x14463a9f0 `{+0x88 = 0, +0x90 = 1}`) and hands it to 0x143fcf300;
+    /// what sets the Actor's first flag there is not traced.
     pub fn set_ai_police_goals(
         &mut self,
         connection: u8,
@@ -940,7 +992,32 @@ impl Players {
                 Update::LookForLawbreakersGoal,
             )
         };
+        let instance = self
+            .ai
+            .get(&(connection, persona, key))
+            .ok_or(Error::UnknownObject)?;
+        let (base, tailing) = (instance.police_base.clone(), instance.tailing);
+        let wander = || {
+            (
+                Initial::WanderGoal(wander::Initial {
+                    allocation_serial: 0,
+                    flags: [false, false, true],
+                }),
+                Update::WanderGoal,
+            )
+        };
+        // The dispatch manager's lists carry the Actor's first flag.
+        let flag_a = match goals {
+            PoliceGoals::Resume | PoliceGoals::SoftChase(_) => Some(true),
+            PoliceGoals::Chase(_) if tailing => Some(true),
+            _ => None,
+        };
         let list = match goals {
+            PoliceGoals::Restore => match base {
+                PoliceBase::Route(route) => Self::patrol_pair(route),
+                PoliceBase::Look => vec![look(0, true)],
+                PoliceBase::Wander => vec![wander(), look(0, true)],
+            },
             PoliceGoals::Chase(target) => vec![
                 (
                     Initial::ChaseTargetGoal(Chase {
@@ -977,16 +1054,7 @@ impl Players {
                 ),
                 look(target, false),
             ],
-            PoliceGoals::Resume => vec![
-                (
-                    Initial::WanderGoal(wander::Initial {
-                        allocation_serial: 0,
-                        flags: [false, false, true],
-                    }),
-                    Update::WanderGoal,
-                ),
-                look(0, true),
-            ],
+            PoliceGoals::Resume => vec![wander(), look(0, true)],
             PoliceGoals::Halted => vec![(
                 Initial::ScriptedInputGoal(crate::replication::scripted_input::Initial {
                     selector: 0,
@@ -1001,7 +1069,20 @@ impl Players {
                 Update::ScriptedInputGoal,
             )],
         };
-        self.replace_ai_goals(connection, persona, key, list, None)
+        let changes =
+            self.replace_goals(connection, persona, key, list, None, Assign::One(flag_a))?;
+        if let Some(instance) = self.ai.get_mut(&(connection, persona, key)) {
+            match goals {
+                PoliceGoals::Resume => instance.police_base = PoliceBase::Wander,
+                // A pursuit that takes a tailing cop ends the tail (draft
+                // PUR-DSP-TAIL-009); its tail's end is the wander pair's
+                // (PUR-DSP-TAIL-008).
+                PoliceGoals::SoftChase(_) => instance.police_base = PoliceBase::Wander,
+                _ => {}
+            }
+            instance.tailing = matches!(goals, PoliceGoals::SoftChase(_));
+        }
+        Ok(changes)
     }
 
     fn start_ai_goal(
@@ -2019,6 +2100,126 @@ mod tests {
             ]
         );
         assert!(named(&soft));
+    }
+
+    /// A police list change is ONE Actor record: the list, `flag_a` true
+    /// only on the dispatch's lists, no emptying record and no
+    /// `references_b` (OBSERVED, every list change of every chasing cop of
+    /// mro-easy and E1026: actor 6867 chase 2940.979, search 2950.080 and
+    /// outcome 2970.082 with `flag_a` absent; 7068's wander pair 3012.581,
+    /// E1026 1119's tail 432.693 and its chase out of the tail 447.294 with
+    /// `flag_a` true). `Restore` builds the list the cop had outside the
+    /// pursuit: the lone LookForLawbreakersGoal (mro-easy 1478 2760.577),
+    /// the wander pair after a hold's end or a tail (E1026 1221 900.894,
+    /// 1119 476.894).
+    // Proposal: specs/proposals/police-goal-lists-at-a-pursuits-outcome.md (no scenario states this yet)
+    #[test]
+    fn a_police_list_change_is_one_actor_record() {
+        use crate::replication::target_goal::LookForLawbreakers;
+        let mut world = world();
+        let (car, content) = car();
+        let spawned = world
+            .spawn_ai_vehicle(1, 100, request(1), car, &content)
+            .unwrap()
+            .unwrap();
+        world.start_ai_police_goal(1, 100, 1).unwrap();
+        let racer = spawned.ids.participant;
+        let actor = spawned.ids.actor;
+        let set = |world: &mut Players, goals| {
+            let changes = world.set_ai_police_goals(1, 100, 1, goals).unwrap();
+            let records: Vec<_> = changes
+                .records
+                .iter()
+                .filter(|r| r.id == actor)
+                .map(|r| r.update.clone())
+                .collect();
+            let [Update::Actor(update)] = records.as_slice() else {
+                panic!("{goals:?}: one Actor record, found {records:?}");
+            };
+            assert_eq!(update.references_a.as_deref(), Some(&changes.goals[..]));
+            assert_eq!(update.references_b, None, "{goals:?}");
+            let kinds: Vec<Initial> = changes
+                .records
+                .iter()
+                .filter_map(|r| r.initial.clone())
+                .collect();
+            (update.flag_a, kinds)
+        };
+        let lone = |kinds: &[Initial]| {
+            matches!(
+                kinds,
+                [Initial::LookForLawbreakersGoal(LookForLawbreakers {
+                    target: 0,
+                    flag: true,
+                    ..
+                })]
+            )
+        };
+        let wander = |kinds: &[Initial]| {
+            matches!(
+                kinds,
+                [
+                    Initial::WanderGoal(_),
+                    Initial::LookForLawbreakersGoal(LookForLawbreakers {
+                        target: 0,
+                        flag: true,
+                        ..
+                    })
+                ]
+            )
+        };
+        // A cop created with the lone goal: chase, search, its own list.
+        assert_eq!(set(&mut world, PoliceGoals::Chase(racer)).0, None);
+        assert_eq!(set(&mut world, PoliceGoals::Search(racer)).0, None);
+        let (flag, kinds) = set(&mut world, PoliceGoals::Restore);
+        assert!(flag.is_none() && lone(&kinds), "{flag:?} {kinds:?}");
+        // The hold's end: the dispatch's wander pair, `flag_a` true.
+        let (flag, kinds) = set(&mut world, PoliceGoals::Resume);
+        assert!(flag == Some(true) && wander(&kinds), "{flag:?} {kinds:?}");
+        // From then on the wander pair is the cop's own list.
+        assert_eq!(set(&mut world, PoliceGoals::Chase(racer)).0, None);
+        assert_eq!(set(&mut world, PoliceGoals::Halted).0, None);
+        let (flag, kinds) = set(&mut world, PoliceGoals::Restore);
+        assert!(flag.is_none() && wander(&kinds), "{flag:?} {kinds:?}");
+        // Out of a pursuit that took it wandering, the next chase is the
+        // pursuit's again.
+        assert_eq!(set(&mut world, PoliceGoals::Chase(racer)).0, None);
+        // A second cop, created with the lone goal and tailing: the tail is
+        // the dispatch's; so is the chase that takes the cop out of it, and
+        // the cop's own list is the wander pair after it (not the lone goal
+        // of its creation).
+        let (car, content) = self::car();
+        let second = world
+            .spawn_ai_vehicle(1, 100, request(2), car, &content)
+            .unwrap()
+            .unwrap();
+        world.start_ai_police_goal(1, 100, 2).unwrap();
+        let actor = second.ids.actor;
+        let set = |world: &mut Players, goals| {
+            let changes = world.set_ai_police_goals(1, 100, 2, goals).unwrap();
+            let records: Vec<_> = changes
+                .records
+                .iter()
+                .filter(|r| r.id == actor)
+                .map(|r| r.update.clone())
+                .collect();
+            let [Update::Actor(update)] = records.as_slice() else {
+                panic!("{goals:?}: one Actor record, found {records:?}");
+            };
+            let kinds: Vec<Initial> = changes
+                .records
+                .iter()
+                .filter_map(|r| r.initial.clone())
+                .collect();
+            (update.flag_a, kinds)
+        };
+        assert_eq!(set(&mut world, PoliceGoals::SoftChase(racer)).0, Some(true));
+        assert_eq!(set(&mut world, PoliceGoals::Chase(racer)).0, Some(true));
+        assert_eq!(set(&mut world, PoliceGoals::Search(racer)).0, None);
+        // The re-spot's chase pair is the pursuit's own: no flag.
+        assert_eq!(set(&mut world, PoliceGoals::Chase(racer)).0, None);
+        let (flag, kinds) = set(&mut world, PoliceGoals::Restore);
+        assert!(flag.is_none() && wander(&kinds), "{flag:?} {kinds:?}");
     }
 
     #[test]
