@@ -108,18 +108,21 @@ const EXPECTED: &[Chapter] = &[
         counts: &["gameplay/progression/messages/speedlist_01_pho_advice_1"],
         ..Chapter::named("gameplay/progression/missionchapters/speedlists01")
     },
-    // style01
+    // style01 (round 35, lane seed: FMV02 Delay and StyleFMV02's invitation appended, proposal
+    // mro-account-threads-in-the-narrative-windows section 1)
     Chapter {
         delays: &[
             2_385_863_765_285_810_382,
             2_879_728_189_746_154_601,
             2_587_389_349_500_688_163,
+            2_812_994_564_495_666_177,
         ],
         held_delays: &[2_317_343_010_798_820_556],
         invitations: &[
             "gameplay/progression/messages/style_01_pho_invitefmv01_01",
             "gameplay/progression/messages/style_01_obj01_pho_invite_shortinto_speed_01",
             "gameplay/progression/messages/style_01_obj02_pho_invite02_01",
+            "gameplay/progression/messages/style_01_pho_invitefmv02_01",
         ],
         reminders: &[
             "gameplay/progression/messages/style_01_obj01_pho_reminder_01",
@@ -230,6 +233,12 @@ const EXPECTED: &[Chapter] = &[
     Chapter {
         delays: &[2_324_061_522_921_597_822],
         ..Chapter::named("gameplay/progression/missionchapters/dragrace01")
+    },
+    // eddie01 (round 35, lane seed, proposal mro-account-threads-in-the-narrative-windows
+    // section 2): TravisIntro's invitation.
+    Chapter {
+        invitations: &["gameplay/progression/messages/eddie_01_pho_invitefmv_01_x"],
+        ..Chapter::named("gameplay/progression/missionchapters/eddie01")
     },
 ];
 
