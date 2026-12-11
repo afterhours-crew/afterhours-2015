@@ -1708,6 +1708,9 @@ impl PlayerListener {
         // Where the bust row's second batch starts (records, calls, deleted).
         let mut bust_split: Option<(usize, usize, usize)> = None;
         let mut changed_event = None;
+        // The presence logics an end row deleted with a held release: event
+        // ghosts, not this lane's (`record_deleted`, `late_pursuit_call`).
+        let mut released: Vec<u16> = Vec::new();
         // The race courses' roadblock reservations and releases of this pass
         // (`update_roadblock_courses`), queued as notifications.
         let mut course_calls: Vec<nfs_world::participants::HostRpc> = Vec::new();
@@ -2854,6 +2857,7 @@ impl PlayerListener {
                                 event.release_held(&catalog, &mut players, *pursued, now_ms)?
                             {
                                 out.records.push(record);
+                                released.extend(gone.iter().copied());
                                 out.deleted.extend(gone);
                             }
                             changed_event = Some(event);
@@ -3055,7 +3059,13 @@ impl PlayerListener {
         if lane.session.is_none() && lane.racers.values().all(|r| r.plb.ids.is_empty()) {
             lane.referenced.clear();
         }
-        lane.record_deleted(&out.deleted);
+        let own: Vec<u16> = out
+            .deleted
+            .iter()
+            .copied()
+            .filter(|id| !released.contains(id))
+            .collect();
+        lane.record_deleted(&own);
         // The pass is taken whole or not at all: without room for the course
         // calls nothing is committed, and the next pass finds the same change.
         if course_calls.len()

@@ -200,6 +200,10 @@ fn the_world_loop_releases_a_pursued_finisher_in_the_tick_of_the_plb_deletion() 
                         .any(|r| r.id == created[0] && r.initial.is_some()),
                 "the cooldown, the presence and the plb in that frame"
             );
+            // The presence logic is the event's ghost: a late client call
+            // on it is not the pursuit lane's to drop.
+            assert!(listener.pursuit.deleted.contains(&plb));
+            assert!(!listener.pursuit.deleted.contains(&presence));
             released = Some(t);
             break;
         }
