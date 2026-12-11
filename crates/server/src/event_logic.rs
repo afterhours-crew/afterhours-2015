@@ -1775,6 +1775,21 @@ impl Content {
             .find(|f| presented(f) == Some(Presented::Lap))
             .and_then(|f| f.mirrors.as_ref())
     }
+    /// The time a finish's speed wall records, in ms: the best lap the
+    /// results present ([`Self::presented_lap`]) where the event presents
+    /// one and the driver completed a lap, else the race time. OBSERVED
+    /// (official Amy Medium after the narrative `timeattack_014`): registry
+    /// 93 at row 85850 names the standard event 3837778086 with time 24934
+    /// ms and position 1, the winner's own best lap, which the result
+    /// analysis presents as field 24 at row 85283; the 180 s EventTime is
+    /// never a wall time. A time attack without a completed lap keeps the
+    /// race time (no official lapless sample; open).
+    pub fn wall_time_ms(&self, results: Results<'_>) -> i32 {
+        self.presented_lap()
+            .and_then(|lap| results.properties.get(lap))
+            .copied()
+            .unwrap_or(results.finish.race_ms)
+    }
     pub fn category(&self) -> &str {
         &self.category
     }

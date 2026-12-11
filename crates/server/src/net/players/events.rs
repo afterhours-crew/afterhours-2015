@@ -397,6 +397,9 @@ struct Race {
     holding: Option<touge::Holding>,
     /// A time attack's lap clocks (`time_attack`).
     laps: time_attack::Laps,
+    /// A time attack's live best-lap board on its result tracking, from the
+    /// tracking's creation (`time_attack::LapBoard`).
+    board: Option<time_attack::LapBoard>,
     /// Whether the game mode's start fire went to its telemetry logic.
     telemetry_started: bool,
     /// The human's route goal and the pacing group, with the opponents'
@@ -3189,6 +3192,7 @@ impl PlayerListener {
             standings: None,
             holding: None,
             laps: time_attack::Laps::default(),
+            board: None,
             telemetry_started: false,
             route: None,
             next_pacing: 0,
@@ -4174,6 +4178,12 @@ impl PlayerListener {
                 drift::seed_slots(&mut creation, standings.holders())?;
                 race.standings = Some(standings);
             }
+            // A time attack's tracking carries the best-lap board.
+            if logic == Logic::ResultTracking && content.family() == event_logic::Family::TimeAttack
+            {
+                time_attack::seed_tracking(&mut creation, layout)?;
+                race.board = Some(time_attack::LapBoard::default());
+            }
             creations.push(creation);
         }
         let records = players.spawn_entities(creations, content.creation_content())?;
@@ -4436,6 +4446,28 @@ impl PlayerListener {
         }
         // A lap ends when the route wraps to its first checkpoint.
         race.laps.crossed(racer, next == 0, seconds);
+        // A time attack's completed lap updates its best-lap board.
+        if next == 0
+            && let (Some(board), Some(best)) = (race.board.as_mut(), race.laps.best_ms(racer))
+        {
+            let tracking = *race
+                .logics
+                .get(&Logic::ResultTracking)
+                .ok_or(replication::Error::Shape)?;
+            for (slot, holder, lap_ms) in board.notify(racer, best)? {
+                out.rpcs.push(HostRpc::GameMode(
+                    event_logic::call(
+                        world,
+                        tracking,
+                        time_attack::FIRST_SLOT_SELECTOR + slot as u16,
+                        0,
+                        Some(holder),
+                        Arguments::Word(lap_ms as u32),
+                    )
+                    .map_err(|_| replication::Error::Shape)?,
+                ));
+            }
+        }
         if racer == participant {
             race.next = next;
             race.lap = lap;
@@ -4578,6 +4610,16 @@ impl PlayerListener {
             "owned event participant properties"
         );
         let award_rep = awards.as_ref().map_or(0, |a| a.rep);
+        // A time attack's results present the human's best completed lap on
+        // the analysis channel's lap property (official flow 9 row 85283:
+        // field 24 = 24934, the final first-slot sorter value), and its
+        // speed wall records that lap (row 85850: registry 93 time 24934).
+        // A human without a completed lap presents zero like every absent
+        // property (no official lapless finish; open).
+        let mut properties = properties;
+        if let (Some(lap), Some(best)) = (content.presented_lap(), race.laps.best_ms(participant)) {
+            properties.insert(lap.clone(), best);
+        }
         race.speedwall = self.event_speedwall(
             content,
             players,
@@ -4588,15 +4630,6 @@ impl PlayerListener {
                 awards: awards.as_ref(),
             },
         )?;
-        // A time attack's results present the human's best completed lap on
-        // the analysis channel's lap property (official flow 9 row 85283:
-        // field 24 = 24934, the final first-slot sorter value). A human
-        // without a completed lap presents zero like every absent property
-        // (no official lapless finish; open).
-        let mut properties = properties;
-        if let (Some(lap), Some(best)) = (content.presented_lap(), race.laps.best_ms(participant)) {
-            properties.insert(lap.clone(), best);
-        }
         race.pending_outro = Some(finish::Presentation { properties, awards });
         state.completed = state
             .completed
@@ -4731,8 +4764,17 @@ impl PlayerListener {
                 let rep = f32::from_bits(p.rep_bits) as i32;
                 let vehicle =
                     String::from_utf8(p.vehicle.clone()).map_err(|_| replication::Error::Shape)?;
-                let time_ms =
-                    || u32::try_from(finish.race_ms).map_err(|_| replication::Error::Bound);
+                // The time the progress carries: the race time, or a time
+                // attack's best lap (`Content::wall_time_ms`), never the
+                // finish's 180 s EventTime.
+                let time_ms = || {
+                    let time = f32::from_bits(p.time_ms_bits);
+                    if time.is_finite() && time >= 0. && time.fract() == 0. && time <= 1e9 {
+                        Ok(time as u32)
+                    } else {
+                        Err(replication::Error::Bound)
+                    }
+                };
                 let score = f32::from_bits(p.score_bits) as i32;
                 Some(match content.wall_layout() {
                     WallLayout::TimeRep => nfs_services::speedwall::Sprint {

@@ -70,6 +70,8 @@ struct Attack {
     started: Vec<u16>,
     /// The participant set the start frame created.
     start_set: Option<u16>,
+    /// The result tracking's creation fields, from the countdown frame.
+    tracking_initial: Vec<nfs_world::replication::entity::Initial>,
 }
 
 /// Drive the time attack from its start volume to racing.
@@ -94,10 +96,14 @@ fn race_attack(world: &World, content: Arc<event_logic::Content>) -> Attack {
     let mut countdown_created = Vec::new();
     let mut countdown_deleted = Vec::new();
     let mut countdown_ms = 0;
+    let mut tracking_initial = Vec::new();
     for inputs in [vec![input], vec![]] {
         let delivered = step(&mut h, inputs, &mut run, &mut now);
-        if h.race().logics.contains_key(&Logic::ResultTracking) && countdown_ms == 0 {
+        if let Some(&tracking) = h.race().logics.get(&Logic::ResultTracking)
+            && countdown_ms == 0
+        {
             countdown_ms = now;
+            tracking_initial = initial_fields(&delivered, tracking);
         }
         countdown_created.extend(delivered.created());
         countdown_deleted.extend(delivered.deleted());
@@ -120,7 +126,45 @@ fn race_attack(world: &World, content: Arc<event_logic::Content>) -> Attack {
         countdown_deleted,
         started,
         start_set,
+        tracking_initial,
     }
+}
+
+/// The creation fields of `id` that `delivered` carries.
+fn initial_fields(delivered: &Delivered, id: u16) -> Vec<nfs_world::replication::entity::Initial> {
+    let record = delivered
+        .sections
+        .iter()
+        .chain(delivered.entries.iter().map(|e| &e.0))
+        .flat_map(|s| s.records.iter())
+        .find(|r| r.id == id)
+        .expect("created in this frame");
+    match &record.initial {
+        Some(nfs_world::replication::Initial::Entity { fields, .. }) => fields.clone(),
+        other => panic!("{id}: {other:?}"),
+    }
+}
+
+/// The host calls on `target` in `delivered`: (selector, method, reference,
+/// the one-word argument).
+fn word_calls(delivered: &Delivered, target: u16) -> Vec<(u16, u32, Option<u16>, Option<u32>)> {
+    delivered
+        .rpcs
+        .iter()
+        .chain(delivered.entries.iter().flat_map(|e| e.1.iter()))
+        .filter_map(|r| match r {
+            HostRpc::GameMode(c) if c.target == target => Some((
+                c.selector,
+                c.method,
+                c.reference,
+                match c.arguments {
+                    Arguments::Word(w) => Some(w),
+                    _ => None,
+                },
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 impl Attack {
@@ -142,6 +186,34 @@ impl Attack {
             self.now = self.now.max((seconds * 1000.) as u64 - 100);
             step(&mut self.h, vec![input], &mut self.run, &mut self.now);
         }
+    }
+    /// Drive each vehicle's laps of the given lengths (seconds) together in
+    /// race-time order, the crossings of a lap evenly spaced; each crossing
+    /// arrives in the world frame of its time. Returns (race seconds,
+    /// vehicle, what that frame delivered) per crossing.
+    fn drive_laps(&mut self, plans: &[(u16, &[f64])]) -> Vec<(f64, u16, Delivered)> {
+        let start = self.h.race().start.unwrap();
+        let n = self.h.content.event().game_mode.checkpoints.len();
+        let mut crossings: Vec<(f64, u16, usize)> = Vec::new();
+        for &(vehicle, laps) in plans {
+            let mut lap_start = start;
+            for (j, &lap_s) in laps.iter().enumerate() {
+                for m in 0..n {
+                    let at = lap_start + lap_s * (m + 1) as f64 / n as f64;
+                    crossings.push((at, vehicle, (j * n + m) % n));
+                }
+                lap_start += lap_s;
+            }
+        }
+        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut out = Vec::new();
+        for (seconds, vehicle, checkpoint) in crossings {
+            let input = crossing(&self.h, vehicle, checkpoint, seconds);
+            self.now = self.now.max((seconds * 1000.) as u64 - 100);
+            let delivered = step(&mut self.h, vec![input], &mut self.run, &mut self.now);
+            out.push((seconds - start, vehicle, delivered));
+        }
+        out
     }
     /// Step to world ms `at` (one step).
     fn step_to(&mut self, at: u64) -> Delivered {
@@ -373,5 +445,139 @@ fn a_build02_time_attack_without_progress_for_80_s_ends_as_a_dnf() {
     assert_eq!(t.h.race().exit, Some(Exit::TimedOut));
     for _ in 0..40 {
         step(&mut t.h, vec![], &mut t.run, &mut t.now);
+    }
+}
+
+/// The story Time Attack's live best-lap board, frame by frame (official
+/// flow 9, tracking 6478; check_finish.py): the countdown frame creates the
+/// tracking with the three sorter queries empty, their indices (fields
+/// 11-13) 1, 2 and 3 and field 4 at 0 (row 75383). Each completed lap that
+/// changes a slot sends that slot's query `[tracking, participant]` method 0
+/// with the racer's best lap ms, in the frame of the lap: 14 updates for
+/// these constructed laps, shaped as the official 14 (the human's first
+/// slot 30516 -> 26929 -> 25976 -> 24934; a lap that reorders two slots
+/// sends slot 3 then slot 2, row 79373; the fourth entrant takes slot 3; a
+/// slower lap sends nothing). Lap values are the official ones; the
+/// crossing times are constructed.
+// Proposal: specs/proposals/time-attack-wall-time-and-lap-board.md, TAK-BOARD-001.
+#[test]
+fn the_build02_time_attack_publishes_its_best_lap_board_on_the_tracking_each_frame() {
+    use nfs_world::replication::entity::Initial;
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&[STORY, ORDINARY]);
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let content = touge_content(&prepared, STORY);
+    let mut t = race_attack(&world, content);
+    let tracking = t.h.race().logics[&Logic::ResultTracking];
+    // The creation (row 75383).
+    let fields = &t.tracking_initial;
+    assert_eq!(fields.len(), 15);
+    assert_eq!(fields[4], Initial::I32Property(Some(0)));
+    assert_eq!(
+        fields[11..14],
+        [
+            Initial::I32Property(Some(1)),
+            Initial::I32Property(Some(2)),
+            Initial::I32Property(Some(3))
+        ]
+    );
+    for (i, field) in fields.iter().enumerate() {
+        match field {
+            Initial::RpcOptionalReferenceI32 { rpc, value } => {
+                assert!((8..=10).contains(&i), "{i}");
+                assert_eq!(
+                    rpc.selector,
+                    i as u16 - 4,
+                    "query {i} publishes selector 4-6"
+                );
+                assert_eq!(*value, None, "query {i} starts empty");
+            }
+            Initial::I32Property(v) if ![4, 11, 12, 13].contains(&i) => {
+                assert_eq!(*v, None, "{i}")
+            }
+            _ => {}
+        }
+    }
+    let racers: Vec<(u16, u16)> =
+        t.h.race()
+            .ai
+            .iter()
+            .flat_map(|g| {
+                g.racers
+                    .members
+                    .iter()
+                    .map(|m| (m.ids.participant, m.ids.vehicle))
+            })
+            .collect();
+    assert_eq!(racers.len(), 3, "three opponents");
+    let human = (t.h.participant, t.h.car);
+    let [a, b, c] = [racers[0], racers[1], racers[2]];
+    let human_laps = [30.516, 26.929, 25.976, 24.934, 30., 30.];
+    let a_laps = [37.014, 35.932, 34.144, 29.667];
+    let b_laps = [36.714, 36.630, 34.379, 32.732];
+    let c_laps = [40., 36.564];
+    let frames = t.drive_laps(&[
+        (human.1, &human_laps),
+        (a.1, &a_laps),
+        (b.1, &b_laps),
+        (c.1, &c_laps),
+    ]);
+    let mut updates: Vec<(f64, Vec<(u16, u16, u32)>)> = Vec::new();
+    for (seconds, _, delivered) in &frames {
+        let calls = word_calls(delivered, tracking);
+        if calls.is_empty() {
+            continue;
+        }
+        let slots = calls
+            .into_iter()
+            .map(|(selector, method, reference, word)| {
+                assert_eq!(method, 0);
+                (
+                    selector,
+                    reference.expect("names the racer"),
+                    word.expect("the lap"),
+                )
+            })
+            .collect();
+        updates.push((*seconds, slots));
+    }
+    let expected: Vec<Vec<(u16, u16, u32)>> = vec![
+        vec![(4, human.0, 30_516)],
+        vec![(5, b.0, 36_714)],
+        vec![(6, a.0, 37_014)],
+        vec![(4, human.0, 26_929)],
+        vec![(6, b.0, 36_714), (5, a.0, 35_932)],
+        vec![(6, b.0, 36_630)],
+        vec![(6, c.0, 36_564)],
+        vec![(4, human.0, 25_976)],
+        vec![(5, a.0, 34_144)],
+        vec![(6, b.0, 34_379)],
+        vec![(4, human.0, 24_934)],
+        vec![(5, a.0, 29_667)],
+        vec![(6, b.0, 32_732)],
+    ];
+    eprintln!("board updates (race s, [(selector, participant, ms)]): {updates:?}");
+    assert_eq!(updates.len(), expected.len(), "{updates:?}");
+    assert_eq!(updates.iter().map(|u| u.1.len()).sum::<usize>(), 14);
+    for ((seconds, got), want) in updates.iter().zip(&expected) {
+        assert_eq!(got.len(), want.len(), "at {seconds}: {got:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert_eq!((g.0, g.1), (w.0, w.1), "at {seconds}: {got:?}");
+            // The accepted lap, within the race clock's f32 truncation.
+            assert!(
+                g.2.abs_diff(w.2) <= 1,
+                "at {seconds}: {got:?} against {want:?}"
+            );
+        }
+    }
+    // The final board is the accepted bests, ascending (official final
+    // slots 24934, 29667, 32732).
+    let race = t.h.race();
+    for (participant, ms) in [(human.0, 24_934), (a.0, 29_667), (b.0, 32_732)] {
+        let best = race.laps.best_ms(participant).unwrap();
+        assert!(best.abs_diff(ms) <= 1, "{participant}: {best}");
     }
 }

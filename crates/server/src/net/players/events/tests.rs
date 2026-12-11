@@ -31,7 +31,7 @@ pub(in crate::net::players) use restart::enter_free_roam;
 mod restart_rest;
 mod scenarios;
 mod selection;
-mod speedwall;
+pub(in crate::net::players) mod speedwall;
 mod start;
 mod volumes;
 

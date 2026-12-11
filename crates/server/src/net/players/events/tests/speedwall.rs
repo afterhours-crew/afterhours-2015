@@ -574,7 +574,7 @@ fn progress_zeroes_the_field_its_wall_does_not_rank() {
 
 /// A listener whose owned car has installed vehicle information, as the
 /// configured runtime resolves the raced car for Speedwall progress.
-fn raced_listener() -> (PlayerListener, u16) {
+pub(in crate::net::players) fn raced_listener() -> (PlayerListener, u16) {
     use crate::vehicle_content::{
         GarageContent,
         population::{Inventory, Owner, tests as population_tests},

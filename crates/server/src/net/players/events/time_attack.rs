@@ -51,6 +51,113 @@ impl Laps {
     }
 }
 
+/// The result tracking's live best-lap board (`timeattackresulttrackinglogic`
+/// fields 8-10, the `participantscorelistlogic` sorter queries by index 1, 2
+/// and 3). OBSERVED (official Amy Medium flow 9, tracking 6478): the
+/// creation at row 75383 sets the query indices (fields 11-13) to 1, 2 and 3
+/// and the tracking's own field 4 to 0, every slot empty; 14 host updates
+/// then name a participant and its best lap ms on the slot's query (`[6478,
+/// participant]`, selectors 4-6, method 0), each time a racer's completed
+/// lap changes a slot's holder or value: the human's first-slot laps 30516,
+/// 26929, 25976 and 24934, the final slots 24934, 29667 and 32732 of four
+/// entrants. Where one lap changes two slots, the lower slot went first (row
+/// 79373: slot 3 then slot 2; one sample). Equal laps keep the first holder
+/// (the sorter is stable; no official tie).
+/// The first slot's sorter-query selector on the tracking (official 6478
+/// publishes components 8, 9 and 10 as selectors 4, 5 and 6).
+pub(super) const FIRST_SLOT_SELECTOR: u16 = 4;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct LapBoard {
+    sorter: nfs_world::scoring::rank_sorter::Sorter,
+    slots: [Option<nfs_world::scoring::rank_query::Row>; drift::SLOTS],
+}
+
+impl Default for LapBoard {
+    fn default() -> Self {
+        Self {
+            sorter: nfs_world::scoring::rank_sorter::Sorter::new(
+                nfs_world::scoring::rank_sorter::Order::Ascending,
+            ),
+            slots: [None; drift::SLOTS],
+        }
+    }
+}
+
+impl LapBoard {
+    /// A racer's best lap after a completed lap: the slots whose holder or
+    /// value changed, as (slot, holder, lap ms), the lowest slot first.
+    pub(super) fn notify(
+        &mut self,
+        racer: u16,
+        best_ms: i32,
+    ) -> Result<Vec<(usize, u16, i32)>, replication::Error> {
+        let rows = self
+            .sorter
+            .notify(u64::from(racer), best_ms)
+            .map_err(|_| replication::Error::Bound)?
+            .to_vec();
+        let mut changed = Vec::new();
+        for (slot, current) in self.slots.iter_mut().enumerate() {
+            let row = rows.get(slot).copied();
+            if row != *current {
+                *current = row;
+                if let Some(row) = row {
+                    let holder =
+                        u16::try_from(row.participant).map_err(|_| replication::Error::Shape)?;
+                    changed.push((slot, holder, row.value));
+                }
+            }
+        }
+        changed.reverse();
+        Ok(changed)
+    }
+}
+
+/// The tracking creation's board values (official row 75383): the three
+/// sorter-query indices 1, 2 and 3 (the `participantscorelistlogic`
+/// SyncedInts, fields 11-13 in field order) and the tracking's own
+/// unmirrored SyncedInt object 2 (field 4) at 0; its meaning is not traced.
+pub(super) fn seed_tracking(
+    creation: &mut nfs_world::replication::entity::creation::Creation,
+    layout: &nfs_content::events::Layout,
+) -> Result<(), replication::Error> {
+    use nfs_world::replication::entity::Initial;
+    const LIST: &str = "gameplay/scoring/participantscorelistlogic";
+    let initial = creation
+        .body
+        .initial
+        .as_mut()
+        .ok_or(replication::Error::Shape)?;
+    if initial.len() != layout.fields.len() {
+        return Err(replication::Error::Shape);
+    }
+    let mut index = 0;
+    for (value, field) in initial.iter_mut().zip(&layout.fields) {
+        let int = field.class == "SyncedIntEntityData";
+        let seeded = if int && field.asset == LIST {
+            index += 1;
+            index
+        } else if int
+            && field.asset == layout.blueprint
+            && field.object == 2
+            && field.mirrors.is_none()
+        {
+            0
+        } else {
+            continue;
+        };
+        let Initial::I32Property(slot) = value else {
+            return Err(replication::Error::TypeMismatch);
+        };
+        *slot = Some(seeded);
+    }
+    if index != drift::SLOTS as i32 {
+        return Err(replication::Error::Shape);
+    }
+    Ok(())
+}
+
 /// The placing at the timer: (best lap ms, is_human, participant) in rank
 /// order. `roster` is the join order and holds the human exactly once.
 pub(super) fn time_attack_ranking(
