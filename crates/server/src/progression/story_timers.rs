@@ -15,18 +15,26 @@ use nfs_content::{
     progression::delays::{Delay, GatedDelay, level::LevelGatedDelay},
 };
 
-/// dragrace01's (#409 gap 22) installed lists, read from the installation:
-/// the REP-level-gated `ThreadStartDelay` and the context-guarded advice
-/// sender (`crate::messages::chapters::dragrace01`).
-pub fn dragrace01(
+/// The REP-level-gated timers and the context-guarded senders, read from
+/// the installation: dragrace01's (#409 gap 22) `ThreadStartDelay` and
+/// advice sender (`crate::messages::chapters::dragrace01`) and eddie01's
+/// `ThreadStartDelay` (level 20, `crate::messages::chapters::eddie01`;
+/// proposal `mro-account-threads-in-the-narrative-windows` section 2).
+pub fn level_gated_and_guarded(
     index: &mut nfs_content::assets::AssetIndex,
 ) -> (
     Result<Vec<LevelGatedDelay>, nfs_content::Error>,
     Result<Vec<Guarded>, nfs_content::Error>,
 ) {
-    use crate::messages::chapters::dragrace01 as travis;
+    use crate::messages::chapters::{dragrace01 as travis, eddie01 as eddie};
     (
-        index.objective_level_gated_delays(&travis::LEVEL_GATED_DELAYS.iter().copied().collect()),
+        index.objective_level_gated_delays(
+            &travis::LEVEL_GATED_DELAYS
+                .iter()
+                .chain(eddie::LEVEL_GATED_DELAYS)
+                .copied()
+                .collect(),
+        ),
         index.context_guarded_messages(
             &travis::GUARDED_INVITATIONS
                 .iter()
@@ -42,9 +50,9 @@ pub struct StoryTimers {
     pub objective_delays: Vec<Delay>,
     /// The opener-gated delays (`crate::messages::GATED_DELAYS`).
     pub gated_delays: Vec<GatedDelay>,
-    /// The REP-level-gated delays ([`dragrace01`]).
+    /// The REP-level-gated delays ([`level_gated_and_guarded`]).
     pub level_gated_delays: Vec<LevelGatedDelay>,
-    /// The context-guarded invitations ([`dragrace01`]).
+    /// The context-guarded invitations ([`level_gated_and_guarded`]).
     pub guarded_invitations: Vec<Guarded>,
 }
 

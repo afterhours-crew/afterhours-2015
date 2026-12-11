@@ -65,7 +65,7 @@ fn build_story(installed: &mut Installed) -> Arc<crate::progression::Content> {
         .unwrap();
     // dragrace01's lists and the attach chain: the functions `cli.rs` calls.
     let (level_gated_delays, guarded_invitations) =
-        crate::progression::story_timers::dragrace01(index);
+        crate::progression::story_timers::level_gated_and_guarded(index);
     let progression = crate::progression::story_timers::StoryTimers {
         objective_delays: delays,
         gated_delays: gated,

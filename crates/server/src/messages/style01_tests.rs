@@ -29,6 +29,9 @@ const DRIFT_CONTEST: u64 = 2_518_890_563_418_756_813;
 const OBJ02_DELAY: u64 = 2_587_389_349_500_688_163;
 const DRIFT_TRIAL: u64 = 2_493_080_601_309_776_656;
 const REP_LULL_DELAY: u64 = 2_317_343_010_798_820_556;
+const OBJ05_TOUGE: u64 = 2_330_024_199_827_696_748;
+const FMV02_DELAY: u64 = 2_812_994_564_495_666_177;
+const STYLE_FMV02: u64 = 2_368_503_899_089_681_292;
 const CONTEST_EVENT: &str = "gameplay/gamemodes/driftcontest_027_nar";
 const TRIAL_EVENT: &str = "gameplay/gamemodes/drifttrial_024_nar";
 
@@ -46,7 +49,10 @@ fn chapter_list(list: &'static [(&'static str, &'static [u64])]) -> Vec<u64> {
 
 /// `Obj01 Delay` (#57, 360 s) and `Obj02 Delay` (#61, 15 s) run after
 /// `FMV01 Delay`; `Rep lull Delay` (#60, 5 s) is held. Each is activated by
-/// the completion of the objective before it in the thread.
+/// the completion of the objective before it in the thread. `FMV02 Delay`
+/// (#58, 120 s) runs too, activated by `Obj05 Touge`'s completion.
+// Proposal mro-account-threads-in-the-narrative-windows (section 1: Two
+// minutes after the Style touge Manu invites the driver to the second video).
 #[test]
 fn installed_style01_runs_its_two_thread_timers_and_holds_the_rep_lull() {
     let Some(mut index) = open() else {
@@ -54,7 +60,7 @@ fn installed_style01_runs_its_two_thread_timers_and_holds_the_rep_lull() {
     };
     assert_eq!(
         chapter_list(&STORY_DELAYS),
-        [FMV01_DELAY, OBJ01_DELAY, OBJ02_DELAY]
+        [FMV01_DELAY, OBJ01_DELAY, OBJ02_DELAY, FMV02_DELAY]
     );
     assert_eq!(chapter_list(&HELD_STORY_DELAYS), [REP_LULL_DELAY]);
     let run: Vec<u64> = runtime_story_delays()
@@ -108,6 +114,70 @@ fn installed_style01_runs_its_two_thread_timers_and_holds_the_rep_lull() {
             "{objective}"
         );
     }
+    // FMV02 Delay: the installed 120 s (Delay #58; official mro-easy
+    // 257.250 s -> 377.443 s, 120.193 s), active once Obj05 Touge completes
+    // (#91 COMPLETED -> #94 Active), and it activates StyleFMV02 (#94
+    // COMPLETED -> #89 Active).
+    let fmv02 = index
+        .objective_delays(CHAPTER, &BTreeSet::from([FMV02_DELAY]))
+        .unwrap();
+    assert_eq!(
+        fmv02
+            .iter()
+            .map(|d| (d.objective, d.duration))
+            .collect::<Vec<_>>(),
+        [(FMV02_DELAY, Duration::from_secs(120))]
+    );
+    assert!(run.contains(&FMV02_DELAY));
+    assert_eq!(
+        activation(FMV02_DELAY),
+        serde_json::json!({ "completed": OBJ05_TOUGE })
+    );
+    assert_eq!(
+        activation(STYLE_FMV02),
+        serde_json::json!({ "completed": FMV02_DELAY })
+    );
+}
+
+/// `StyleFMV02`'s `IsActive` sends `style_01_pho_invitefmv02_01` (#116) on
+/// the normal manager, persisted, as `StyleFMV01`'s sends its invitation
+/// (official mro-easy 377.443 s, s106 m2 in the row of StyleFMV02's
+/// activation).
+// Proposal mro-account-threads-in-the-narrative-windows (section 1: Two
+// minutes after the Style touge Manu invites the driver to the second video).
+#[test]
+fn installed_style01_second_video_invitation_follows_style_fmv02() {
+    let Some(mut index) = open() else {
+        return;
+    };
+    let invitations = index
+        .active_objective_messages(
+            &ACTIVE_INVITATIONS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+        )
+        .unwrap();
+    let content = Content::prepare(&mut index).unwrap();
+    let normal = index.message_managers().unwrap().normal;
+    let sent: Vec<_> = invitations
+        .iter()
+        .filter(|i| i.objective == STYLE_FMV02)
+        .collect();
+    let [invitation] = sent.as_slice() else {
+        panic!("one invitation for StyleFMV02: {sent:?}")
+    };
+    assert_eq!(invitation.manager, normal);
+    let message = content.catalog.by_hash(invitation.hash).unwrap();
+    assert!(message.persisted);
+    assert!(
+        message
+            .name
+            .to_lowercase()
+            .ends_with("style_01_pho_invitefmv02_01"),
+        "{}",
+        message.name
+    );
 }
 
 /// The session sends each event's invitation when its objective becomes
