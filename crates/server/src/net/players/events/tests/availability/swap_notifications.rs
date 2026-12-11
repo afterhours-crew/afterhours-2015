@@ -109,6 +109,13 @@ struct Variant {
 /// ordinary variant's the lower selector) is the installed one
 /// (`installed::start_area_swap_order`).
 fn swap_setup(shared: bool) -> (Harness, Variant, Variant) {
+    swap_setup_held(shared, [false, false])
+}
+
+/// [`swap_setup`] with the chosen variants' start areas held by their
+/// start-volume programs whatever the story condition
+/// (`held_swap_fixture`: `[ordinary, narrative]`).
+fn swap_setup_held(shared: bool, held: [bool; 2]) -> (Harness, Variant, Variant) {
     let mut h = setup();
     let mut event = fixture::event();
     event.game_mode_id = "constructed/narrative_variant".into();
@@ -121,7 +128,11 @@ fn swap_setup(shared: bool) -> (Harness, Variant, Variant) {
         nfs_services::speedwall::Layout::TimeRep,
     )
     .unwrap();
-    let availability = event_logic::availability::swap_fixture((&h.content, 8), (&narrative, 9));
+    let availability = if held == [false, false] {
+        event_logic::availability::swap_fixture((&h.content, 8), (&narrative, 9))
+    } else {
+        event_logic::availability::held_swap_fixture((&h.content, 8), (&narrative, 9), held)
+    };
     let catalog = Catalog::new_gated(
         vec![h.content.as_ref().clone(), narrative.clone()],
         availability,
@@ -339,4 +350,132 @@ fn a_swap_while_the_event_step_waits_leaves_the_notifications_to_the_map() {
         "the volumes follow without the notifications"
     );
     assert!(h.run(2200, vec![]).rpcs.is_empty(), "published once");
+}
+
+/// Spec: none (proposal `start-areas-follow-start-volume-programs.md`: the
+/// swap pass compares held start areas, not map visibility; proposal
+/// `start-areas-swap-in-notification-order.md`: only a pass that joins and
+/// releases start areas sends the notifications beside the volumes).
+/// The ordinary event's start area is held by its start-volume program
+/// while the objective hides it (CONSTRUCTED, `held_swap_fixture`). When the
+/// objective activates, the map visibility swaps the two variants but the
+/// start areas do not: the narrative variant's joins and the ordinary one's
+/// stays. A pass that only joins leaves every notification to the map, which
+/// publishes each once; the ordinary start volume is not released. Round 37
+/// (review M3): `event_area_notifications` judging the pass by visibility
+/// reserves the notifications of a swap that does not happen.
+#[test]
+fn a_hidden_event_whose_start_area_holds_makes_no_swap() {
+    let (mut h, ordinary, narrative) = swap_setup_held(false, [true, false]);
+    let p = h.participant;
+    let first = h.run(1000, vec![]);
+    let mut got = sent(&first.rpcs);
+    got.sort_unstable();
+    let mut expected: Vec<_> = ordinary
+        .notifications
+        .iter()
+        .map(|&s| (s, 0, None))
+        .collect();
+    expected.push((ordinary.volume, 0, Some(p)));
+    expected.sort_unstable();
+    assert_eq!(got, expected, "the ordinary event offered");
+    assert!(h.run(1100, vec![]).rpcs.is_empty(), "published once");
+    h.listener.persistent = Some(saved(true, false));
+    let joined = h.run(2000, vec![]);
+    assert!(
+        h.listener.event_discovery.reserved.is_empty(),
+        "no start area released: nothing reserved"
+    );
+    let mut got = sent(&joined.rpcs);
+    got.sort_unstable();
+    let mut expected: Vec<_> = ordinary
+        .notifications
+        .iter()
+        .map(|&s| (s, 1, None))
+        .chain(narrative.notifications.iter().map(|&s| (s, 0, None)))
+        .collect();
+    expected.push((narrative.volume, 0, Some(p)));
+    expected.sort_unstable();
+    assert_eq!(
+        got, expected,
+        "the map publishes each notification once; the ordinary start volume stays"
+    );
+    assert!(h.run(2100, vec![]).rpcs.is_empty(), "published once");
+}
+
+/// Spec: none (proposal `start-areas-follow-start-volume-programs.md`:
+/// during a race, crossing a held start area of an event the driver cannot
+/// see creates the external-set filter and the linked filters, OBSERVED
+/// official mro-easy circuitrace_019 filters at 2982.606 s, sprint_race_042
+/// at 467.344 s).
+/// The driver races the ordinary event and crosses the narrative variant's
+/// start area, held by its start-volume program but hidden from the map
+/// (CONSTRUCTED, `held_swap_fixture`). Entry creates the filters only, no
+/// start prompt; leaving deletes them; the race is untouched. Round 37
+/// (review M5): the free-roam guard without `!racing` creates nothing here.
+#[test]
+fn a_race_crossing_of_a_hidden_events_start_area_creates_its_filters() {
+    let (mut h, _, narrative) = swap_setup_held(false, [false, true]);
+    let p = h.participant;
+    let narrative_id = h
+        .listener
+        .events
+        .as_ref()
+        .unwrap()
+        .iter()
+        .nth(1)
+        .unwrap()
+        .record_id();
+    h.run(1000, vec![]);
+    assert!(
+        h.listener.event_state.entries[&p]
+            .areas
+            .contains_key(&narrative_id)
+    );
+    let crossing = |h: &Harness, selector: u16, inside: bool| {
+        let t = 12.5f64.to_bits();
+        rpc(
+            &[h.scene(), p],
+            selector,
+            if inside { 2 } else { 3 },
+            &[(t >> 32, 32), (t & 0xffff_ffff, 32), (0, 32), (0, 7)],
+        )
+    };
+    let entered = h.run(1100, vec![h.start_crossing(2)]);
+    assert_eq!(
+        entered.created().len(),
+        5,
+        "the ordinary event's start area"
+    );
+    let area = h.listener.event_state.entries[&p].areas[&h.content.record_id()]
+        .area
+        .clone();
+    h.run(1200, vec![logic(START, area[1])]);
+    super::super::catalog::race_from_intro(&mut h, 1200);
+    let (event, mode) = (h.race().event_id, h.race().game_mode);
+    assert_eq!(event, h.content.record_id());
+
+    let entered = h.run(5000, vec![crossing(&h, narrative.volume, true)]);
+    let held = &h.listener.event_state.entries[&p].areas[&narrative_id];
+    let filters = held.filters.clone();
+    assert!(
+        held.inside && held.area.is_empty(),
+        "no start prompt in the race"
+    );
+    assert_eq!(
+        filters.len(),
+        2,
+        "the external-set filter and the linked filter"
+    );
+    assert!(
+        filters.iter().all(|id| entered.created().contains(id)),
+        "created on entry"
+    );
+    let left = h.run(5100, vec![crossing(&h, narrative.volume, false)]);
+    assert_eq!(left.deleted(), filters);
+    assert!(left.created().is_empty());
+    let held = &h.listener.event_state.entries[&p].areas[&narrative_id];
+    assert!(!held.inside && held.filters.is_empty());
+    assert_eq!((h.race().event_id, h.race().game_mode), (event, mode));
+    assert_eq!(h.race().phase, Phase::Racing);
 }

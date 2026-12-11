@@ -279,6 +279,9 @@ pub(super) struct Lane {
     /// until the traffic population commits its registrations and records.
     pub(super) patrols: Vec<(u16, u32, usize)>,
     failed: bool,
+    /// When the lane last deleted a finished pursuit's ghosts (its mode):
+    /// a creation within [`LATE_START_WITHIN`] of it starts late.
+    mode_deleted_at: Option<f64>,
     /// Tests: the racers' poses in place of the world cars' (the hosted
     /// fixture has no world car).
     #[cfg(test)]
@@ -298,6 +301,21 @@ const MAX_ESCAPE_REPS: usize = 8;
 /// Which object sends it is not traced; the spread of 0.3 s (one to three
 /// host frames) is not modelled.
 pub(super) const ESCAPE_REP_DELAY: f64 = 3.5;
+/// A pursuit created this soon (seconds) after the lane's previous mode was
+/// deleted starts its mode [`LATE_START`] late (proposal
+/// `pursuit-chase-starts-late-after-a-recent-pursuit`). OBSERVED, all 13
+/// official creations at heat 2 or more (six decodes): the two whose
+/// activation charge is not in the creation's snapshot (MRO 2977.884,
+/// outlaw-medium 2245.218) were created 3.804 and 4.604 s after the
+/// previous mode's deletion; the 11 others 6.703 s or more after it, or
+/// with none before. CONSTRUCTED: the midpoint of 4.604 and 6.703. The
+/// cause is NOT TRACED.
+pub(super) const LATE_START_WITHIN: f64 = 5.65;
+/// The late start's delay after the creation: one host packet. OBSERVED:
+/// the creation cop's ChaseTargetGoal 0.099 s (MRO row 154834) and
+/// 0.097 s (outlaw-medium) after the creation row in those two pursuits;
+/// the activation follows on the next HeatEscalation pass.
+pub(super) const LATE_START: f64 = 0.1;
 
 /// One racer's tracker and its pre-mode illegalactivityplb.
 #[derive(Clone, Debug)]
@@ -2598,11 +2616,18 @@ impl PlayerListener {
                         plb: true,
                     })
                     .map_err(|_| replication::Error::Shape)?;
+                    let late = lane
+                        .mode_deleted_at
+                        .is_some_and(|deleted| created_at - deleted < LATE_START_WITHIN);
+                    if late {
+                        session.start_late(created_at + LATE_START);
+                    }
                     tracing::info!(
                         cop,
                         pursued,
                         ?reason,
                         ?remembered,
+                        late,
                         "pursuit created on a trigger"
                     );
                     carriers.extend(created);
@@ -3006,6 +3031,7 @@ impl PlayerListener {
                     changed_event = Some(event);
                 }
                 lane.session = None;
+                lane.mode_deleted_at = Some(now);
                 lane.chasers.clear();
                 // S5: the mode's deletion releases the holds it still has
                 // (the end row released its chasers' and gave them the

@@ -652,6 +652,10 @@ impl Session {
     pub fn host(&self) -> &Host {
         &self.host
     }
+    /// The mode's entities start at `at` ([`Host::start_late`]).
+    pub fn start_late(&mut self, at: f64) {
+        self.host.start_late(at);
+    }
     /// The re-spot's geometry for the next frames ([`Host::set_geometry`]).
     pub fn set_spot_geometry(&mut self, racer_speed: f32, distances: BTreeMap<u16, f32>) {
         self.host.set_geometry(racer_speed, distances);

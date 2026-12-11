@@ -192,10 +192,8 @@ pub(crate) fn gated_fixture(event: &crate::event_logic::Content) -> Arc<Content>
         volume: site(e.start_volume),
         notifications: notifications.iter().copied().collect(),
     }];
-    source.availability.start_volumes = BTreeMap::from([(
-        site(e.start_volume),
-        program(json!([{"Fact":{"Player":manager}}])),
-    )]);
+    source.availability.start_volumes =
+        BTreeMap::from([(site(e.start_volume), membership.clone())]);
     source.availability.memberships = notifications
         .iter()
         .map(|&notification| Binding {
@@ -264,10 +262,7 @@ pub(crate) fn swap_fixture(
             }
         }
         visibility.insert(e.game_mode_id.clone(), Visibility { conditions: own });
-        start_volumes.insert(
-            site(e.start_volume),
-            program(json!([{"Fact":{"Player":manager}}])),
-        );
+        start_volumes.insert(site(e.start_volume), membership.clone());
         entries.push(Entry {
             id: e.game_mode_id.clone(),
             scene: e.scene.clone(),
@@ -289,12 +284,65 @@ pub(crate) fn swap_fixture(
     Arc::new(Content::new(source, &known()).unwrap())
 }
 
+/// The gated event with the shape of an ordinary event the driver cannot see
+/// (#409 round 36): CONSTRUCTED simplification, its start-volume program is
+/// the player alone, so it holds while the visibility (the story condition)
+/// does not. READ installed program (sprint_race_042 serializer 140,
+/// r36/story/probe/avail.json): the player minus the blocking states, minus
+/// its own mission while active and incomplete, minus prestige, united with
+/// a copy set; it holds for this driver as the constructed one does. Its
+/// visibility is installed as a REP level of 999 or a mission completion.
+pub(crate) fn hidden_fixture(event: &crate::event_logic::Content) -> Arc<Content> {
+    let base = gated_fixture(event);
+    let mut source = base.source.clone();
+    let manager = base.player_manager().clone();
+    for program in source.availability.start_volumes.values_mut() {
+        *program = program_of(&manager);
+    }
+    Arc::new(Content::new(source, &known()).unwrap())
+}
+/// [`swap_fixture`] whose chosen variants' start-volume programs are the
+/// player alone (the CONSTRUCTED simplification of [`hidden_fixture`]): their
+/// start areas hold whatever the story condition, while each variant's
+/// visibility still follows it (#409 round 37, the review's M3 and M5 gaps).
+pub(crate) fn held_swap_fixture(
+    ordinary: (&crate::event_logic::Content, usize),
+    narrative: (&crate::event_logic::Content, usize),
+    held: [bool; 2],
+) -> Arc<Content> {
+    let base = swap_fixture(ordinary, narrative);
+    let mut source = base.source.clone();
+    let manager = base.player_manager().clone();
+    for (content, hold) in [ordinary.0, narrative.0].into_iter().zip(held) {
+        let e = content.event();
+        let volume = Endpoint {
+            scene_key: e.scene_content_key,
+            serializer: e.start_volume,
+        };
+        if hold {
+            *source.availability.start_volumes.get_mut(&volume).unwrap() = program_of(&manager);
+        }
+    }
+    Arc::new(Content::new(source, &known()).unwrap())
+}
+fn program_of(manager: &Identity) -> Program {
+    program(json!([{"Fact":{"Player":manager}}]))
+}
+
 pub(crate) fn level_fixture(event: &crate::event_logic::Content) -> Arc<Content> {
     use nfs_content::events::discovery::integers::Store;
     let base = gated_fixture(event);
     let mut source = base.source.clone();
     let manager = base.player_manager();
     source.conditions.clear();
+    // Installed start-volume programs carry no level range (READ, round 36): only
+    // the visibility notifications below are level-gated.
+    for program in source.availability.start_volumes.values_mut() {
+        *program = serde_json::from_value(
+            json!({"ops":[{"Fact":{"Player":manager}}],"ranges":[],"empty_sets":[]}),
+        )
+        .unwrap();
+    }
     let id = |index| Identity {
         asset: "constructed/level".into(),
         index,
