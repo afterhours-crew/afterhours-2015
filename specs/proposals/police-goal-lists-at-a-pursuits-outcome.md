@@ -82,7 +82,7 @@ No change is preceded by an emptying record; the two emptied lists (7288 at 3049
     Scenario: A police car whose pursuit is removed is told to wander, whatever its orders were
       Given a police car that took its earlier orders again at its pursuit's outcome
       And no other game mode holds the car
-      When the pursuit is removed
+      When the pursuit's game mode lets the car go, at its end row before the mode is deleted
       Then the car is given new orders to wander and to look for lawbreakers with no target
       And its earlier orders are removed
 
@@ -91,10 +91,16 @@ No change is preceded by an emptying record; the two emptied lists (7288 at 3049
 `nfs_world::replication::players::ai`: `PoliceGoals::Restore` builds the list the cop had
 outside a pursuit (`PoliceBase`: the route pair of `start_ai_patrol_goals`, the lone goal of
 `start_ai_police_goal`, the wander pair after `Resume` or a tail). `net::players::pursuits`
-(`goal_steps`): the evaded and surrendered outcomes give every chaser `Restore`; when the mode is
-deleted, a cop whose last hold ends there and that took `Restore` takes the wander pair. A police
-list change is one Actor record: `references_a`, and `flag_a` true only on the dispatch's lists.
-Tests: `net::players::pursuits::tests::instance_patrol_resume`,
+(`goal_steps`): the evaded and surrendered outcomes give every chaser `Restore`; the pursuit's
+end row (the illegal-activity ghost's deletion, 3.6 s after an escape and 1.0 s after a
+surrender) takes every chaser that took `Restore` out of the mode's set, which ends its hold, and
+gives it the wander pair in that row's update (server commit c6bf72e9). A police list change is one
+Actor record: `references_a`, and `flag_a` true only on the dispatch's lists. After its outcome a
+held cop is scored by distance again: at 800 m or more (3D) from every human its car departs
+(`pursuit_despawnable_cops`; MEASURED mro-easy, `r33/cops/carpos-mro.txt`: car 6868 deleted
+2972.381 at 801.0 m, 2.299 s after its code 3; car 7289 deleted 3049.980 at 984.9 m, 0.299 s after
+its code 3; car 7069 kept at 420.4 m; the view's `MaxDistance` 800 m TRACED in round police-r13,
+`traffic_content::population` module docs). Tests: `net::players::pursuits::tests::instance_patrol_resume`,
 `traffic_content::population::tests::instance_resume`,
 `replication::players::ai` (`a_police_list_change_is_one_actor_record`).
 
@@ -103,8 +109,14 @@ Tests: `net::players::pursuits::tests::instance_patrol_resume`,
 - The row. The server sends the outcome list in the outcome's update for every car; officially
   7288 and 1733 have an emptied list first and the list one row later (2 of 9), and 1478 takes its
   list one row BEFORE the code 3. What decides either is not known.
-- The hold's end comes in the pass that deletes the pursuit's mode; officially 0.2 s before the
-  deletion (3.70 s after an escape, 1.00 s after a surrender).
+- The hold's end comes in the end row's update, 3.6 s after an escape and 1.0 s after a
+  surrender; officially one host row after the end row (mro-easy 7068: end row 3012.482, wander
+  pair 3012.581, +3.699 s after its code 3) and 0.2 s before the mode's deletion. The pursuit's
+  mode is then deleted in a later pass (the client's GameModeRoot method 0 answer).
+- The 800 m departure of a held cop past its outcome takes its participant and actor with the car
+  (the existing `depart`); officially only the car and its goals leave the client and the actor and
+  participant stay until the hold ends (mro-easy actor 6867 deleted 2973.683, participant 2973.782,
+  car 6868 2972.381). DIVERGENCE.
 - An instance patrol car's bust or surrender is in no capture; the rule of the other cars is
   applied (the route order again at a surrender, the halt at a bust). SERVER RULE.
 - A cop's creation still names its first list with the event AI's two records (an emptying

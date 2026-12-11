@@ -246,6 +246,16 @@ fn run_through_the_end_row(listener: &mut PlayerListener, cop: u16, outcome: u64
                     before.iter().all(|g| deleted.contains(g)),
                     "the earlier goals are deleted in the end row's update"
                 );
+                // The end row ended the cop's hold (TRACED 0x144609e30:
+                // the pair is built only at a hold count of 0), so the
+                // dispatch may despawn it while the mode still lives.
+                assert!(
+                    listener
+                        .pursuit
+                        .dispatch
+                        .despawnable(cop, [5_000., 0., 0.], &[[0.; 3]]),
+                    "the cop's hold ended in the end row at {t} ms"
+                );
                 wandered = Some((t, goal_ids(listener, cop)));
             }
             None => {}
