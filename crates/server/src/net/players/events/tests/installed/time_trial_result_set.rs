@@ -6,7 +6,10 @@
 //! the frame that starts the result reporting creates the mode's third
 //! `addsetparticipantnoevent` and deletes the results frame's set logic,
 //! result analysis logic and awards logic; the new set logic goes with the
-//! game mode.
+//! game mode (OBSERVED for the solo mode 6766 only; after mode 3640, which
+//! had an opponent, the official set logic stays 27.3 s longer: open,
+//! proposal point 1). The emitted frame itself is asserted in
+//! `time_trial_result_frame`.
 //!
 //! OBSERVED (mro-easy, world seconds): time_trial_020_nar, mode 6766: 7421
 //! created at 3041.280 in the row of s64 m1, s24 m0, s24 m1, s5 m0 and s0
@@ -106,9 +109,12 @@ fn a_time_trials_result_row_replaces_its_results_set_logic() {
     assert_eq!(checked, ids.len());
 }
 
-/// The rule is the time trial's: a sprint keeps its results frame's logics
-/// to the departure and creates no third set logic (not compared with an
-/// official sprint row in this round).
+/// The third set logic is the time trial's: a sprint's result row creates
+/// none. OBSERVED, official E1026: the four completed sprints (modes 649,
+/// 2115, 3349, 4301) create no set logic in their `s0 m1` rows (269.798,
+/// 564.895, 809.698, 1041.996). Those rows delete the results set logic,
+/// the outro logic and the awards logic, which this server still keeps to
+/// the departure (open, proposal point 7): nothing is asserted on them.
 #[test]
 fn a_sprints_result_row_keeps_its_results_set_logic() {
     let Some(mut installed) = installed() else {
@@ -117,11 +123,8 @@ fn a_sprints_result_row_keeps_its_results_set_logic() {
     let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
     let world = world(&mut installed, &sprint);
     let content = sprint.contents().next().unwrap().clone();
-    let (h, _, _, before, _) = to_report(&world, &content);
+    let (h, _, _, _, _) = to_report(&world, &content);
     let race = h.race();
     assert!(race.reporting_started);
     assert!(!race.logics.contains_key(&Logic::AddSet(2)));
-    for logic in RESULTS {
-        assert_eq!(race.logics.get(&logic), before.get(&logic), "{logic:?}");
-    }
 }

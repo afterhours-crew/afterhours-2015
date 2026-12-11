@@ -230,6 +230,10 @@ pub struct Content {
     /// (bus, ordinal), read from the installation at start (empty without it).
     /// Fired on that root once the participant has entered the game.
     pub debug_hides: Vec<(u32, u32)>,
+    /// Per main-branch objective, the mission-chapter rows its completion
+    /// fires on the main progression root, in firing order; read from the
+    /// installation at start (empty without it).
+    pub completion_fires: BTreeMap<u64, Vec<nfs_content::logic_events::CompletionFire>>,
     /// Installed phone messages and managers, read at start (None without
     /// the installation): restored and initiated as the participant enters.
     pub messages: Option<std::sync::Arc<crate::messages::Content>>,
@@ -663,6 +667,21 @@ impl Content {
         self.debug_hides = hides;
         Ok(self)
     }
+    /// Attach the installed completion fires (bounded).
+    pub fn with_completion_fires(
+        mut self,
+        fires: BTreeMap<u64, Vec<nfs_content::logic_events::CompletionFire>>,
+    ) -> Result<Self, Failure> {
+        if fires.len() > MAX_COMPLETION_OBJECTIVES
+            || fires.values().any(|rows| {
+                rows.is_empty() || rows.len() > nfs_content::logic_events::MAX_COMPLETION_FIRES
+            })
+        {
+            return Err(Failure::ProfileConfig);
+        }
+        self.completion_fires = fires;
+        Ok(self)
+    }
     pub fn load(path: &Path) -> Result<Self, Failure> {
         Ok(Self::from_definition(
             data::Content::load(path).map_err(parse_error)?,
@@ -682,6 +701,7 @@ impl Content {
             settings: value.settings,
             speed_list_bypass: value.speed_list_bypass,
             debug_hides: Vec::new(),
+            completion_fires: BTreeMap::new(),
             messages: None,
             tutorials: None,
             presence: None,
@@ -702,6 +722,7 @@ impl Content {
 }
 /// Bound on debug-print Hide events (the supported build has 113).
 const MAX_DEBUG_HIDES: usize = 1024;
+const MAX_COMPLETION_OBJECTIVES: usize = 1024;
 fn restore_objective(
     loaded: &Loaded,
     id: u64,

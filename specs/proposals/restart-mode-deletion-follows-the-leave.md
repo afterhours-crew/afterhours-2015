@@ -97,6 +97,42 @@ a_release_in_a_pass_with_other_output_is_a_notification_produced_before_that_pas
 case `won-restart-007` with `tools/story_restart_transition.py --mode ours` in the research
 repository.
 
+## Two readings of the official release (round 33; the round 32 review's second occurrence)
+
+The scenario step above ("released right after the player has left free roam") is ONE reading of
+one sample, the Restart. It is INFERRED, not a rule read from the host. The three official ends
+(E994 run 02, rows as the round 32 review printed them with its own reader) allow two readings:
+
+1. After the free-roam Leave. Restart row 7066: #8 and #9 are the two Leave calls (STARTUP
+   selector 1 method 1, Gameplay selector 45 method 4), #10 to #14 and row 7070 #0 to #2 the eight
+   states. This is what the server builds (the Restart-only hold `restart::Instance::course`).
+   It says nothing about an end without a Leave.
+2. With the mode's deferred teardown, once no racer of the mode remains. Restart row 7066: #3 to
+   #7 are five calls to the already deleted mode's objects (sublevel 188 `s0 m1`, mode `s0 m7`,
+   `s5 m1`, `s12 m0`, `s0 m4`), 0.799 s after the deletion (137.782 to 138.581), and the states
+   follow in that row. Abandon (no free-roam Leave): the same five calls are row 10078 #10 to #14
+   (197.586 s) and the states are the next host row, 10085 #8 to #13 and 10091 #0 and #1, 0.899 s
+   after the deletion (196.787), right before the route's checkpoint disables. Finish: the racers
+   stay 67 s; the states are row 27031 (#3 to #10), one frame after the racers' participants are
+   deleted (row 27024), right before the checkpoint disables.
+
+The abandon rows fit only the second reading (there is no Leave to follow). The second reading
+fits all three ends as "the course is released when the event's teardown runs": with the queue
+tail about 0.8 to 0.9 s after the deletion when no racer is left (Restart, abandon), and when
+the last racer has gone (finish). In the Restart the Leave calls may stand between the tail and
+the states only because the relocation leaves free roam in that row.
+
+Not built in round 33 (lane prog): the second reading as the one rule. What it needs: the course
+held by the event's teardown (`net::players::events::teardown`: `State::roadblock_course` would
+return the left mode's course while its `Teardown` waits) for the finish and the abandon; a
+teardown entry for an end without racers, 0.8 s after the deletion (ours has none: the
+checkpoint disables go in the pass of the leave); and at a Restart the same wait in place of the
+STARTUP Leave anchor. The five tail calls to the deleted mode are not sent by this server (their
+target is gone). Until then the server's Restart anchor stays, labelled INFERRED, and the
+finished and abandoned courses are released at the client's leave (0.8 to 67 s early).
+Timing today: ours releases 500 ms after the client's leave at a Restart, the official host
+883 ms.
+
 ## Not built, and differences that stay open
 
 - At a Restart the official host sends the eight states after both calls of the free-roam

@@ -29,7 +29,7 @@ use nfs_content::progression::conditions::Fact;
 /// A session listener on `loaded` with the installed story, as
 /// `dragrace01_session` builds it (the installed REP thresholds in the
 /// garage logic).
-fn session(
+pub(super) fn session(
     installed: &Installed,
     story: &Arc<crate::progression::Content>,
     loaded: Arc<crate::persistent::Loaded>,

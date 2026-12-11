@@ -4,8 +4,9 @@ Proposed for the owner's approval as an addition to `specs/events/time-trials.fe
 2026-12-07), which is unchanged; its one scenario is about the target time and the rewards, and no
 APPROVED scenario states the creations and calls below. Until a decision is made, no test cites a
 scenario for them. Point 1 is built (a server rule from the official rows below; test
-`net::players::events::tests::installed::time_trial_result_set`). Points 2 to 6 are not built;
-each says why and what would settle it.
+`net::players::events::tests::installed::time_trial_result_set` and, for the emitted frame,
+`time_trial_result_frame`). Points 2 to 7 are not built; each says why and what would settle it.
+Round 33 (lane prog) corrected points 1, 2, 3 and 5 after the round 32 review and added point 7.
 
 Labels: TRACED (address), OBSERVED (capture, world time in seconds), READ (file and line, or
 asset and node), RAN (script and output), INFERRED, CONSTRUCTED.
@@ -49,11 +50,26 @@ deletion (228.350) and the result row creates nothing.
 Built: when a time trial's result reporting starts (the step that sends the outro's m1 and result
 reporting m0), the server creates the mode's third set logic and deletes the finish row's set
 logic, result analysis logic and awards logic; the new set logic goes with the mode at the
-departure. INFERRED: that the row's creation is the third spawner (the creation record names the
-blueprint and the sub-ID, which the three share). A mode that authors no third spawner keeps its
-results logics to the departure, as before. The rule is the time trial's only: the drift trial's
-result row creates no set logic (DriftTrial_023_NAR 477.747 and 477.848), and no official sprint
-row was compared in this round.
+departure. OBSERVED: the creation record names its spawner, in the `target_selector` of its
+reference to the mode. The ten time trial set logics of mro-easy carry 79 at the countdown (2298
+at 511.347, 3702 at 713.549, 6577 at 2847.279, 6819 at 2912.383), 80 at the finish (4331 at
+784.456, 7392 at 3032.180) and 81 in the result or exit row (4445 at 801.651, 7421 at 3041.280,
+3166 at 621.348, 6606 at 2850.279); ours carries 81 (the frame test pins it). A mode that authors
+no third spawner keeps its results logics to the departure, as before. The third set logic is the
+time trial's only: the drift trial's result row creates none (DriftTrial_023_NAR 477.747 and
+477.848), nor do the four completed sprints of E1026 (modes 649, 2115, 3349, 4301; `s0 m1` rows
+269.798, 564.895, 809.698, 1041.996). Those sprint rows and the drift trial 2718's (mro-easy
+2126.467) do delete the results set logic, the outro logic and the awards logic: see point 7.
+
+The set logic's lifetime, OBSERVED on both completed runs: 7421 of the solo mode 6766 is deleted
+with the mode and its telemetry logic 6768 at 3041.482. 4445 of mode 3640 (one AI racer) is NOT
+deleted with the mode: 3640 goes alone at 801.852, and 4445 with the mode's telemetry logic 3642
+at 829.149, 27.3 s later (not built, (a) below).
+
+Since round 33 the step's calls wait for the step's section (`Out::follow_from`, set when the
+result set is produced): the outro's end, the result reporting and final state calls leave in the
+frame of the creation and the three deletions or later, never ahead of it (test
+`time_trial_result_frame`).
 
 Ours after the change (RAN the story case `won-time-trial-020-nar` on server 29d174a5): the result
 calls at 227.650 as before; 515 created and 503, 504 and 505 deleted at 227.800, three host rows
@@ -67,7 +83,13 @@ research cc52c6dc6); no class was added.
 
 Not built, named: (a) with an AI racer still in the world the official set logic outlives the mode:
 3166 (created 621.348 in the bust row) is deleted at 624.946 with the racer's participant 2243 and
-actor 2242, not at 621.747 with mode 2246; ours deletes it with the mode. (b) An exit without a
+actor 2242, not at 621.747 with mode 2246; 4445 and the telemetry logic 3642 of the completed mode
+3640 are deleted at 829.149, 27.3 s after the mode (801.852); ours deletes the set logic and the
+telemetry logic with the mode in both cases. OBSERVED at the completed run: the racer's wander
+goal 4449 and speed limit goal 4450, created in the result row 801.651, are deleted at 829.051,
+one row before 3642 and 4445; the racer's participant stays. INFERRED: the two logics wait for
+the mode's last AI racer to leave its post-race wander (or the world, at the bust). Two samples
+of one capture (decision d14: not built). (b) An exit without a
 result creates one too: 6606 at 2850.279 in the quit row of mode 6535 (`s49 m0`, `s7 m1`, `s5 m0`,
 `s0 m1`), deleted with the mode at 2850.479; 3166 in the bust row. Ours creates none on a quit or a
 bust (`bust-inside-an-event.md` names the bust's). (c) The official result row is also the outro's
@@ -100,8 +122,11 @@ replicates the instance game mode (`s10 m1`, `s2 m0` and this call form one row)
 host is not traced.
 
 Also OBSERVED: the mode is deleted 0.202 s after `s0 m1` (0.159 s after the client's leave) in
-this run, 0.196 to 0.201 s in the other three. Ours deletes it 0.700 s after `s0 m1` (0.650 s
-after the leave, 228.350), behind the map calls still queued from the result. Not changed here.
+this run, 0.196 to 0.201 s in the other three. Ours deleted it 0.700 s after `s0 m1` (0.650 s
+after the leave, 228.350) on server 56722cea, behind the map calls still queued from the result,
+and 0.550 s after `s0 m1` (0.500 s after the leave, 228.200) on server 29d174a5, the build with
+point 1. Why the result row's section moved the deletion 150 ms earlier was not examined. Still
+later than the official host; not changed.
 
 ## 3. The route goal's row at the countdown: the official rows differ among themselves (not built)
 
@@ -124,6 +149,17 @@ host's own row packing, which differs in every one of the four runs; no rule of 
 it. The server is not changed to copy one of four. What would settle it: a decision that the
 comparison may treat the goal's creation and the first deletion as unordered inside the two
 countdown rows, with these four runs as its evidence.
+
+What the keyed row counts (RAN round 33, READ `tools/conformance/keyed_order.py`, `collapse`): the
+class `gotowaypointgoal` holds P's two goals on both sides (official 6774 and 6824, ours 330 and
+340; `ambient_identity.kept_candidates`), four tokens each. Equal neighbouring tokens of a class
+count once. Official order: create 6774 (2899.198), delete 6774 (2912.383), create 6824
+(2912.481), delete 6824 (3032.180): four. Ours: create 330 (85.700), then in the one row 98.500
+create 340 and delete 330 (a row's creations stand before its deletions), delete 340 (217.750):
+create, create, delete, delete, which counts as two. The "missing create and delete" are therefore
+no missing object: they are the one-row gap between the intro goal's deletion and the route
+goal's creation in mode 6766's countdown, which the other three official countdowns (2246, 3640,
+6535, each printed whole) do not have. One sample against three (decision d14): not built.
 
 ## 4. The eligibility pair of the ordinary time trial in the result row: the installed rule (not a defect)
 
@@ -154,9 +190,12 @@ level 10 or above.
 
 ## 5. `externalsetfilter` inside the race: the client's reports are missing in the case (not built)
 
-OBSERVED: the official client reports four start volumes of other events during the race, and
-the host answers each with two `externalsetfilter` creations for P and deletes them after the
-client's leave report: scene 276 (content key 4175278609: drifttrain_015, 018, 020) client
+OBSERVED: the official client sends five start-volume reports (`m2 a103`) during the race. The
+host answers four of them with two `externalsetfilter` creations for P and deletes them after
+the client's leave report; the fifth, `s9 m2 a103` on scene 334 at 2961.420 with its `m3` at
+2964.788, gets NO filter (what scene 334's selector 9 is, and why the host does not answer it,
+is not read; it must be settled before the case's client replays the reports, or the server
+would add a creation the official row lacks). The four: scene 276 (content key 4175278609: drifttrain_015, 018, 020) client
 `s134 m2 a103` 2925.520, filters 6847 and 6848 (sub-IDs 12, 9) 2925.678, client `m3` 2926.553,
 deleted 2926.678; scene 342 (key 597803450: circuitrace_019) `s6 m2` 2982.187, 7127 and 7128
 (3, 6) 2982.606, `m3` 2983.287, deleted 2983.383; scene 276 `s47 m2` 2989.686, 7147 and 7148
@@ -210,3 +249,15 @@ client does not read them (the traced message readers end at the flag; a handler
 arguments reads nothing); the readers of the other calls were not traced in this round. Nothing is
 sent differently. What would settle it: a client trace of the envelope reader showing the payload
 is consumed by fields only, then a decision that the comparison compares field bits.
+
+## 7. The result row of a sprint and of a drift trial deletes its results logics (not built)
+
+OBSERVED, official E1026: the `s0 m1` rows of the four completed sprints (modes 649 at 269.798,
+2115 at 564.895, 3349 at 809.698, 4301 at 1041.996) delete the results set logic, the
+`raceeventoutrologic` and the awards logic with the outro's goals (2115's row printed whole:
+2935 `addsetparticipantnoevent` and 2936 `raceeventoutrologic` among the deletions), and the mode
+goes 0.196 to 0.198 s later; mro-easy drift trial 2718 does the same at 2126.467. None creates a
+third set logic. Ours keeps a sprint's and a drift trial's results logics to the departure
+(`finish::result_set` is the time trial's only). Not built in round 33: the change moves the
+wire of every sprint and drift case (31 story cases hold sprint_race_007), which could not be
+rerun inside the round; the sprint test asserts only that no third set logic is created.
