@@ -35,6 +35,7 @@ function Write-Package {
     $hash = (Get-FileHash -LiteralPath (Join-Path $root 'Afterhours-windows-x64.zip')).Hash.ToLowerInvariant()
     $contractHash = (Get-FileHash -LiteralPath (Join-Path $root 'Afterhours-contract.zip')).Hash.ToLowerInvariant()
     "$hash  Afterhours-windows-x64.zip`n$contractHash  Afterhours-contract.zip" | Set-Content -LiteralPath (Join-Path $root 'SHA256SUMS.txt')
+    [IO.File]::WriteAllText((Join-Path $root 'SHA256SUMS.txt.minisig'), "untrusted comment: constructed signature`n")
     @{
         release = 'v0.3.1'; revision = $revision; dirty_source = $false
         executable_version = "Afterhours 0.3.1 (v0.3.1 / $revision)"
@@ -57,11 +58,11 @@ try {
     if ($call[0] -ne 'release' -or $call[1] -ne 'create' -or $call[2] -ne 'v0.3.1' -or
         $call -notcontains '--draft' -or $call -notcontains '--verify-tag' -or
         $call -contains '--clobber' -or $call -contains '--latest') { throw 'Unexpected publication command.' }
-    foreach ($asset in @('Afterhours-windows-x64.zip', 'SHA256SUMS.txt', 'build-info.json', 'Afterhours-contract.zip')) {
+    foreach ($asset in @('Afterhours-windows-x64.zip', 'SHA256SUMS.txt', 'build-info.json', 'Afterhours-contract.zip', 'SHA256SUMS.txt.minisig')) {
         if ($call -notcontains (Join-Path $root $asset)) { throw "Missing asset: $asset" }
     }
     if ($call -notcontains '--generate-notes') { throw 'Default notes should include generated notes.' }
-    Write-Output 'Passed: complete package creates an unpublished draft with four assets'
+    Write-Output 'Passed: complete package creates an unpublished draft with five assets'
 
     $reviewed = Join-Path $root 'reviewed-notes.md'
     [IO.File]::WriteAllText($reviewed, "Reviewed notes`n")
@@ -98,6 +99,12 @@ try {
     Remove-Item -LiteralPath (Join-Path $root 'Afterhours-contract.zip')
     Assert-Refused 'missing contract archive' $publish
     Write-Package
+    Remove-Item -LiteralPath (Join-Path $root 'SHA256SUMS.txt.minisig')
+    Assert-Refused 'unsigned checksums' $publish
+    Write-Package
+    [IO.File]::WriteAllText((Join-Path $root 'SHA256SUMS.txt.minisig'), 'not a signature')
+    Assert-Refused 'checksum signature that is not minisign' $publish
+    Write-Package
     $manifest = Get-Content -LiteralPath (Join-Path $root 'build-info.json') -Raw | ConvertFrom-Json
     $manifest.dirty_source = $true
     $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'build-info.json')
@@ -119,8 +126,8 @@ try {
     $global:AfterhoursDraftTestState.ghExit = 1
     Assert-Refused 'failed creation/upload is not edited/retried' $publish 1
 } finally {
-    # Only these four known temporary files belong to this test; no recursive deletion.
-    foreach ($name in @('Afterhours-windows-x64.zip', 'SHA256SUMS.txt', 'build-info.json', 'Afterhours-contract.zip')) {
+    # Only these five known temporary files belong to this test; no recursive deletion.
+    foreach ($name in @('Afterhours-windows-x64.zip', 'SHA256SUMS.txt', 'build-info.json', 'Afterhours-contract.zip', 'SHA256SUMS.txt.minisig')) {
         Remove-Item -LiteralPath (Join-Path $root $name) -ErrorAction SilentlyContinue
     }
     Remove-Item -LiteralPath $root
