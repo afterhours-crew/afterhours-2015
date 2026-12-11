@@ -154,7 +154,8 @@ level 10 or above.
 
 ## 5. `externalsetfilter` inside the race: the client's reports are missing in the case (not built)
 
-OBSERVED: the official client reports four start volumes of other events during the race, and
+OBSERVED: the official client sends FIVE `m2 a103` volume reports during the race (corrected in
+round 33; this section said four). Four are start volumes of other events, and
 the host answers each with two `externalsetfilter` creations for P and deletes them after the
 client's leave report: scene 276 (content key 4175278609: drifttrain_015, 018, 020) client
 `s134 m2 a103` 2925.520, filters 6847 and 6848 (sub-IDs 12, 9) 2925.678, client `m3` 2926.553,
@@ -162,6 +163,12 @@ deleted 2926.678; scene 342 (key 597803450: circuitrace_019) `s6 m2` 2982.187, 7
 (3, 6) 2982.606, `m3` 2983.287, deleted 2983.383; scene 276 `s47 m2` 2989.686, 7147 and 7148
 (6, 3) 2989.782, `m3` 2990.652, deleted 2990.781; scene 273 (key 393745777: touge_010) `s71 m2`
 3020.121, 7328 and 7329 (6, 3) 3020.280, `m3` 3020.354, deleted 3020.482.
+
+The fifth, `s9 m2 a103` on scene 334 at 2961.420 with its `m3` at 2964.788, gets no filter.
+Scene 334 is created at 29.339 with content key 3956768310, READ in the research tree
+(`tools/conformance/test_activity_rows.py`) as `levels/genesis01/d5_driftcorners`: a drift-corner
+activity's scene, not an event's. INFERRED: selector 9 is that activity's trigger volume, which
+has no start-volume program and so no filter; the selector was not read from the selector map.
 
 READ server `crates/server/src/net/players/events.rs` `event_area`: a start volume entered while
 racing creates the area's external-set filter and its linked filters and no start-area logic,
@@ -179,8 +186,9 @@ circuitrace_019 and touge_010.
 RAN `extract.py` on our decode: the case's client sends no start-volume report between the
 countdown and the finish (its `:mro` race replays the 21 checkpoint crossings and three patrol
 requests only). So the missing creations are first the replayed client's missing reports. Open
-behind that: whether the server holds an area for each of the four volumes (the drift train
-family is not prepared as an owned event). Nothing is built; the class stays failing.
+behind that: whether the server holds an area for each of the four start volumes (the drift train
+family is not prepared as an owned event). Nothing is built, in round 33 either (the recorded
+reports as the case's input, decision d15 of that round, were not added); the class stays failing.
 
 ## 6. The last bits of a call's argument are byte alignment, not a field (not built)
 
