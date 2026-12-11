@@ -1310,7 +1310,7 @@ impl PlayerListener {
                     &mut players,
                     &mut state,
                     participant,
-                    |content| self.event_available(content, participant),
+                    |content| self.event_area_open(content, participant),
                     &self.event_discovery.reserved,
                     &mut out,
                 )?;
@@ -2703,6 +2703,13 @@ impl PlayerListener {
             return Ok(());
         }
         area.inside = inside;
+        if inside && !racing && !self.event_available(content, participant) {
+            // A start area held only by the start-volume program (the event
+            // is not visible to this driver) offers no start in free roam:
+            // nothing is created, as before such areas were held. Not
+            // observed officially either way; the race-time answer below is.
+            return Ok(());
+        }
         if inside {
             let mut creations = Vec::new();
             if !racing {

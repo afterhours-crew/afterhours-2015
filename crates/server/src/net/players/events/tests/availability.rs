@@ -496,3 +496,54 @@ fn executes_evt_map_001() {
 }
 
 mod swap_notifications;
+
+/// An ordinary event the driver cannot see on the map still has its start
+/// area: the start volume follows the installed start-volume program, so a
+/// race-time crossing of it can be answered; in free roam it offers no start.
+/// OBSERVED (official mro-easy, P 377): start volumes of sprint_race_042,
+/// circuitrace_019 and drag_race_005 subscribed at 2866.777-2867.180 s while
+/// their visibility notifications were never enabled.
+// Spec: none (proposal `start-areas-follow-start-volume-programs.md`; EVT-MAP-001 unchanged: a start still needs the event offered)
+#[test]
+fn a_hidden_event_holds_its_start_area_but_offers_no_start_in_free_roam() {
+    let mut h = setup();
+    let availability = event_logic::availability::hidden_fixture(&h.content);
+    h.listener.events = Some(Arc::new(
+        Catalog::new_gated(vec![h.content.as_ref().clone()], availability).unwrap(),
+    ));
+    let (p, id) = (h.participant, h.content.record_id());
+    let joined = h.run(1000, vec![]);
+    assert!(!h.listener.event_available(&h.content, p));
+    assert!(h.listener.event_area_open(&h.content, p));
+    assert_eq!(
+        joined
+            .rpcs
+            .iter()
+            .filter(|r| matches!(
+                r,
+                HostRpc::WorldActivation(world_activation::Notification {
+                    call: world_activation::Call::Subscribe { .. },
+                    ..
+                })
+            ))
+            .count(),
+        1,
+        "the start volume is subscribed although the event is not visible"
+    );
+    assert!(h.listener.event_state.entries[&p].areas.contains_key(&id));
+    let crossed = h.run(1100, vec![h.start_crossing(2)]);
+    assert!(crossed.created().is_empty(), "no start prompt, no filters");
+    let area = &h.listener.event_state.entries[&p].areas[&id];
+    assert!(area.inside && area.area.is_empty() && area.filters.is_empty());
+    // Made visible, the held area offers the start on the next crossing.
+    h.listener.persistent = Some(saved(true, false));
+    h.run(1200, vec![]);
+    assert!(h.listener.event_available(&h.content, p));
+    h.run(1300, vec![h.start_crossing(3)]);
+    let entered = h.run(1400, vec![h.start_crossing(2)]);
+    assert_eq!(
+        entered.created().len(),
+        5,
+        "three start-area logics and two filters"
+    );
+}
