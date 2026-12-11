@@ -3132,8 +3132,11 @@ impl PlayerListener {
                 // the human remains a member until its leave request.
                 if !race.reporting_started {
                     // A time trial's result row replaces its results set
-                    // logic (`finish::result_set`).
-                    finish::result_set(content, players, race, participant, out)?;
+                    // logic (`finish::result_set`); the row's calls go in
+                    // that frame or later, never ahead of it.
+                    if finish::result_set(content, players, race, participant, out)? {
+                        out.follow_from.get_or_insert(out.rpcs.len());
+                    }
                     out.rpcs.push(HostRpc::GameMode(content.field_call(
                         players.objects(),
                         game_mode,
