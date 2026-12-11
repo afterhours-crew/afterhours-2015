@@ -702,6 +702,49 @@ mod flush_tests {
     }
 }
 
+/// An outro end's section, marked by its stamp for its Speedwall progress
+/// (`events::event_outro_done`, `flush_owned`), takes no later deletion,
+/// whether or not it holds a cooldown.
+#[cfg(test)]
+mod speedwall_join_tests {
+    use super::super::PlayerListener;
+    use super::packed;
+
+    fn sections_after_join(marked: bool) -> usize {
+        let mut listener = PlayerListener::new(806_588_082);
+        let stamp = listener
+            .outbound
+            .push_marked_section(packed(Vec::new(), vec![40]));
+        if marked {
+            listener.speedwall_sections.insert(
+                stamp,
+                nfs_world::speedwall::Progress {
+                    score_bits: 0,
+                    time_ms_bits: 0,
+                    rep_bits: 0,
+                    position: 1,
+                    event_id: 1,
+                    vehicle: b"ID_CAR_TEST".to_vec(),
+                },
+            );
+        }
+        listener.outbound.push_section(packed(Vec::new(), vec![41]));
+        listener.join_choice_section(1);
+        listener.outbound.sections.len()
+    }
+
+    // Proposal: event-pursuit-instance-game-mode.md PUR-REL-004 (the Speedwall section's marking)
+    #[test]
+    fn a_choice_deletion_does_not_join_an_outro_ends_speedwall_section() {
+        assert_eq!(sections_after_join(false), 1, "an ordinary tail takes it");
+        assert_eq!(
+            sections_after_join(true),
+            2,
+            "the Speedwall section does not"
+        );
+    }
+}
+
 #[cfg(test)]
 mod driving_awards;
 
