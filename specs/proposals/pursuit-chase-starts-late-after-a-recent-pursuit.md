@@ -73,8 +73,21 @@ than 6.703 s after the previous pursuit's mode was removed; the next shortest ga
 it with mode 6737 or plb 6729), so the round-37 candidate "the cop was already bound" does not
 hold for the second case; the gap does.
 
+Retired explanations (OBSERVED, outlaw-medium 2245.218 against the TT020 controls; rerun:
+cache/scratch/post-prologue/r37/fold2/check-second-negative.py, 0.68 s):
+- A prior binding of the pursuing cop: from cop 6943's creation (row 126087) to the mode's creation
+  (row 126256) there are no host s9/s10 calls; the only s10 in either direction is the client's
+  [6119]. The same decoder finds all four host s9/s10 calls on [6891, 7067] in TT020 ep5.
+- Hard braking or the cop not closing: the racer accelerates from 26.23 to 35.89 m/s over the last
+  second, closing at +31.36 m/s when the cop is sighted and +33.94 m/s just before the creation.
+- The cop's age: on-time TT020 ages 3.204 s and 3.493 s lie between the late ages 2.902 s and 5.101 s.
+
+What remains is the observed bracket: a gap of 4.604 s or less was late, 6.703 s or more was on time.
+No official creation falls inside 4.604-6.703 s, and no game-data timer for it has been found.
+
 CONSTRUCTED: the threshold 5.65 s, the midpoint of the largest late gap (4.604) and the smallest
-on-time gap (6.703). The delay of one host packet (0.1 s) is OBSERVED (chase goals +0.099 and
+on-time gap (6.703); it is fitted, not observed, and stays open until an independent high-heat creation
+inside the bracket or a timer in the game data decides it. The delay of one host packet (0.1 s) is OBSERVED (chase goals +0.099 and
 +0.097); the activation follows on the first update after it.
 
 ## What the server does under this proposal
