@@ -284,16 +284,44 @@ pub(crate) fn swap_fixture(
     Arc::new(Content::new(source, &known()).unwrap())
 }
 
-/// The gated event with the installed shape of an ordinary event the driver
-/// cannot see (#409 round 36): its start-volume program needs only the
-/// player (READ, e.g. sprint_race_042 serializer 140), its visibility the
-/// story condition (installed: a REP level of 999 or a mission completion).
+/// The gated event with the shape of an ordinary event the driver cannot see
+/// (#409 round 36): CONSTRUCTED simplification, its start-volume program is
+/// the player alone, so it holds while the visibility (the story condition)
+/// does not. READ installed program (sprint_race_042 serializer 140,
+/// r36/story/probe/avail.json): the player minus the blocking states, minus
+/// its own mission while active and incomplete, minus prestige, united with
+/// a copy set; it holds for this driver as the constructed one does. Its
+/// visibility is installed as a REP level of 999 or a mission completion.
 pub(crate) fn hidden_fixture(event: &crate::event_logic::Content) -> Arc<Content> {
     let base = gated_fixture(event);
     let mut source = base.source.clone();
     let manager = base.player_manager().clone();
     for program in source.availability.start_volumes.values_mut() {
         *program = program_of(&manager);
+    }
+    Arc::new(Content::new(source, &known()).unwrap())
+}
+/// [`swap_fixture`] whose chosen variants' start-volume programs are the
+/// player alone (the CONSTRUCTED simplification of [`hidden_fixture`]): their
+/// start areas hold whatever the story condition, while each variant's
+/// visibility still follows it (#409 round 37, the review's M3 and M5 gaps).
+pub(crate) fn held_swap_fixture(
+    ordinary: (&crate::event_logic::Content, usize),
+    narrative: (&crate::event_logic::Content, usize),
+    held: [bool; 2],
+) -> Arc<Content> {
+    let base = swap_fixture(ordinary, narrative);
+    let mut source = base.source.clone();
+    let manager = base.player_manager().clone();
+    for (content, hold) in [ordinary.0, narrative.0].into_iter().zip(held) {
+        let e = content.event();
+        let volume = Endpoint {
+            scene_key: e.scene_content_key,
+            serializer: e.start_volume,
+        };
+        if hold {
+            *source.availability.start_volumes.get_mut(&volume).unwrap() = program_of(&manager);
+        }
     }
     Arc::new(Content::new(source, &known()).unwrap())
 }
