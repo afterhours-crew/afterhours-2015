@@ -239,6 +239,20 @@ pub(in crate::net::players) fn running_race(
     (h.listener, h.participant, crossings)
 }
 
+/// `running_race(false, false)` and the driver's two crossings that finish
+/// it (checkpoint 6 at 30 s, the finish 7 at 60 s).
+pub(in crate::net::players) fn solo_race_with_finish() -> (PlayerListener, u16, [Input; 2]) {
+    let mut h = harness();
+    h.content = Arc::new(fixture::content());
+    h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
+    start(&mut h);
+    h.run(2100, vec![]);
+    finish_countdown(&mut h);
+    assert!(h.listener.event_state.racing_in_event(h.participant));
+    let finish = [h.checkpoint(6, 30.), h.checkpoint(7, 60.)];
+    (h.listener, h.participant, finish)
+}
+
 fn finish_countdown(h: &mut Harness) {
     let intro = h.race().sequence.unwrap().1;
     h.run(3000, vec![logic(INTRO_READY, intro)]);

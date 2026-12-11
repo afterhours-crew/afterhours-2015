@@ -224,7 +224,7 @@ fn speedwall_progress_precedes_the_mode_deletion() {
     h.listener.event_state.inputs.push_back(h.completed(outro));
     h.listener.advance_events(8100).unwrap();
     assert_eq!(
-        h.listener.cooldown_speedwalls.len(),
+        h.listener.speedwall_sections.len(),
         1,
         "the progress is produced at the outro's end"
     );
@@ -245,13 +245,13 @@ fn speedwall_progress_precedes_the_mode_deletion() {
     assert!(!h.race().awaiting_leave, "before the final states");
     let client = Client::new();
     let mut deliveries = 0;
-    while !h.listener.cooldown_speedwalls.is_empty()
+    while !h.listener.speedwall_sections.is_empty()
         || host.replication_progress().1 > 0
         || host.content_progress().1 > 0
     {
         crate::net::players::test_wire::flush_with_speedwalls(&mut h.listener, &mut host).unwrap();
         let (sent, queued) = host.content_progress();
-        if h.listener.cooldown_speedwalls.is_empty() {
+        if h.listener.speedwall_sections.is_empty() {
             assert!(sent + queued > content, "committed progress handed over");
             let (sent, queued) = host.replication_progress();
             assert!(sent + queued > replicated, "and its cooldown section");
@@ -309,7 +309,7 @@ fn speedwall_progress_precedes_the_mode_deletion() {
                 assert_eq!(
                     observed.into_bytes(),
                     expected.into_bytes(),
-                    "exact cooldown section"
+                    "exact outro-end section, with its cooldown"
                 );
             }
         }

@@ -1184,7 +1184,9 @@ fn world_ticks(
         // mro-easy row 31583, 621.348 s). The pursuit pass queues the bust
         // after this tick's event pass, so a second event pass takes it, and
         // only it (`advance_event_busts`: nothing else of the event step runs
-        // twice in a tick; nothing at all without a pending bust).
+        // twice in a tick; nothing at all without a pending bust). A release
+        // an event held for a live pursuit goes the same way, in the tick of
+        // the end row's plb deletion (`events::Held`, proposal PUR-REL-001).
         events_pass(listener, tick, connection, true)?;
         // After the event step: a mode it created is observed in this tick.
         if let Err(error) = listener.advance_presence(tick) {
@@ -1284,11 +1286,11 @@ fn flush_owned(
         match ready {
             players::outbound::Ready::Lane => match listener.outbound.lane_head() {
                 Some(players::outbound::LaneHead::Section(section)) => {
-                    let result = section
-                        .records
-                        .iter()
-                        .filter(|r| r.initial.is_some())
-                        .find_map(|r| listener.cooldown_speedwalls.get(&r.id).map(|p| (r.id, p)));
+                    // An outro end's section carries its Speedwall progress
+                    // (`events::event_outro_done`), found by its stamp.
+                    let result = listener.outbound.sections.front_stamp().and_then(|stamp| {
+                        listener.speedwall_sections.get(&stamp).map(|p| (stamp, p))
+                    });
                     let queued = match result {
                         Some((_, progress)) => {
                             host.queue_speedwall_with_replication(section.clone(), progress)
@@ -1297,16 +1299,15 @@ fn flush_owned(
                     };
                     match queued {
                         Ok(()) => {
-                            if let Some((cooldown, progress)) = result {
+                            if let Some((stamp, progress)) = result {
                                 let (sent, queued) = host.content_progress();
                                 listener.speedwall_unsent = Some(sent + queued);
                                 info!(
                                     connection,
                                     event = progress.event_id,
-                                    cooldown,
-                                    "owned Speedwall progress queued with cooldown"
+                                    "owned Speedwall progress queued with the outro end"
                                 );
-                                listener.cooldown_speedwalls.remove(&cooldown);
+                                listener.speedwall_sections.remove(&stamp);
                             }
                             info!(
                                 connection,

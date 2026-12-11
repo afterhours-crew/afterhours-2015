@@ -126,6 +126,36 @@ pub(in crate::net) enum Input {
     Busted {
         participant: u16,
     },
+    /// The end row of the participant's pursuit has deleted its
+    /// `illegalactivityplb` (`net::players::pursuits`): a release held at
+    /// its event's result goes in that frame ([`State::holds_release`]).
+    PursuitEnded {
+        participant: u16,
+    },
+}
+
+/// A racer whose event's result came while a pursuit of it was live: its
+/// cooldown logic and the event's `participantingamemodelogic` wait for the
+/// pursuit's end row.
+///
+/// Proposal: `specs/proposals/event-pursuit-instance-game-mode.md`
+/// PUR-REL-001 (not approved). OBSERVED, two official recordings, seven
+/// rows (mro-easy 158855; outlaw-medium-long 11200, 25508, 43117, 100311,
+/// 130656, 147551): with a pursuit of the racer still live at the event's
+/// result, one later host row creates the racer's
+/// `participantincooldownlogic` and deletes both the event's
+/// `participantingamemodelogic` and the pursuit's `illegalactivityplb`;
+/// 11 pursuits that ended mid-event deleted only their plb. INFERRED (the
+/// client's trigger is not traced): ours releases in the frame of our end
+/// row's plb deletion, the official "same row" form (4 of 7 rows). Drags
+/// are left as they are (no official pursued drag finish); a bust inside
+/// an event is its own path (`event_busted`).
+#[derive(Clone, Debug)]
+struct Held {
+    /// The event whose content creates the cooldown logic.
+    event_id: u32,
+    /// The event's `participantingamemodelogic` (`Race::scene`).
+    presence: Vec<u16>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -412,6 +442,12 @@ pub(in crate::net) struct State {
     /// (`Race::start_token`).
     starts: u64,
     cooldowns: VecDeque<(u64, u16)>,
+    /// Releases held for a live pursuit ([`Held`]), by participant.
+    held: BTreeMap<u16, Held>,
+    /// Participants a test holds as pursued for the held release (a live
+    /// pursuit session needs the whole pursuit lane).
+    #[cfg(test)]
+    pursued: BTreeSet<u16>,
     /// Completions of this session, the event half of the credit batch IDs.
     completed: u64,
     pub(in crate::net::players) ai_cursor: crate::event_ai::Cursor,
@@ -525,6 +561,16 @@ impl State {
         }
         let restart = self.restarts.get(&participant)?;
         Some((restart.course?, restart.event_id?))
+    }
+    /// The live cooldown logics' ghosts.
+    #[cfg(test)]
+    pub(super) fn cooldown_ghosts(&self) -> impl Iterator<Item = u16> + '_ {
+        self.cooldowns.iter().map(|(_, ghost)| *ghost)
+    }
+    /// Whether the participant's release waits for its pursuit's end row
+    /// ([`Held`], `net::players::pursuits` passes [`Input::PursuitEnded`]).
+    pub(super) fn holds_release(&self, participant: u16) -> bool {
+        self.held.contains_key(&participant)
     }
     /// Racing in its event: past the countdown and before its own finish
     /// (the pursuit plb's Racing input, `net::players::pursuits`).
@@ -672,7 +718,9 @@ struct Out {
     /// Calls that follow a teleport of this pass (`TeleportCalls`).
     teleport_calls: Vec<super::TeleportCalls>,
     speedwalls: Vec<nfs_world::speedwall::Progress>,
-    cooldowns: Vec<(u16, Section, nfs_world::speedwall::Progress)>,
+    /// Outro-end sections that carry a Speedwall progress, the progress
+    /// handed over with the section (`flush_owned`).
+    result_sections: Vec<(Section, nfs_world::speedwall::Progress)>,
     story: Vec<crate::net::items::story::Request>,
     /// Participants whose Restart was chosen in this pass.
     restarted: Vec<u16>,
@@ -978,6 +1026,62 @@ fn race_start_calls(
     calls
 }
 
+/// Hold a racer's release for its pursuit ([`Held`]). An earlier hold of
+/// the same racer still waiting loses its presence logic now (CONSTRUCTED,
+/// local policy: one held release per racer, none observed twice).
+fn hold_release(
+    players: &mut Players,
+    held: &mut BTreeMap<u16, Held>,
+    participant: u16,
+    release: Held,
+    out: &mut Out,
+) -> Result<(), replication::Error> {
+    if let Some(earlier) = held.insert(participant, release) {
+        let gone: Vec<u16> = earlier
+            .presence
+            .into_iter()
+            .filter(|&ghost| players.objects().get(ghost).is_some())
+            .collect();
+        players.remove_entities(&gone)?;
+        out.deleted.extend(gone);
+    }
+    Ok(())
+}
+
+/// Release a racer held for its pursuit ([`Held`]): create its cooldown
+/// logic and delete the event's `participantingamemodelogic`, in this pass's
+/// section. Nothing without a held release.
+fn event_release_held(
+    catalog: &Catalog,
+    players: &mut Players,
+    state: &mut State,
+    participant: u16,
+    now_ms: u64,
+    out: &mut Out,
+) -> Result<(), replication::Error> {
+    let Some(held) = state.held.remove(&participant) else {
+        return Ok(());
+    };
+    let content = catalog
+        .get(held.event_id)
+        .ok_or(replication::Error::UnknownObject)?;
+    let cooldown = content.scene_logic_creation(names::COOLDOWN, players.objects(), participant)?;
+    let record = players
+        .spawn_entities(vec![cooldown], content.creation_content())?
+        .remove(0);
+    state.cooldowns.push_back((now_ms + COOLDOWN_MS, record.id));
+    out.records.push(record);
+    let gone: Vec<u16> = held
+        .presence
+        .into_iter()
+        .filter(|&ghost| players.objects().get(ghost).is_some())
+        .collect();
+    players.remove_entities(&gone)?;
+    out.deleted.extend(gone);
+    tracing::info!(participant, "owned event release held for the pursuit sent");
+    Ok(())
+}
+
 fn packed(records: Vec<replication::Record>, deleted: Vec<u16>) -> Section {
     Section {
         float_bits: None,
@@ -1102,11 +1206,24 @@ impl PlayerListener {
     /// Whether a bust inside an event waits for the event pass
     /// ([`Input::Busted`]); the world loop takes it in the tick the pursuit
     /// pass queued it (`advance_event_busts`, `net::world_ticks`).
+    /// A held release's pursuit end ([`Input::PursuitEnded`]) is taken the
+    /// same way, in the tick of the end row's plb deletion.
     pub(in crate::net) fn event_bust_pending(&self) -> bool {
         self.event_state
             .inputs
             .iter()
-            .any(|input| matches!(input, Input::Busted { .. }))
+            .any(|input| matches!(input, Input::Busted { .. } | Input::PursuitEnded { .. }))
+    }
+    /// Whether a pursuit of `participant` is live for its event's release
+    /// ([`Held`]).
+    fn event_pursued(&self, state: &State, participant: u16) -> bool {
+        #[cfg(test)]
+        if state.pursued.contains(&participant) {
+            return true;
+        }
+        #[cfg(not(test))]
+        let _ = state;
+        self.pursuit.pursuing(participant)
     }
     /// Whether a client call belongs to an owned event: a start-volume or checkpoint
     /// crossing, an event sequence's completion or the game mode's leave.
@@ -1142,7 +1259,8 @@ impl PlayerListener {
 
     /// The world loop's second event pass in a tick, after the pursuit pass
     /// (`net::world_ticks`): only the busts that pass queued
-    /// ([`Input::Busted`]). Every other part of the event step (discovery,
+    /// ([`Input::Busted`]) and the pursuit ends of held releases
+    /// ([`Input::PursuitEnded`]). Every other part of the event step (discovery,
     /// world volumes, mode notifications, invitations, membership, other
     /// inputs, due steps, deadlines, AI, restarts, scene membership, held
     /// Alive) ran in the tick's first pass and runs again in the next tick's,
@@ -1163,7 +1281,7 @@ impl PlayerListener {
         self.event_barrier
             .is_some_and(|barrier| !self.outbound.passed(barrier))
             || !self.pending_speedwalls.is_empty()
-            || !self.cooldown_speedwalls.is_empty()
+            || !self.speedwall_sections.is_empty()
             || self.speedwall_unsent.is_some()
     }
 
@@ -1276,20 +1394,32 @@ impl PlayerListener {
                 .collect();
             players.remove_entities(&gone)?;
             out.deleted.extend(gone);
+            // A held release goes with the event state (CONSTRUCTED, local
+            // policy: no presence logic outlives the event state).
+            let held: Vec<u16> = std::mem::take(&mut state.held)
+                .into_values()
+                .flat_map(|held| held.presence)
+                .filter(|&ghost| players.objects().get(ghost).is_some())
+                .collect();
+            players.remove_entities(&held)?;
+            out.deleted.extend(held);
             instance_mode::clear(&mut players, &mut state.instances, &mut out)?;
             state.inputs.clear();
             for mut teardown in std::mem::take(&mut state.teardowns) {
                 self.event_teardown_end(&mut players, &mut teardown, &mut out)?;
             }
         } else if !full {
-            // Only the busts; any other input waits for the next full pass.
+            // Only the busts and the held releases' pursuit ends; any other
+            // input waits for the next full pass.
             let (busts, rest): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut state.inputs)
                 .into_iter()
-                .partition(|input| matches!(input, Input::Busted { .. }));
+                .partition(|input| {
+                    matches!(input, Input::Busted { .. } | Input::PursuitEnded { .. })
+                });
             state.inputs = rest;
             for input in busts {
-                if let Input::Busted { participant } = input {
-                    self.event_busted(
+                match input {
+                    Input::Busted { participant } => self.event_busted(
                         &catalog,
                         &mut players,
                         &mut state,
@@ -1297,7 +1427,18 @@ impl PlayerListener {
                         participant,
                         now_ms,
                         &mut out,
-                    )?;
+                    )?,
+                    Input::PursuitEnded { participant } => {
+                        event_release_held(
+                            &catalog,
+                            &mut players,
+                            &mut state,
+                            participant,
+                            now_ms,
+                            &mut out,
+                        )?;
+                    }
+                    _ => {}
                 }
             }
         } else {
@@ -1374,6 +1515,17 @@ impl PlayerListener {
                         &mut players,
                         &mut state,
                         &mut suspended,
+                        participant,
+                        now_ms,
+                        &mut out,
+                    )?;
+                    continue;
+                }
+                if let Input::PursuitEnded { participant } = input {
+                    event_release_held(
+                        &catalog,
+                        &mut players,
+                        &mut state,
                         participant,
                         now_ms,
                         &mut out,
@@ -1507,6 +1659,32 @@ impl PlayerListener {
                     players.remove_entities(&[ghost])?;
                     out.deleted.push(ghost);
                 }
+            }
+            // A held release whose pursuit is gone without passing its end
+            // on (the lane disabled, the mode deleted before the result's
+            // hold, a full input queue) goes now. CONSTRUCTED, local policy:
+            // the presence logic is never kept past its pursuit.
+            let orphaned: Vec<u16> = state
+                .held
+                .keys()
+                .copied()
+                .filter(|&p| !self.event_pursued(&state, p))
+                .collect();
+            for participant in orphaned {
+                tracing::warn!(
+                    participant,
+                    producer = "event release",
+                    reason = "the pursuit ended without its end row's plb deletion",
+                    "owned event release held for a pursuit released without it"
+                );
+                event_release_held(
+                    &catalog,
+                    &mut players,
+                    &mut state,
+                    participant,
+                    now_ms,
+                    &mut out,
+                )?;
             }
             // Running drift contests: the standings slots follow every racer's
             // banked score.
@@ -1786,13 +1964,13 @@ impl PlayerListener {
         if out.rpcs.len()
             > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
             || out.entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())
-            || sections.len() + usize::from(next_frame.is_some()) + out.cooldowns.len()
+            || sections.len() + usize::from(next_frame.is_some()) + out.result_sections.len()
                 > MAX_PENDING.saturating_sub(self.outbound.sections.len())
             || out.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
             || out.teleports.len() > MAX_PENDING.saturating_sub(self.pending_teleports.len())
-            || out.speedwalls.len() + out.cooldowns.len()
+            || out.speedwalls.len() + out.result_sections.len()
                 > MAX_PENDING
-                    .saturating_sub(self.pending_speedwalls.len() + self.cooldown_speedwalls.len())
+                    .saturating_sub(self.pending_speedwalls.len() + self.speedwall_sections.len())
             || out.story.len() + tutorial_requests
                 > MAX_PENDING.saturating_sub(self.story_pending.len())
         {
@@ -1846,7 +2024,8 @@ impl PlayerListener {
         if let Some(traffic) = out.traffic {
             self.traffic_population = Some(traffic);
         }
-        if !out.entries.is_empty() || !out.speedwalls.is_empty() || !out.cooldowns.is_empty() {
+        if !out.entries.is_empty() || !out.speedwalls.is_empty() || !out.result_sections.is_empty()
+        {
             self.event_barrier = Some(self.outbound.barrier());
         }
         self.pending_content.extend(out.messages);
@@ -1887,12 +2066,12 @@ impl PlayerListener {
             }
         }
         // Whether the section queue ends with this step's own last frame.
-        let step_tail = !sections.is_empty() && out.cooldowns.is_empty();
+        let step_tail = !sections.is_empty() && out.result_sections.is_empty();
         self.outbound.extend_sections(sections);
         let step_end = self.outbound.sections.len();
-        for (cooldown, section, progress) in out.cooldowns {
-            self.cooldown_speedwalls.insert(cooldown, progress);
-            self.outbound.push_section(section);
+        for (section, progress) in out.result_sections {
+            let stamp = self.outbound.push_marked_section(section);
+            self.speedwall_sections.insert(stamp, progress);
         }
         let mut rpcs = out.rpcs;
         let following = rpcs.split_off(out.follow_from.unwrap_or(rpcs.len()).min(rpcs.len()));
@@ -2187,6 +2366,17 @@ impl PlayerListener {
             players.remove_entities(&gone)?;
             out.deleted.extend(gone);
         }
+        // A release held for a pursuit leaves with free roam (CONSTRUCTED,
+        // local policy: no official departure while held).
+        if let Some(held) = state.held.remove(&participant) {
+            let gone: Vec<u16> = held
+                .presence
+                .into_iter()
+                .filter(|g| players.objects().get(*g).is_some())
+                .collect();
+            players.remove_entities(&gone)?;
+            out.deleted.extend(gone);
+        }
         // A late crossing for a released volume finds no area. Kept filters
         // still belong to this participant and keep their actual inside state.
         let retained = kept.areas.len();
@@ -2477,7 +2667,10 @@ impl PlayerListener {
                     _ => Ok(()),
                 }
             }
-            Input::Logic(_) | Input::MapTravel { .. } | Input::Busted { .. } => Ok(()),
+            Input::Logic(_)
+            | Input::MapTravel { .. }
+            | Input::Busted { .. }
+            | Input::PursuitEnded { .. } => Ok(()),
             Input::Rpc(bytes, bits) => {
                 let body = BitSpan::new(&bytes, 0, bits).map_err(|_| replication::Error::Shape)?;
                 self.event_rpc(
@@ -4630,6 +4823,13 @@ impl PlayerListener {
         now_ms: u64,
         out: &mut Out,
     ) -> Result<(), replication::Error> {
+        // With a pursuit of the racer live, the cooldown and the event's
+        // `participantingamemodelogic` wait for the pursuit's end row
+        // ([`Held`], proposal PUR-REL-001); the result and the Speedwall do
+        // not (PUR-REL-004). A drag keeps its own frame (no official pursued
+        // drag finish).
+        let hold =
+            content.family() != event_logic::Family::Drag && self.event_pursued(state, participant);
         let race = state
             .entries
             .get_mut(&participant)
@@ -4649,7 +4849,8 @@ impl PlayerListener {
         out.deleted.push(outro);
         // The result is reported with the outro's end (official outlaw-drag
         // 001 1118.884: the drag tutorial's result reporter completes it in
-        // the outro-end frame, with the cooldown's creation).
+        // the outro-end frame, with the cooldown's creation when no pursuit
+        // of the racer is live, [`Held`]).
         out.reported
             .push((participant, content.event().categories.clone()));
         // The outro's goals go with it and the Actor returns to the player (E1280).
@@ -4675,20 +4876,37 @@ impl PlayerListener {
             out.deleted.extend(gone);
             out.deleted[first_deletion..].sort_unstable();
         }
-        let cooldown =
-            content.scene_logic_creation(names::COOLDOWN, players.objects(), participant)?;
-        let record = players
-            .spawn_entities(vec![cooldown], content.creation_content())?
-            .remove(0);
-        state.cooldowns.push_back((now_ms + COOLDOWN_MS, record.id));
-        let cooldown = record.id;
-        out.records.push(record);
+        if hold {
+            let presence = std::mem::take(&mut race.scene);
+            hold_release(
+                players,
+                &mut state.held,
+                participant,
+                Held {
+                    event_id: content.record_id(),
+                    presence,
+                },
+                out,
+            )?;
+            tracing::info!(participant, "owned event release held for the live pursuit");
+        } else {
+            let cooldown =
+                content.scene_logic_creation(names::COOLDOWN, players.objects(), participant)?;
+            let record = players
+                .spawn_entities(vec![cooldown], content.creation_content())?
+                .remove(0);
+            state.cooldowns.push_back((now_ms + COOLDOWN_MS, record.id));
+            out.records.push(record);
+        }
         // The speed-wall progress (registry 93) leaves with the outro's end:
-        // every official human finish sent it in the outro-end frame, with
-        // the cooldown's creation and 0.17-0.20 s before the game mode's
-        // deletion (E1288, E1026 7 of 7). The panel reads committed results
-        // only; an uncommitted credit leaves it to `Step::Ending`, which
-        // waits for the commit.
+        // every official human finish sent it in the outro-end frame, 0.17-0.20 s
+        // before the game mode's deletion (E1288, E1026 7 of 7), with the
+        // cooldown's creation when no pursuit is live; with one, the result
+        // row keeps it and the cooldown comes later (official mro-easy:
+        // registry 93 at 3041.280, the cooldown at 3053.381). The section is
+        // marked as the outro end's, not found by the cooldown. The panel
+        // reads committed results only; an uncommitted credit leaves it to
+        // `Step::Ending`, which waits for the commit.
         if (race.credit_batch.is_none() || race.credit_committed)
             && let Some(progress) = race.speedwall.take()
         {
@@ -4698,7 +4916,7 @@ impl PlayerListener {
                 out.records.split_off(first_record),
                 out.deleted.split_off(first_deletion),
             );
-            out.cooldowns.push((cooldown, section, progress));
+            out.result_sections.push((section, progress));
         }
         suspended.remove(&participant);
         state
@@ -4817,6 +5035,21 @@ impl PlayerListener {
                 now_ms,
             )?;
         }
+        // A quit (the Leave choice) while pursued holds the cooldown and the
+        // event's `participantingamemodelogic` for the pursuit's end row as
+        // a finish does ([`Held`], proposal PUR-REL-001: official
+        // outlaw-medium-long 11200 and 130656). A bust is its own path
+        // (`event_busted`); a Restart and a time-out keep their frames (no
+        // official pursued sample); a drag keeps its own (none either).
+        let busted = state
+            .entries
+            .get(&participant)
+            .and_then(|e| e.race.as_ref())
+            .is_some_and(|race| race.busted);
+        let hold = exit == Exit::Abandon
+            && !busted
+            && content.family() != event_logic::Family::Drag
+            && self.event_pursued(state, participant);
         let race = state
             .entries
             .get_mut(&participant)
@@ -4868,7 +5101,20 @@ impl PlayerListener {
         // racing logics deleted at the choice).
         let mut gone: Vec<u16> = race.logics.values().copied().collect();
         race.logics.clear();
-        gone.append(&mut race.scene);
+        if hold {
+            hold_release(
+                players,
+                &mut state.held,
+                participant,
+                Held {
+                    event_id: content.record_id(),
+                    presence: std::mem::take(&mut race.scene),
+                },
+                out,
+            )?;
+        } else {
+            gone.append(&mut race.scene);
+        }
         if let Some((_, ghost, _)) = race.sequence.take() {
             gone.push(ghost);
         }
@@ -4887,13 +5133,15 @@ impl PlayerListener {
             }
             None => release_goals(players, self.persona, participant, goals, out),
         }
-        let cooldown =
-            content.scene_logic_creation(names::COOLDOWN, players.objects(), participant)?;
-        let record = players
-            .spawn_entities(vec![cooldown], content.creation_content())?
-            .remove(0);
-        state.cooldowns.push_back((now_ms + COOLDOWN_MS, record.id));
-        out.records.push(record);
+        if !hold {
+            let cooldown =
+                content.scene_logic_creation(names::COOLDOWN, players.objects(), participant)?;
+            let record = players
+                .spawn_entities(vec![cooldown], content.creation_content())?
+                .remove(0);
+            state.cooldowns.push_back((now_ms + COOLDOWN_MS, record.id));
+            out.records.push(record);
+        }
         // Restart must not create a transient free-roam scoring session while
         // the old game mode is still leaving. Release it when relocation ends.
         if exit != Exit::Restart {

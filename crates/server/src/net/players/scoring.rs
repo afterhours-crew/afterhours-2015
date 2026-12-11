@@ -2461,13 +2461,16 @@ impl PlayerListener {
                     Some(setup) => setup == ordinary && !tail.records.is_empty(),
                     None => tail.records.is_empty() && !tail.deleted.is_empty(),
                 };
-                // A cooldown's section is sized with its Speedwall result
+                // An outro end's section is sized with its Speedwall result
                 // (`flush_owned`); it takes nothing more.
                 shape
                     && !nfs_world::session::snapshots_only(tail)
-                    && !tail.records.iter().any(|r| {
-                        own.deleted.contains(&r.id) || self.cooldown_speedwalls.contains_key(&r.id)
-                    })
+                    && !self
+                        .outbound
+                        .sections
+                        .back_stamp()
+                        .is_some_and(|stamp| self.speedwall_sections.contains_key(&stamp))
+                    && !tail.records.iter().any(|r| own.deleted.contains(&r.id))
             })
             .map(|tail| {
                 let mut merged = tail.clone();

@@ -2836,6 +2836,30 @@ impl PlayerListener {
                             racer.tracker.pursuit_ended(*at);
                             racer.driven = None;
                         }
+                        // A release its event held for this pursuit goes in
+                        // the end row's frame: the world loop's second event
+                        // pass takes it in this tick (`events::Held`,
+                        // proposal PUR-REL-001; `net::world_ticks`).
+                        if changed_event
+                            .as_ref()
+                            .unwrap_or(&self.event_state)
+                            .holds_release(*pursued)
+                        {
+                            let mut event = changed_event
+                                .take()
+                                .unwrap_or_else(|| self.event_state.clone());
+                            if event.inputs.len() < events::MAX_INPUTS {
+                                event.inputs.push_back(events::Input::PursuitEnded {
+                                    participant: *pursued,
+                                });
+                            } else {
+                                tracing::warn!(
+                                    pursued,
+                                    "event input queue full; pursuit end not passed on"
+                                );
+                            }
+                            changed_event = Some(event);
+                        }
                     }
                     Carrier::CreateMode(mode) => {
                         lane.referenced.insert(mode.cop);

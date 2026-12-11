@@ -9,7 +9,7 @@ use nfs_world::{bits::BitWriter, logic::EntityRef};
 use std::sync::Arc;
 
 mod ai;
-pub(in crate::net::players) use ai::running_race;
+pub(in crate::net::players) use ai::{running_race, solo_race_with_finish};
 mod availability;
 mod bust_pass;
 mod catalog;
@@ -21,6 +21,8 @@ mod outro;
 mod peer_actions;
 mod presence;
 mod recovery;
+mod release;
+pub(in crate::net::players) use release::{leave_mode, outro_completed, outro_ready, race_view};
 mod reporting;
 mod restart;
 mod restart_roadblocks;
