@@ -42,18 +42,9 @@ fn opening_change(record: &Record) -> bool {
 
 // An earlier update that could not be folded (a paired content frame, for
 // example) must still take effect after the opening. Never cross it or an
-// object's deletion and re-use. The first `sampled` queued sections were
-// waiting at the latest send: the official host would have serialised them
-// in that packet, so their state is final.
-fn unpublished(
-    queue: &VecDeque<QueuedReplication>,
-    target: u16,
-    sampled: usize,
-) -> Option<(usize, usize)> {
+// object's deletion and re-use.
+fn unpublished(queue: &VecDeque<QueuedReplication>, target: u16) -> Option<(usize, usize)> {
     for (i, (section, _, calls, chunks)) in queue.iter().enumerate().rev().skip(1) {
-        if i < sampled {
-            return None;
-        }
         if calls
             .iter()
             .filter_map(fine)
@@ -81,9 +72,7 @@ fn unpublished(
 
 impl Host {
     // Charges and opening chase state are sampled at the first serialization
-    // of this mode for this observer: the host's first send after the mode
-    // was queued, even when that send carries an earlier section and the
-    // creation leaves in a later one. Already-sent frames are immutable.
+    // of this mode for this observer. Already-sent frames are immutable.
     pub(super) fn update_unpublished_pursuits(&mut self) {
         if self.replication_queue.len() < 2 {
             return;
@@ -113,11 +102,7 @@ impl Host {
             {
                 continue;
             }
-            let sampled = self
-                .replication_sampled
-                .saturating_sub(self.replication_sent);
-            let Some((index, record)) = unpublished(&self.replication_queue, target, sampled)
-            else {
+            let Some((index, record)) = unpublished(&self.replication_queue, target) else {
                 continue;
             };
             let (mut opening, old_first, opening_calls, _) = self.replication_queue[index].clone();

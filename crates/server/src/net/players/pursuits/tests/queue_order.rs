@@ -4,21 +4,28 @@
 
 //! Round 37, lane fold: the send-queue experiment for TT020 ep5.
 //!
-//! OBSERVED (research fixture `pursuit-order-mro-tt020-ep5.json`, official
-//! ep5 created at 2977.884, row 154829): the pursuit's creation snapshot
-//! holds only the driving fine (`[[10, 1, 95]]`); the activation's
-//! IgnoredSurrender top-up (action 0, $405) arrives 0.197 s later as its own
-//! fine call. Round 36 (lane traffic) found ours folding that top-up into
-//! the creation whenever an unrelated ghost section waited ahead of the
-//! creation in the outbound lane: the session sends one queued section per
-//! send, so the creation waited a tick and the activation, charged one walk
-//! later, was already sampled into it.
+//! OBSERVED (research fixtures `pursuit-order-mro-tt020-ep{4,5,6}.json`):
+//! the official host samples a pursuit's opening at its first serialization.
+//! ep4 (2941.078) and ep6 (3019.483) carry the activation's IgnoredSurrender
+//! top-up in the creation snapshot (`[[0, 1, 450], [9, 1, 50]]`,
+//! `[[0, 1, 385], [10, 1, 115]]`), activated in the next packet (+0.101,
+//! +0.098 s); ep5 (2977.884) does not (`[[10, 1, 95]]`), its top-up a call
+//! 0.197 s later. The official host sends every pending ghost in its next
+//! packet, about every 100 ms (ref-mro row 154829: the creations leave with
+//! 17 updates of other ghosts).
 //!
 //! Two runs with the same pursuit creation (Spotted, heat 2) and the same
 //! activation one tick later (the HeatEscalation walk). Only run 2 differs:
 //! one unrelated ghost section is queued ahead of the creation. The ticks
 //! follow the world loop's order (`world_ticks`, then `poll`, then the
-//! flush, `net::run_world`).
+//! flush, `net::run_world`). Our session sends one queued section a send,
+//! so in run 2 the creation leaves one send later, after the activation was
+//! charged, and its snapshot holds the top-up: sampled at its own send, as
+//! the official ep4/ep6 openings are. That the creation waits behind an
+//! unrelated section is our divergence (the official packet carries both);
+//! sealing the opening at our first send instead (round 37, reverted) broke
+//! ep6 in both TT020 cases, so the TT020 ep5 fold is decided by when the
+//! activation is charged, not by this queue alone.
 
 use super::*;
 use nfs_world::{frame, participants::HostRpc, replication::entity, session::testing::host_frames};
@@ -179,11 +186,10 @@ fn top_up(call: &HostRpc) -> Option<u32> {
     }
 }
 
-/// The send timing follows proposal `pursuit-snapshot-sampled-at-the-next-send.md`.
-// Spec: PUR-ACT-NEW-005 (partly: the top-up arrives once, after a creation that holds only the earlier fines; the $95/$405 amounts are not asserted, this fixture's top-up is $0)
-// Spec: PUR-FIN-OPEN-002 (partly: the opening and final totals are not asserted)
+// Spec: PUR-FIN-OPEN-001 (partly: a charge made before the creation's first send is in the snapshot and not sent again; amounts and the active flag are not asserted)
+// Spec: PUR-FIN-OPEN-002 (partly: a charge made after the creation's send arrives once, as its own call; the totals are not asserted)
 #[test]
-fn an_unrelated_section_ahead_does_not_fold_the_activation_into_the_creation() {
+fn the_opening_is_sampled_at_the_creations_own_send() {
     for ahead in [false, true] {
         let run = run(ahead);
         eprintln!("ahead {ahead}: {run:?}");
@@ -194,18 +200,15 @@ fn an_unrelated_section_ahead_does_not_fold_the_activation_into_the_creation() {
             (20_250, 20_300, if ahead { 20_350 } else { 20_300 }),
             "ahead {ahead}: queued, charged, sent"
         );
-        assert!(
-            run.snapshot.iter().all(|entry| entry.0 != 0),
-            "ahead {ahead}: the creation is first seen without the top-up: {run:?}"
-        );
-        assert_eq!(
-            run.top_ups.len(),
-            1,
-            "ahead {ahead}: the top-up arrives once, as its own call: {run:?}"
-        );
-        assert!(
-            run.top_ups[0].0 >= run.sent,
-            "ahead {ahead}: the top-up follows the creation: {run:?}"
-        );
+        let folded = run.snapshot.iter().filter(|entry| entry.0 == 0).count();
+        if ahead {
+            // Charged before the creation's send: in the snapshot, once.
+            assert_eq!(folded, 1, "ahead: the top-up in the snapshot: {run:?}");
+            assert!(run.top_ups.is_empty(), "ahead: not sent again: {run:?}");
+        } else {
+            assert_eq!(folded, 0, "first seen without the top-up: {run:?}");
+            assert_eq!(run.top_ups.len(), 1, "the top-up once, as a call: {run:?}");
+            assert!(run.top_ups[0].0 >= run.sent, "after the creation: {run:?}");
+        }
     }
 }
