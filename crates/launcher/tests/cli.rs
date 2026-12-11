@@ -196,7 +196,8 @@ fn version_reports_records_and_capabilities_and_schema_prints_each_one() {
             "api",
             "story",
             "story-preview",
-            "story-restart"
+            "story-restart",
+            "mod-packs"
         ])
     );
     assert_eq!(report["os"], std::env::consts::OS);

@@ -142,6 +142,33 @@ impl LiveSession {
         })
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn game_spec(&mut self, game_dir: PathBuf, game_path: PathBuf) -> Result<SpawnSpec> {
+        let arguments =
+            crate::mod_pack::game_arguments(&game_dir, self.request.mod_pack.as_deref())?;
+        let date = crate::marker::UtcDate::today();
+        // This date-derived value is launch context, not an account credential.
+        let marker = crate::marker::launch_marker(date);
+        // Each game of a session gets its own logs: game, game-2, game-3...
+        self.games += 1;
+        let logs = if self.games == 1 {
+            "game".to_owned()
+        } else {
+            format!("game-{}", self.games)
+        };
+        Ok(SpawnSpec {
+            executable: game_path,
+            arguments,
+            working_directory: game_dir,
+            stdout_log: self.run.join(format!("{logs}.stdout.log")),
+            stdout_keeps: Keep::End,
+            stderr_log: self.run.join(format!("{logs}.stderr.log")),
+            environment: vec![("EARtPLaunchCode".into(), marker.to_string())],
+            capture_first_line: false,
+            map_feed: false,
+        })
+    }
+
     fn game_directory(&self) -> Result<&Path> {
         self.request
             .game_directory
@@ -670,6 +697,10 @@ impl Steps for LiveSession {
         self.server.as_mut().is_none_or(|s| s.exited())
     }
 
+    /// How the game is started: from its folder with the dated launch
+    /// marker, logs numbered per game of the session, and `-dataPath` and the
+    /// mod pack's folder when the session has one. The pack is checked again
+    /// here, as it may have changed since the session started.
     #[cfg(windows)]
     fn start_game(&mut self) -> Result<()> {
         use crate::platform::windows::lease::{EndpointLease, GAME_BUILD_SHA256};
@@ -678,27 +709,7 @@ impl Steps for LiveSession {
         if crate::digest::sha256_file(&game_path)? != GAME_BUILD_SHA256 {
             return Err(Failure::session("Game changed after preflight."));
         }
-        let date = crate::marker::UtcDate::today();
-        let marker = crate::marker::launch_marker(date);
-        // Each game of a session gets its own logs: game, game-2, game-3...
-        self.games += 1;
-        let logs = if self.games == 1 {
-            "game".to_owned()
-        } else {
-            format!("game-{}", self.games)
-        };
-        // This date-derived value is launch context, not an account credential.
-        let spec = SpawnSpec {
-            executable: game_path.clone(),
-            arguments: Vec::new(),
-            working_directory: game_dir,
-            stdout_log: self.run.join(format!("{logs}.stdout.log")),
-            stdout_keeps: Keep::End,
-            stderr_log: self.run.join(format!("{logs}.stderr.log")),
-            environment: vec![("EARtPLaunchCode".into(), marker.to_string())],
-            capture_first_line: false,
-            map_feed: false,
-        };
+        let spec = self.game_spec(game_dir, game_path.clone())?;
         // Own the game before anything else can fail, so a failed start
         // still closes it.
         self.game = Some(self.platform.spawn(&spec)?);

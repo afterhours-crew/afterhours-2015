@@ -192,6 +192,10 @@ pub struct Request {
     /// original ones.
     #[serde(default)]
     pub settings: crate::settings::Settings,
+    /// The Frosty mod pack every game of the session starts with
+    /// (`--mod-pack`, see [`crate::mod_pack`]); `null` starts it unmodded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_pack: Option<String>,
 }
 
 /// Where a server elsewhere is reached by a game routed through a relay
@@ -254,6 +258,10 @@ impl Request {
             || self
                 .remote
                 .is_some_and(|remote| self.action != Action::Start || !remote.valid())
+            || self
+                .mod_pack
+                .as_deref()
+                .is_some_and(|pack| !self.serves_game() || !crate::mod_pack::valid_name(pack))
         {
             return Err(Failure::refused("Invalid launch request."));
         }
@@ -450,6 +458,7 @@ mod tests {
             api_port: None,
             remote: None,
             settings: Default::default(),
+            mod_pack: None,
         };
         request.validate().unwrap();
         let mut legacy = serde_json::to_value(&request).unwrap();
@@ -546,5 +555,50 @@ mod tests {
         assert!(request.validate().is_err());
         assert_eq!(serde_json::to_string(&Action::Start).unwrap(), "\"start\"");
         assert_eq!(State::Activation.to_string(), "activation");
+    }
+
+    // Spec: LCH-MOD-008 (partly: the request is refused; the launch refuses earlier, see commands::launch)
+    // Spec: LCH-MOD-003 (partly: a path in a stored request is refused)
+    #[test]
+    fn a_mod_pack_needs_a_game_and_a_plain_name() {
+        let mut request = Request {
+            bundled_server: false,
+            version: VERSION,
+            id: "d".repeat(32),
+            action: Action::Serve,
+            game_directory: Some(PathBuf::from("game")),
+            data_directory: PathBuf::from("data"),
+            server_path: PathBuf::from("nfs-server"),
+            server_sha256: "e".repeat(64),
+            player_name: "Driver".into(),
+            record_protocol: false,
+            events: false,
+            api: false,
+            game_support: false,
+            listen: None,
+            api_port: None,
+            remote: None,
+            settings: Default::default(),
+            mod_pack: Some("Night Drive".into()),
+        };
+        // Server only: no game would ever use it.
+        assert!(request.validate().is_err());
+        request.game_support = true;
+        request.validate().unwrap();
+        request.action = Action::Start;
+        request.game_support = false;
+        request.validate().unwrap();
+        for path in ["..\\Other", "Packs/Night", "C:\\Mods\\Night", ".."] {
+            request.mod_pack = Some(path.into());
+            assert!(request.validate().is_err(), "{path}");
+        }
+        // Older requests have no pack; one without a pack writes none.
+        request.mod_pack = None;
+        let value = serde_json::to_value(&request).unwrap();
+        assert!(value.get("mod_pack").is_none());
+        assert_eq!(
+            serde_json::from_value::<Request>(value).unwrap().mod_pack,
+            None
+        );
     }
 }

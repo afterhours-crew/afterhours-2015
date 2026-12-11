@@ -40,6 +40,7 @@ pub mod install;
 pub mod map;
 pub mod map_feed;
 pub mod marker;
+pub mod mod_pack;
 pub mod paths;
 pub mod platform;
 pub mod preflight;

@@ -68,6 +68,22 @@ pub fn check(context: &Context, args: &GameArgs) -> Result<()> {
     })
 }
 
+/// `--mod-pack`: only a pack Frosty Mod Manager finished building from this
+/// installation, and only for a session that starts the game. Reads only.
+pub(crate) fn check_mod_pack(args: &SessionArgs, game_support: bool) -> Result<()> {
+    let Some(pack) = &args.mod_pack else {
+        return Ok(());
+    };
+    crate::mod_pack::check(&args.game.game_dir, pack)?;
+    if !game_support {
+        return Err(Failure::refused(
+            "A mod pack needs a session that starts the game; this one serves without game support.",
+        ));
+    }
+    crate::terminal::success(format!("Mod pack \"{pack}\" found."));
+    Ok(())
+}
+
 /// A new session identifier: 32 lowercase hexadecimal characters that are
 /// unique per data directory. Uniqueness, not secrecy, is the requirement.
 fn new_session_id() -> String {
@@ -150,6 +166,8 @@ fn start_session(
     hosting: Hosting,
     emitter: &mut Emitter,
 ) -> Result<(PathBuf, Option<i32>)> {
+    // Before anything is written or started, on every platform.
+    check_mod_pack(args, game_support)?;
     if action == Action::Start && !platform::supports_game_launch() {
         return Err(Failure::refused(
             "Starting the game is supported on Windows only. Use `nfs-afterhours serve` here.",
@@ -196,6 +214,7 @@ fn start_session(
             api_port: hosting.api_port,
             remote: hosting.remote,
             settings,
+            mod_pack: args.mod_pack.clone(),
         };
         let request_path = run.join("request.json");
         records::write_new_json(&request_path, &request)?;
@@ -577,6 +596,7 @@ mod tests {
             api_port: None,
             remote: None,
             settings: Default::default(),
+            mod_pack: None,
         };
         (request, run)
     }
@@ -655,5 +675,62 @@ mod tests {
         assert_eq!(again, stored);
         assert_eq!(states(&capture).len(), 2);
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    fn session_args(game: &Path, pack: Option<&str>) -> SessionArgs {
+        use clap::Parser;
+        let mut argv = vec![
+            "nfs-afterhours".to_owned(),
+            "serve".to_owned(),
+            "--game-dir".to_owned(),
+            game.display().to_string(),
+        ];
+        if let Some(pack) = pack {
+            argv.extend(["--mod-pack".to_owned(), pack.to_owned()]);
+        }
+        match crate::cli::Cli::try_parse_from(argv).unwrap().command {
+            crate::cli::Command::Serve(args) => args.session,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // Spec: LCH-MOD-003 (partly: refused with exit code 1 by the check start_session runs before anything is written or started)
+    // Spec: LCH-MOD-004 (partly: as LCH-MOD-003)
+    // Spec: LCH-MOD-005 (partly: as LCH-MOD-003)
+    // Spec: LCH-MOD-006 (partly: as LCH-MOD-003)
+    // Spec: LCH-MOD-008 (partly: as LCH-MOD-003, for a session without game support)
+    #[test]
+    fn a_mod_pack_is_checked_before_anything_starts() {
+        use crate::exit::Exit;
+        use crate::mod_pack::fixture::{Dir, game_with_pack, link_dir};
+        let dir = Dir::new("launch");
+        let game = game_with_pack(&dir.0, "Night Drive");
+        let other = dir.0.join("other/Data");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(game.join("ModData/Editor/Update/Patch/Data")).unwrap();
+        std::fs::write(
+            game.join("ModData/Editor/Update/Patch/Data/layout.toc"),
+            b"x",
+        )
+        .unwrap();
+        link_dir(&other, &game.join("ModData/Editor/Data"));
+        std::fs::create_dir_all(game.join("ModData/Half/Update/Patch/Data")).unwrap();
+        link_dir(&game.join("Data"), &game.join("ModData/Half/Data"));
+        let before = std::fs::read_dir(&dir.0).unwrap().count();
+
+        check_mod_pack(&session_args(&game, None), false).unwrap();
+        check_mod_pack(&session_args(&game, Some("Night Drive")), true).unwrap();
+        let refused = |pack: &str, support: bool| {
+            let failure = check_mod_pack(&session_args(&game, Some(pack)), support).unwrap_err();
+            assert_eq!(failure.exit, Exit::Refused, "{pack}");
+            failure.message
+        };
+        assert!(refused("Night Drive", false).contains("without game support"));
+        assert!(refused("..\\Other", true).contains("not by a path"));
+        assert!(refused("Missing", true).contains("\"Missing\""));
+        assert!(refused("Editor", true).contains("another copy of the game"));
+        assert!(refused("Half", true).contains("did not finish"));
+        // Nothing was created beside the game.
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), before);
     }
 }

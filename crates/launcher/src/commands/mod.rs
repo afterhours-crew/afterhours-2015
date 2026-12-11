@@ -7,7 +7,7 @@
 //! Text goes to standard output; with `--json` each command prints exactly
 //! one JSON object instead, a record described in [`crate::contract`].
 
-mod launch;
+pub(crate) mod launch;
 pub(crate) mod map;
 pub(crate) mod profile;
 mod recover;

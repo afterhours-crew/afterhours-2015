@@ -394,10 +394,13 @@ pub enum Capability {
     /// HTTP on this computer, with its event stream, `stop` and `play`, the
     /// saved `settings` to read and change, and the selected `profile`.
     Api,
+    /// `--mod-pack` on `serve` and `start`: the game started with a Frosty
+    /// mod pack from the game's ModData folder.
+    ModPacks,
 }
 
 /// Capabilities of this build, in a fixed order.
-pub const CAPABILITIES: [Capability; 12] = [
+pub const CAPABILITIES: [Capability; 13] = [
     Capability::Profile,
     Capability::Sessions,
     Capability::Events,
@@ -410,6 +413,7 @@ pub const CAPABILITIES: [Capability; 12] = [
     Capability::Story,
     Capability::StoryPreview,
     Capability::StoryRestart,
+    Capability::ModPacks,
 ];
 
 /// Identity of the program the launcher library is running in.
@@ -833,5 +837,13 @@ mod tests {
         assert_eq!(report.revision.as_deref(), Some("0123abc"));
         assert_eq!(report.program, "Afterhours");
         assert_eq!(report.launcher_version, env!("CARGO_PKG_VERSION"));
+    }
+
+    // Spec: LCH-MOD-009
+    #[test]
+    fn the_version_report_names_mod_pack_support() {
+        let report = serde_json::to_value(VersionReport::new(&Build::LAUNCHER)).unwrap();
+        let capabilities = report["capabilities"].as_array().unwrap();
+        assert!(capabilities.contains(&serde_json::json!("mod-packs")));
     }
 }

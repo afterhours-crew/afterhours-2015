@@ -216,6 +216,24 @@ stops new cars at once. A lower rival number removes rivals that have no car nea
 right away, and the others once their car is out of range; a higher one adds racers
 over the next seconds.
 
+**Frosty mod packs.** Frosty Mod Manager builds the mods you picked into a pack, a
+folder in the game's `ModData` folder named after the pack, the first time you launch
+them from it. Start a session with that pack and the game reads it, exactly as when
+Frosty Mod Manager starts the game:
+
+```powershell
+nfs-afterhours start --game-dir "F:\EA Games\Need for Speed" --mod-pack "Night Drive"
+```
+
+The game is started with `-dataPath` and the pack's folder; nothing in the game or the
+pack is changed. A `serve` session started with `--mod-pack` uses the pack for every
+game it starts with `play`; to change the pack, stop the session and serve again. A pack
+that does not exist, that Frosty Mod Manager did not finish building, or that was built
+for another copy of the game is refused before anything starts. After switching mods on
+or off in Frosty Mod Manager, launch the pack once from it so it is built again. The
+server still prepares its content from the installed game, so mods that add or change
+cars, events or progression are not supported yet; visual mods are.
+
 Every subcommand accepts `--json` to print one JSON object instead of text, and
 exits with a documented code (`nfs-afterhours --help` lists them): 0 success,
 1 refused with nothing changed, 2 bad command line, 3 session failed, 4 nothing
