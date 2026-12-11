@@ -112,6 +112,28 @@ fn presentation_fixture(h: &mut Harness) {
 pub(super) fn configure(h: &mut Harness) {
     presentation_fixture(h);
     let mut event = h.content.event().clone();
+    restartable(&mut event);
+    h.content = Arc::new(
+        event_logic::Content::new(
+            event,
+            "test".into(),
+            nfs_services::speedwall::Layout::TimeRep,
+        )
+        .unwrap(),
+    );
+    h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
+    enter_free_roam(&mut h.listener, h.participant);
+}
+
+/// `configure` for a harness whose content is already `restartable` (it
+/// keeps its own navigation and AI grid).
+pub(super) fn configure_lifecycle(h: &mut Harness) {
+    presentation_fixture(h);
+    enter_free_roam(&mut h.listener, h.participant);
+}
+
+/// The event's restart grid and restart arrival sequence (`configure`).
+pub(crate) fn restartable(event: &mut nfs_content::events::Event) {
     event.restart = Some(vec![
         nfs_content::events::restart::Destination {
             position: [20., 3., -15.],
@@ -131,16 +153,6 @@ pub(super) fn configure(h: &mut Harness) {
     arrival.goto = None;
     arrival.wander = None;
     event.sequences.push(arrival);
-    h.content = Arc::new(
-        event_logic::Content::new(
-            event,
-            "test".into(),
-            nfs_services::speedwall::Layout::TimeRep,
-        )
-        .unwrap(),
-    );
-    h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
-    enter_free_roam(&mut h.listener, h.participant);
 }
 
 pub(in crate::net::players) fn enter_free_roam(listener: &mut PlayerListener, participant: u16) {
@@ -863,7 +875,7 @@ pub(super) fn zone_pass(
 
 /// One Restart from the choice at `t` back to free roam at `t + 1000`, with
 /// constructed client replies. Returns the teleport destination.
-fn restart_round(h: &mut Harness, t: u64, sent: &mut Vec<HostRpc>) -> [f32; 3] {
+pub(super) fn restart_round(h: &mut Harness, t: u64, sent: &mut Vec<HostRpc>) -> [f32; 3] {
     let p = h.participant;
     let target = h.race().logics[&Logic::Restart];
     zone_pass(h, t, vec![logic(RESTART, target)], sent);
@@ -1172,7 +1184,7 @@ fn free_roam_map_travel_rejects_stale_inputs_and_withdraws_a_stale_queued_car() 
 }
 
 /// Enter the start area and accept the prompt again after a restart.
-fn start_again(h: &mut Harness, t: u64, sent: &mut Vec<HostRpc>) {
+pub(super) fn start_again(h: &mut Harness, t: u64, sent: &mut Vec<HostRpc>) {
     let p = h.participant;
     let crossing = h.start_crossing(2);
     zone_pass(h, t, vec![crossing], sent);

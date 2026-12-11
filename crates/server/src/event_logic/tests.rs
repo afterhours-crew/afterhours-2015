@@ -937,6 +937,14 @@ pub(crate) fn ai_content(ai: crate::event_ai::Content) -> Content {
 /// switches (handbrake 0) at 6.0 s, on the intro's participant-state field
 /// (shape of the installed `driftintrosequence`, CONSTRUCTED).
 pub(crate) fn scripted_ai_content(ai: crate::event_ai::Content) -> Content {
+    scripted_ai_content_with(ai, |_| {})
+}
+
+/// `scripted_ai_content` with a further edit of the event.
+pub(crate) fn scripted_ai_content_with(
+    ai: crate::event_ai::Content,
+    more: impl FnOnce(&mut nfs_content::events::Event),
+) -> Content {
     use nfs_content::events::{Controls, Scripted, Switch};
     let controls = |handbrake| Controls {
         throttle: 0.,
@@ -961,6 +969,7 @@ pub(crate) fn scripted_ai_content(ai: crate::event_ai::Content) -> Content {
                 state: ("q".into(), 3),
             }),
         });
+        more(event);
     })
 }
 
