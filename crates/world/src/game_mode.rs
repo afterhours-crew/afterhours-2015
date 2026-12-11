@@ -112,6 +112,16 @@ pub enum Arguments {
         flag: bool,
         part: crate::messages::CarPartAttachment,
     },
+    /// Achievement-manager method 0 (`ServerEvent::awardAchievement`, host
+    /// sender `0x14468c450`, client delegate `0x144209e10`): after the
+    /// player reference, the AchievementData asset reference (mode 2, the
+    /// 11-bit registry bundle, the 12-bit flat index into the range the
+    /// message assets share) and one flag bit.
+    Achievement {
+        bundle: u16,
+        flat: u16,
+        flag: bool,
+    },
 }
 impl Arguments {
     pub fn time(seconds: f64) -> Self {
@@ -244,6 +254,19 @@ impl Call {
                 part,
             } => {
                 self.message(&mut payload, bundle, flat, flag, &part.encode())?;
+            }
+            Arguments::Achievement { bundle, flat, flag } => {
+                if self.method != 0 || self.reference.is_none() {
+                    return Err(Error::Shape);
+                }
+                if bundle == 0 || bundle > 2047 || flat > 4095 {
+                    return Err(Error::Bound);
+                }
+                payload
+                    .put(2, 2)
+                    .put(bundle.into(), 11)
+                    .put(flat.into(), 12)
+                    .put(u64::from(flag), 1);
             }
         }
         payload.align();
@@ -407,5 +430,7 @@ impl Crossing {
     }
 }
 
+#[cfg(test)]
+mod achievement_tests;
 #[cfg(test)]
 mod tests;

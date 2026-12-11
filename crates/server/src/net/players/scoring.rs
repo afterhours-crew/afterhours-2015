@@ -358,6 +358,9 @@ pub(super) struct State {
     /// first segment endless and the ring stays at level 0 (E1248).
     pub held: BTreeSet<u64>,
     pub held_rpcs: VecDeque<HostRpc>,
+    /// Created entities' collision queries whose first Begin the creation
+    /// already shows, by ghost (`start`, `collect_output`).
+    pub folded_begins: BTreeMap<u16, BTreeSet<u16>>,
     pub held_since_ms: u64,
     /// `held_rpcs` holds a committed credit's calls, waiting for a held
     /// batch banked after it. Calls committed or released after that credit
@@ -1559,6 +1562,18 @@ impl PlayerListener {
             merge_record(&mut state.dirty, record)?;
         }
         for (node, command) in output.commands {
+            // A Begin the creation already shows (`start`) is not sent; any
+            // other control of that query ends the fold.
+            if let Some(folded) = state.folded_begins.get_mut(&ghost)
+                && folded.remove(&node)
+            {
+                if folded.is_empty() {
+                    state.folded_begins.remove(&ghost);
+                }
+                if command == nfs_world::scoring::collision::Command::Begin {
+                    continue;
+                }
+            }
             collected.replies.push(HostRpc::Query(
                 content.command(which, players, ghost, node, command)?,
             ));
@@ -1768,6 +1783,19 @@ impl PlayerListener {
                     .remove(0);
                 let ghost = record.id;
                 merge_record(&mut state.dirty, record)?;
+                // The creation shows a query its next update Begins as
+                // querying (`Content::creation`); that first Begin is not
+                // sent (`collect_output`).
+                let folded: BTreeSet<u16> = session
+                    .first_update_begins()
+                    .into_iter()
+                    .filter(|node| session.collision_querying(*node) == Some(false))
+                    .collect();
+                if folded.is_empty() {
+                    state.folded_begins.remove(&ghost);
+                } else {
+                    state.folded_begins.insert(ghost, folded);
+                }
                 (
                     ghost,
                     Output {
@@ -2585,6 +2613,66 @@ impl PlayerListener {
         self.finish_scoring(&content, players, state, collected, now_ms)
     }
 
+    /// Tests: step every pending delay entry of the participant's live
+    /// sessions once with no elapsed time (the zero delays an AutoStart
+    /// scheduled fire), as the next walk does, and flush their outputs.
+    #[cfg(test)]
+    pub(in crate::net::players) fn step_free_roam_zero_delays(
+        &mut self,
+        participant: u16,
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
+        let content = self.scoring.clone().ok_or(replication::Error::Shape)?;
+        let mut state = self.scoring_state.clone();
+        let mut players = self.players.clone();
+        let mut collected = Collected::default();
+        let live = state
+            .live
+            .get(&participant)
+            .ok_or(replication::Error::Shape)?;
+        let car = live.car;
+        let kinds: Vec<(Which, u16)> = live.entities.iter().map(|e| (e.which, e.ghost)).collect();
+        let inputs = self.scoring_inputs(
+            &content,
+            &players,
+            car,
+            now_ms,
+            state.nitrous.get(&car),
+            &state,
+        )?;
+        for (which, ghost) in kinds {
+            let mut after = None;
+            loop {
+                let entity = state
+                    .live
+                    .get_mut(&participant)
+                    .and_then(|live| live.entity_mut(which))
+                    .ok_or(replication::Error::Shape)?;
+                let Some(entry) = entity.session.next_delay(after) else {
+                    break;
+                };
+                after = Some(entry);
+                let output = entity
+                    .session
+                    .step_delay(entry, 0.0, &inputs)
+                    .map_err(fail("delay step"))?;
+                Self::collect_output(
+                    &content,
+                    &mut players,
+                    &mut state,
+                    Scope {
+                        participant,
+                        which,
+                        ghost,
+                    },
+                    output,
+                    &mut collected,
+                )?;
+            }
+        }
+        self.finish_scoring(&content, players, state, collected, now_ms)
+    }
+
     /// Bank a pass's awards into durable credits, then commit its state
     /// and world and flush the changes.
     fn finish_scoring(
@@ -3168,7 +3256,7 @@ impl PlayerListener {
             speed: 0,
             style: 0,
         };
-        self.keeper_calls(&self.players, participant, totals, zero)
+        self.keeper_calls(&self.players, participant, totals, zero, None)
     }
 
     /// The Gameplay scene and the selector of each keeper the table lists,
@@ -3221,15 +3309,81 @@ impl PlayerListener {
         Ok(Some((scene, out)))
     }
 
+    /// The achievement manager's `awardAchievement` calls for one changed
+    /// score keeper: one per installed REP level bound that `level` has
+    /// reached, in the calculator's order, each with the participant's
+    /// Player and the flag clear. The installed level calculator fires its
+    /// bounds' achievement entities whenever a keeper's value changes
+    /// (`nfs_content::achievements`); the official host sends the call
+    /// directly before the keeper's own call (mro-easy and manu-easy: 122
+    /// of 122 keeper calls with an amount in three drift trials; none
+    /// before the 133 with amount 0) and sends none below the first bound
+    /// (spike-easy 1,581.509 s at level 9, then 1,581.581 s at level 10).
+    fn achievement_calls(
+        &self,
+        players: &Players,
+        participant: u16,
+        level: i32,
+    ) -> Result<Vec<HostRpc>, replication::Error> {
+        let Some(awards) = self.scoring.as_deref().and_then(Content::level_awards) else {
+            return Ok(vec![]);
+        };
+        if !awards.awards.iter().any(|a| level >= a.level) {
+            return Ok(vec![]);
+        }
+        let world = players.objects();
+        let scene = world
+            .scene(nfs_content::assets::scene_key("levels/genesis01/gameplay"))
+            .ok_or(replication::Error::UnknownObject)?;
+        let Some(replication::Initial::SubLevel { fields, .. }) =
+            world.get(scene).map(|o| &o.initial)
+        else {
+            return Err(replication::Error::TypeMismatch);
+        };
+        let selector = fields
+            .get(awards.manager)
+            .and_then(replication::sublevel::Initial::rpc)
+            .ok_or(replication::Error::TypeMismatch)?
+            .selector;
+        // The call resolves a Player, not its joined Participant.
+        let Some(replication::Initial::Participant(owner)) =
+            world.get(participant).map(|object| &object.initial)
+        else {
+            return Err(replication::Error::TypeMismatch);
+        };
+        awards
+            .awards
+            .iter()
+            .filter(|a| level >= a.level)
+            .map(|a| {
+                Ok(HostRpc::GameMode(crate::event_logic::call(
+                    world,
+                    scene,
+                    selector,
+                    0,
+                    Some(owner.player),
+                    nfs_world::game_mode::Arguments::Achievement {
+                        bundle: awards.bundle,
+                        flat: a.flat,
+                        flag: false,
+                    },
+                )?))
+            })
+            .collect()
+    }
+
     /// A bank's ScoreKeeper calls on the gameplay scene, one per keeper in
     /// the official group order (E1288: s58, s66, s67, s65, s63, s64 in 482
-    /// of 482 official groups).
+    /// of 482 official groups). With `thresholds`, each keeper call with an
+    /// amount follows the level achievement calls of the level the bank's
+    /// Total gives (`achievement_calls`).
     fn keeper_calls(
         &self,
         players: &Players,
         participant: u16,
         totals: nfs_services::reputation::Scores,
         award: nfs_services::reputation::Scores,
+        thresholds: Option<&nfs_services::reputation::Thresholds>,
     ) -> Result<Vec<HostRpc>, replication::Error> {
         let Some((scene, keepers)) = self.keeper_selectors(players)? else {
             return Ok(vec![]);
@@ -3249,8 +3403,18 @@ impl PlayerListener {
             };
             u32::try_from(v).map_err(|_| replication::Error::Shape)
         };
+        let level = thresholds.map(|t| {
+            t.evaluate(totals)
+                .get(nfs_services::reputation::Field::Level)
+        });
         let mut out = Vec::with_capacity(keepers.len());
         for (category, selector) in keepers {
+            let amount = value(&award, category)?;
+            if let Some(level) = level
+                && amount != 0
+            {
+                out.extend(self.achievement_calls(players, participant, level)?);
+            }
             out.push(HostRpc::GameMode(crate::event_logic::call(
                 world,
                 scene,
@@ -3259,7 +3423,7 @@ impl PlayerListener {
                 Some(participant),
                 nfs_world::game_mode::Arguments::ScoreAward {
                     total: value(&totals, category)?,
-                    amount: value(&award, category)?,
+                    amount,
                 },
             )?));
         }
@@ -3276,6 +3440,7 @@ impl PlayerListener {
         participant: u16,
         after: i32,
         grants: &[Grant],
+        thresholds: &nfs_services::reputation::Thresholds,
     ) -> Result<Vec<HostRpc>, replication::Error> {
         let Some((scene, keepers)) = self.keeper_selectors(players)? else {
             return Ok(vec![]);
@@ -3294,6 +3459,21 @@ impl PlayerListener {
             let total =
                 u32::try_from(i64::from(after) - later).map_err(|_| replication::Error::Shape)?;
             let amount = u32::try_from(grant.amount).map_err(|_| replication::Error::Shape)?;
+            if amount != 0 {
+                // The level this grant's own running Total gives (spike-easy
+                // 1,581.581 s: both grants of the finish that reached level 10).
+                let level = thresholds
+                    .evaluate(nfs_services::reputation::Scores {
+                        total: i32::try_from(total).map_err(|_| replication::Error::Shape)?,
+                        build: 0,
+                        crew: 0,
+                        outlaw: 0,
+                        speed: 0,
+                        style: 0,
+                    })
+                    .get(nfs_services::reputation::Field::Level);
+                out.extend(self.achievement_calls(players, participant, level)?);
+            }
             out.push(HostRpc::GameMode(crate::event_logic::call(
                 world,
                 scene,
@@ -3493,6 +3673,7 @@ impl PlayerListener {
                 request.participant,
                 scores,
                 request.credit,
+                Some(&request.thresholds),
             )?);
         } else if let Some(after) = granted_total {
             committed_calls.extend(self.grant_calls(
@@ -3500,6 +3681,7 @@ impl PlayerListener {
                 request.participant,
                 after,
                 &request.grants,
+                &request.thresholds,
             )?);
         }
         let room =

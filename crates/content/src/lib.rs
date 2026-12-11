@@ -15,6 +15,7 @@
 //!
 //! The library is synchronous and owns no runtime: a server or launcher calls
 //! it before starting, or from a blocking worker.
+pub mod achievements;
 pub mod ai;
 pub mod assets;
 pub mod builds;
