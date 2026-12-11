@@ -525,7 +525,9 @@ fn the_build02_time_attack_publishes_its_best_lap_board_on_the_tracking_each_fra
         (b.1, &b_laps),
         (c.1, &c_laps),
     ]);
-    let mut updates: Vec<(f64, Vec<(u16, u16, u32)>)> = Vec::new();
+    /// (selector, participant, lap ms) of one board update.
+    type Slot = (u16, u16, u32);
+    let mut updates: Vec<(f64, Vec<Slot>)> = Vec::new();
     for (seconds, _, delivered) in &frames {
         let calls = word_calls(delivered, tracking);
         if calls.is_empty() {
@@ -544,7 +546,7 @@ fn the_build02_time_attack_publishes_its_best_lap_board_on_the_tracking_each_fra
             .collect();
         updates.push((*seconds, slots));
     }
-    let expected: Vec<Vec<(u16, u16, u32)>> = vec![
+    let expected: Vec<Vec<Slot>> = vec![
         vec![(4, human.0, 30_516)],
         vec![(5, b.0, 36_714)],
         vec![(6, a.0, 37_014)],
