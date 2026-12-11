@@ -477,11 +477,17 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 ///   client then: mro-easy 7068 3012.581 (+3.699 s after its code 3, the
 ///   end row 3012.482) and 1478 2764.276 (+3.699); E1026 1221 904.594
 ///   (+3.700; it held a wander pair already), 1229 302.794 (+1.001 after
-///   its surrender) and 1733 583.696 (+1.001, an emptied list one row
-///   before); here in the end row's update (officially one row later,
-///   DIVERGENCE). A cop halted at a bust left the mode at the fine
-///   display's close and took its pair there; no second pair is OBSERVED
-///   for it (mro-easy 1695: one pair, 621.047).
+///   its surrender) and 1733 583.696 (+1.001); here in the end row's
+///   update (officially one row later, DIVERGENCE). The timing fits all
+///   5; the record's shape fits 4: 1733 took an empty list with `flag_a`
+///   true at 583.598 and the pair with `flag_a` absent at 583.696, where
+///   ours is one record with `flag_a` true (an open difference, see
+///   `Players::set_ai_police_goals`). Only a cop whose hold count reaches
+///   0 there takes the pair (draft PUR-DSP-HOLD-003). A cop halted at a
+///   bust left the mode at the fine display's close and took its pair
+///   there; no second pair is OBSERVED for it (mro-easy 1695: one pair,
+///   split as an empty list 620.948 and the pair 621.047, the same open
+///   difference).
 ///
 /// INFERRED, from one cop per outcome: that every chaser follows the
 /// outcome step. Each of the 9 official outcome lists
@@ -2908,9 +2914,16 @@ impl PlayerListener {
                     };
                     for cop in targets {
                         // S5: the end row takes the cop out of the mode's
-                        // set; its hold ends, so S6 may despawn it.
-                        if who == Chasers::Restored && lane.moded.remove(&cop) {
-                            lane.dispatch.mode_remove(cop);
+                        // set and lowers its hold count. Only a count of 0
+                        // builds the wander pair (TRACED 0x144609e30: `dec
+                        // dword [rbx+0x24]; jne` at 0x144609eb4/eb7 skips
+                        // the build; draft PUR-DSP-HOLD-003): a cop held
+                        // again, or no longer held by this mode, keeps its
+                        // orders.
+                        if who == Chasers::Restored
+                            && !(lane.moded.remove(&cop) && lane.dispatch.mode_remove(cop))
+                        {
+                            continue;
                         }
                         let Some(key) = population.and_then(|p| p.cop_key(cop)) else {
                             lane.chasers.remove(&cop);

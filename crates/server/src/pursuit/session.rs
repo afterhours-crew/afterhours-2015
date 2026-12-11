@@ -609,11 +609,16 @@ impl Session {
                     carriers.extend(
                         [Ghost::RoadblockCollision, Ghost::Stats, Ghost::Vfx].map(Carrier::Create),
                     );
-                    // The escape state takes the pursued and the creation
-                    // cop into its list: entity 1 `[3]` once for each (module
-                    // docs), before the activation's events. OBSERVED, 11 of
-                    // 11 official creations of mro-easy, E1026 and E994 run
-                    // 02 (`r33/cops/modefires-*.txt`): two `[3]` and no
+                    // Entity 1 `[3]` twice, before the activation's events.
+                    // That this is the escape state taking the pursued and
+                    // the creation cop into its list, one `[3]` each, is
+                    // INFERRED from the module docs (one `[3]` per join);
+                    // the client's receiver of entity 1 event 3 is NOT
+                    // TRACED (`specs/proposals/escape-state-events-at-a-pursuits-creation.md`).
+                    // OBSERVED, 11 of 11 official creations of mro-easy,
+                    // E1026 and E994 run 02 (`r33/cops/modefires-*.txt`;
+                    // 24 of 24 with manu, e1285 and spike-circuit in the
+                    // round 33 review): two `[3]` and no
                     // other event on the mode before them, 0.096 to 1.099 s
                     // after the creation (mro-easy 2517 +0.296, 2926 +0.099,
                     // 5418 +0.800, 6892 +0.101, 7108 +0.197, 7315 +0.098;
@@ -621,9 +626,14 @@ impl Session {
                     // +0.998; E994 2149 +0.096); where the mode is created
                     // active they lead the activation's row (`[3]`, `[3]`,
                     // entity 2 `[36]`, `[60, 61, 63, 64]`: 6 of 6). Here in
-                    // the creation's frame, as the activation's events are
-                    // (officially a later row, DIVERGENCE; what times the
-                    // row is not traced).
+                    // the creation's frame (officially a later row,
+                    // DIVERGENCE; what times the row is not traced). The
+                    // activation's events are not always in that frame:
+                    // where ours come later (story case
+                    // won-time-trial-020-nar, modes 427 and 474: 0.15 to
+                    // 0.2 s later, another row), ours splits the two `[3]`
+                    // from the activation's row they officially share
+                    // (DIVERGENCE, open).
                     carriers.extend((0..2).map(|_| Carrier::Logic {
                         ghost: Ghost::Mode,
                         entity: 1,

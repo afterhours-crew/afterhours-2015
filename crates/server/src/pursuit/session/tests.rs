@@ -222,9 +222,11 @@ fn creation_sends_the_plb_the_mode_and_its_three_plbs() {
             Carrier::Create(Ghost::RoadblockCollision),
             Carrier::Create(Ghost::Stats),
             Carrier::Create(Ghost::Vfx),
-            // The escape state takes the pursued and the cop (restated in
-            // round 33: 11 of 11 official creations send two `[3]` before
-            // any other event on the mode, `Session::start`).
+            // Two entity 1 `[3]` (restated in round 33: 11 of 11 official
+            // creations send them before any other event on the mode, e.g.
+            // mro-easy mode 6892 2941.179 row 152852, E1026 mode 2386
+            // 447.495 rows 23027/23028; proposal
+            // escape-state-events-at-a-pursuits-creation.md).
             logic(Ghost::Mode, 1, &[3]),
             logic(Ghost::Mode, 1, &[3]),
         ]

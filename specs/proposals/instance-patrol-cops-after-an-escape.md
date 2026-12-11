@@ -87,12 +87,18 @@ Round 33 (replaces round 32's `evaded`, `Population::resume_instance_patrol` and
 `Lane::patrolling`): `PoliceGoals::Restore` gives every chaser, at an escape or a surrender, the
 list it had outside the pursuit (an event patrol car: the route of its creation, kept by the
 world's AI record, so also after the event's own game mode is gone: official cop 7287, code 3 at
-3049.681, the time trial mode deleted 3041.482, the instance game mode 3054.580). When the
-pursuit's mode is deleted and the cop's hold ends, a cop that took that list takes the wander
-pair. Tests: `net::players::pursuits::tests::instance_patrol_resume` (an instance cop's chase
-pair, search triple, route pair at the code 3 and wander pair at the mode's end, each with the
-emitted Actor record; a cop outside an instance; a bust and a surrender with an instance cop) and
-`traffic_content::population::tests::instance_resume`.
+3049.681, the time trial mode deleted 3041.482, the instance game mode 3054.580). At the
+pursuit's end row (the illegal-activity ghost's deletion, 3.6 s after an escape and 1.0 s after a
+surrender; server c6bf72e9), while the mode still lives, the mode lets each such cop go: its hold
+count goes down, and a cop whose count reaches 0 takes the wander pair in that row's update. A cop
+with another hold left keeps its orders (TRACED 0x144609e30, draft PUR-DSP-HOLD-003; corrected in
+round 33c, where the pair had been given whatever the count). Tests:
+`net::players::pursuits::tests::instance_patrol_resume` (an instance cop's chase pair, search
+triple, route pair at the code 3 and wander pair at the end row, each with the emitted Actor
+record; a cop held twice that keeps its orders at the end row; a cop outside an instance; a bust
+and a surrender with an instance cop) and `traffic_content::population::tests::instance_resume`.
+(Round 33b's text here said the pair came "when the pursuit's mode is deleted" and that the tests
+covered the "wander pair at the mode's end"; both were stale after c6bf72e9.)
 
 ## Not built
 

@@ -898,11 +898,12 @@ impl Players {
         .inspect(|_| self.set_police_base(connection, persona, key, PoliceBase::Look))
     }
 
-    /// Record the list a cop has outside a pursuit.
+    /// Record the list a cop has outside a pursuit. Called only at a cop's
+    /// first list (both callers refuse a cop that has goals), when it is
+    /// not tailing.
     fn set_police_base(&mut self, connection: u8, persona: u64, key: u64, base: PoliceBase) {
         if let Some(instance) = self.ai.get_mut(&(connection, persona, key)) {
             instance.police_base = base;
-            instance.tailing = false;
         }
     }
 
@@ -956,18 +957,34 @@ impl Players {
 
     /// Replace a cop's goals with one of the official police goal lists
     /// ([`PoliceGoals`]), with consecutive allocation serials; the old goals
-    /// are deleted. The actor names the new list in ONE record, as the
-    /// official host's: `references_a` alone, and `flag_a` true only on a
-    /// list the dispatch manager builds. OBSERVED (`r33/cops/copgoals-*.txt`,
-    /// every list change of every chasing cop of mro-easy and E1026):
-    /// `flag_a` is absent on the chase pair, the search triple, the halt
-    /// and the outcome's list (actor 6867: 2940.979, 2950.080, 2970.082;
-    /// 1695: 608.949) and `Some(true)` on the wander pair of a hold's end
-    /// (7068 3012.581, 1478 2764.276, 1105 2748.777, E1026 1221 904.594,
-    /// 1229 302.794, 1219 469.792), on a tail's start (E1026 1119 432.693,
-    /// 1219 422.993, 1733 556.296) and on the chase pair of a pursuit that
-    /// takes a tailing cop (1119 447.294, 1219 462.793, 1733 580.496). No
-    /// emptying record precedes any of them (`references_b` absent).
+    /// are deleted. The actor names the new list in ONE record:
+    /// `references_a` alone, and `flag_a` true only on a list the dispatch
+    /// manager builds. OBSERVED (`r33/cops/copgoals-*.txt`, every list
+    /// change of every chasing cop of mro-easy and E1026; review
+    /// `r33/review-cops/copgoals-old-*.txt` for manu, e1285 and
+    /// spike-circuit): `flag_a` is absent on the chase pair, the search
+    /// triple, the halt and the outcome's list (actor 6867: 2940.979,
+    /// 2950.080, 2970.082; 1695: 608.949); `Some(true)` on a tail's start
+    /// (E1026 1119 432.693, 1219 422.993, 1733 556.296) and on the chase
+    /// pair of a pursuit that takes a tailing cop (1119 447.294, 1219
+    /// 462.793, 1733 580.496).
+    ///
+    /// The wander pair of a hold's end or of a bust's release is ONE record
+    /// with `flag_a` true in 17 of 22 official samples (mro-easy 7068
+    /// 3012.581, 1478 2764.276, 1105 2748.777; E1026 1221 904.594, 1229
+    /// 302.794, 1219 469.792; manu 54, 42, 65 at 792.186, 673 at 806.387
+    /// and 838.088, 472, 3510, 3517, 4578; e1285 2069, 6338) and SPLIT in
+    /// 5: an empty list with `flag_a` true, then the wander pair with
+    /// `flag_a` absent one row later (mro-easy 1695 620.948 / 621.047, the
+    /// bust's release at the fine display's close; E1026 1733 583.598 /
+    /// 583.696, a surrender's end row; manu 65 816.989 / 817.089; manu 4252
+    /// 1156.291 / 1156.390; e1285 7821 4068.041 / 4068.137). What makes the
+    /// host split it is NOT TRACED and not told apart by the samples; here
+    /// every such pair is one record with `flag_a` true (DIVERGENCE on the
+    /// 5 split samples, among them the bust's release, whose one official
+    /// sample is split; `specs/proposals/police-goal-lists-at-a-pursuits-outcome.md`,
+    /// Not built).
+    ///
     /// TRACED: the dispatch's game-mode remove 0x144609e30 builds the
     /// wander pair at hold 0 (WanderGoal 0x143fbd610, LookForLawbreakersGoal
     /// 0x14463a9f0 `{+0x88 = 0, +0x90 = 1}`) and hands it to 0x143fcf300;
@@ -2104,11 +2121,15 @@ mod tests {
 
     /// A police list change is ONE Actor record: the list, `flag_a` true
     /// only on the dispatch's lists, no emptying record and no
-    /// `references_b` (OBSERVED, every list change of every chasing cop of
-    /// mro-easy and E1026: actor 6867 chase 2940.979, search 2950.080 and
-    /// outcome 2970.082 with `flag_a` absent; 7068's wander pair 3012.581,
-    /// E1026 1119's tail 432.693 and its chase out of the tail 447.294 with
-    /// `flag_a` true). `Restore` builds the list the cop had outside the
+    /// `references_b` (OBSERVED mro-easy and E1026: actor 6867 chase
+    /// 2940.979, search 2950.080 and outcome 2970.082 with `flag_a` absent;
+    /// 7068's wander pair 3012.581, E1026 1119's tail 432.693 and its chase
+    /// out of the tail 447.294 with `flag_a` true). The hold's-end wander
+    /// pair is one record in 17 of 22 official samples; the 5 split ones
+    /// (an empty list, then the pair one row later: mro-easy 1695 620.948,
+    /// E1026 1733 583.598, manu 65 816.989, manu 4252 1156.291, e1285 7821
+    /// 4068.041) are an open difference ([`Players::set_ai_police_goals`]).
+    /// `Restore` builds the list the cop had outside the
     /// pursuit: the lone LookForLawbreakersGoal (mro-easy 1478 2760.577),
     /// the wander pair after a hold's end or a tail (E1026 1221 900.894,
     /// 1119 476.894).

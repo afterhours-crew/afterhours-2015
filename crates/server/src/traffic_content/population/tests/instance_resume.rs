@@ -185,6 +185,9 @@ fn a_cop_takes_the_list_of_its_creation_again_also_after_the_events_end() {
 
     let (mut p, mut world, cop, route) = instance_cop(1);
     let racer = world.player_participants().next().unwrap();
+    // A participant that is no cop of the population has no cop key, so the
+    // pursuit's goal steps give it nothing (round 32's assertion, kept).
+    assert!(p.cop_key(racer).is_none());
     // The event's game mode is gone: the pool goes, the cop and its route stay.
     let key = p.cop_key(cop).unwrap();
     let search = world

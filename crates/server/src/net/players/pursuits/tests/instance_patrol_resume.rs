@@ -319,6 +319,56 @@ fn an_instance_patrol_cop_takes_the_wander_pair_at_the_end_row() {
     );
 }
 
+/// A cop with a second hold when the end row lets it go: the end row
+/// lowers its hold count to 1 and changes none of its orders; the cop
+/// keeps the list of the outcome through the mode's deletion and stays
+/// held. TRACED 0x144609e30: `dec dword [rbx+0x24]` at 0x144609eb4 and
+/// `jne 0x14460a219` at 0x144609eb7 skip the WanderGoal / LookForLawbreakers
+/// build while the count is not 0 (`r33/cops/TRACE.md` section 1). No
+/// capture holds a cop with two holds (SERVER RULE from the trace).
+// Spec: PUR-DSP-HOLD-003
+#[test]
+fn a_cop_held_twice_keeps_its_orders_at_the_end_row() {
+    let (mut listener, cop, pursued, route) = instance_lane();
+    let outcome = run_to_the_escape(&mut listener, cop, pursued);
+    assert_eq!(goals(&listener, cop), patrol_pair(&route));
+    assert!(listener.pursuit.moded.contains(&cop), "held at the outcome");
+    // A second hold (another game mode's add, S5).
+    listener.pursuit.dispatch.mode_add(cop);
+    let before = goal_ids(&listener, cop);
+    for t in (outcome + 50..=outcome + 10_000).step_by(50) {
+        if t >= outcome + 3_700 {
+            listener
+                .pursuit
+                .inputs
+                .push((t, Claim::Input(ClientInput::ModeRoot { method: 0 })));
+        }
+        listener.outbound.entries.clear();
+        listener.advance_pursuit(t).unwrap();
+        assert_eq!(goal_ids(&listener, cop), before, "orders changed at {t} ms");
+        assert!(
+            actor_records(&listener, cop).is_empty(),
+            "an Actor record for the cop at {t} ms"
+        );
+        if listener.pursuit.session.is_none() {
+            assert_eq!(goals(&listener, cop), patrol_pair(&route));
+            assert!(!listener.pursuit.moded.contains(&cop));
+            // One hold is left: the dispatch may not despawn the cop.
+            assert!(
+                !listener
+                    .pursuit
+                    .dispatch
+                    .despawnable(cop, [5_000., 0., 0.], &[[0.; 3]]),
+                "the second hold ended at {t} ms"
+            );
+            // Its last hold's end builds the pair (PUR-DSP-HOLD-002).
+            assert!(listener.pursuit.dispatch.mode_remove(cop));
+            return;
+        }
+    }
+    panic!("the pursuit's ghosts were not deleted");
+}
+
 /// A cop created with the LookForLawbreakersGoal alone takes that goal
 /// alone again at the code 3 and the wander pair when its mode's end row
 /// lets it go.
