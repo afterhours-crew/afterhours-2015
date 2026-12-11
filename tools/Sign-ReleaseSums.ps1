@@ -19,15 +19,16 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-# The 8-byte key id a minisign key or signature file names: bytes 2-9 of
-# its second line. Base64 of the whole file is how Tauri writes both.
+# The key id a minisign key or signature file names, as minisign prints it
+# (7B0BCAB0C98BA6E3): bytes 2-9 of its second line, last byte first. Base64
+# of the whole file is how Tauri writes both.
 function Read-Minisign([string]$Base64File, [string]$What) {
     $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Base64File.Trim()))
     $lines = $text -split "`n"
     if ($lines.Count -lt 2 -or !$lines[0].StartsWith('untrusted comment:')) { throw "The $What is not a minisign file." }
     $bytes = [Convert]::FromBase64String($lines[1].Trim())
     if ($bytes.Count -lt 10) { throw "The $What is not a minisign file." }
-    @{ Text = $text; Id = [BitConverter]::ToString($bytes, 2, 8) }
+    @{ Text = $text; Id = -join ($bytes[9..2] | ForEach-Object { $_.ToString('X2') }) }
 }
 
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
