@@ -138,3 +138,25 @@ server send these rows today, and a replay of one recorded driver cannot either.
 - Not reproduced: the other participants themselves (their players, cars, AI opponents, goals).
   The `scriptedinputgoal` creations of participant 99 and of the AI participants 2051 to 2054
   (465.155 to 476.648 s) need those participants in P's world; this input does not give them.
+
+## RAN (round 34, lane peer, 2026-12-11)
+
+Server `9b3e2190`, research `8e4151c55`, refplay `3ae7890ba722`, the two narrative cases with the
+case input `--story-recorded-peers mro-drift023` / `mro-tt020` added to their args (and
+`requires_harness` `recorded-peer-actions`); run `cache/scratch/post-prologue/r34/peer/runs/r1`:
+both cases pass. The reports' `script.recorded_peers`: drift 5 of 5 actions handed (server: 3
+events, 72 route calls, 2 liveries, nothing unknown or refused), TT 3 of 3 (2 events, 6 calls,
+1 livery). Keyed rows (the round 33 `before.sh` commands on these decodes, `r34/peer/after`):
+
+- `drifttrial-023-nar`: 21 -> 15 failing classes. Closed: the district03_sprintraces,
+  district06_sprintraces and three district06_touge VolumeWaypoint classes, and the garage
+  sublevel. None added.
+- `timetrial-020-nar`: 16 -> 15. Closed: district02_dragraces VolumeWaypoint. None added. The
+  garage sublevel still misses the leaver's empty key: it is handed at 241.134 s, the official
+  offset from P's mode creation (155.502 s), 3.9 s after this row's window end (237.251 s, the
+  pursuit cooldown end plus 10 s; ours ends 141.651 s after the mode creation, the official one
+  154.183 s after it). Which landmark the hand-over of an action after the mode's deletion follows
+  is a CONSTRUCTED choice left to the owner; it is not made here.
+- `scriptedinputgoal` (drift) still misses 10 tokens: the other participants' goals (participant
+  99, AI 2051 to 2054) and the event's own intro-goal order
+  (`opponent-intro-goals-follow-their-cars.md`).
