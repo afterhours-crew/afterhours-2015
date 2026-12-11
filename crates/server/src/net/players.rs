@@ -48,6 +48,7 @@ mod map_points;
 mod objective_timers;
 pub(in crate::net) mod outbound;
 mod output;
+mod peers;
 mod presence;
 mod prologue;
 mod purchases;
@@ -318,6 +319,9 @@ pub(super) struct PlayerListener {
     scoring_state: scoring::State,
     events: Option<std::sync::Arc<crate::event_logic::catalog::Catalog>>,
     event_state: events::State,
+    /// RECORDED INPUT of a replay (`crate::peers`): the count of what the
+    /// server did with other players' actions it was given.
+    peer_tally: crate::peers::Tally,
     event_discovery: events::discovery::State,
     /// The intro participant's world volume memberships (E1194).
     world_volumes: prologue::volumes::State,
@@ -1406,6 +1410,7 @@ impl PlayerListener {
             },
             events: None,
             event_state: events::State::default(),
+            peer_tally: crate::peers::Tally::default(),
             event_discovery: events::discovery::State::default(),
             world_volumes: prologue::volumes::State::default(),
             mode_notified: BTreeMap::new(),
