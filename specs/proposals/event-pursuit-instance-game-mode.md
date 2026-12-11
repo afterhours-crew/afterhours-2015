@@ -33,8 +33,13 @@ the state's participants (0x14465df50) and releases one (0x14402c800) when the l
 game mode does not hold it (0x144060220); `ServerBlockIfInPursuitGameModeStateEntity`'s update
 0x14466ad30 (walk 0x14465de10) releases one the pursuit manager does not list as pursued
 (0x14462d720, a find in the manager's vector `+0x218`). Root method 1 (leaving, 0x14404d1e0) and
-method 7 (end event, 0x14404a170): READ vault appendix 16, not opened again. Not traced: the
-launcher's method 4 receiver for an instance launcher, and what paces the two updates.
+method 7 (end event, 0x14404a170): READ vault appendix 16. TRACED again (round 33c, `d.sh`):
+0x14404a170 passes the entity's event field `+0x650` to the generic event dispatcher 0x1440204b0
+(a lookup in the entity's event map, an optional named callback, then 0x1440249a0 fires the
+connections); method 1 (0x14404d1e0) does the same with `+0x3c8` through 0x144024940. Neither
+reads a participant or an outcome: the client only raises the mode's end event. Which ends get it
+is decided by the host (rows below). Not traced: the launcher's method 4 receiver for an instance
+launcher, and what paces the two updates.
 
 OBSERVED, mro-easy (decode `ref-mro-.../world.json`; RAN `scan2.py` and `rows.py`, outputs
 `cache/scratch/post-prologue/r33/inst/scan/ref-mro.txt`, `mro-rows.txt`), time_trial_020_nar, the
@@ -58,9 +63,29 @@ Between 2900.478 and 3054.381 the host also sends 25 `s14 m0` and 25 `s14 m1` [6
 participant] (serializer 14, the mode's traffic list) and three `s6 m0` / three `s6 m1` [6773,
 cop] (serializer 6, the cops prefab's state) for the event's three patrol cops.
 
+OBSERVED, outlaw-medium-long (a capture listed in `gap-grounding/recordings/INVENTORY.md`; rows
+`cache/scratch/post-prologue/police-r4-trace/cop-rows/redecode/outlaw-medium-long/rows.jsonl`, RAN
+the round 33 review's `r33/review-inst/oml2.py`, output `oml2.txt`; P is participant 291). Five
+more `instancegamemode` objects with arguments, the events named by the capture's telemetry
+(INVENTORY): drifttrial_007_nar twice (quit by phone, then won), sprint_race_004_nar, and
+touge_002_nar twice (quit, then won). A pursuit of P was live at each event's end.
+
+| Event mode / instance mode | Created | Event mode's end row (root `m1`) | Client's leave | Instance end |
+| --- | --- | --- | --- | --- |
+| drift trial 619 / 626, quit | 114.286, both in one row, 626 first | 181.387: `s0 m3` [619, P], `s0 m1`, `s10 m1` [626, P] (11111), `s2 m0` [626, P], `s0 m7` [619] (11111) | 181.402 | 229.290 `s2 m1`, `s9 m0`; 229.389 `s0 m1`, `s0 m7`; client 229.406; deleted 229.587 |
+| drift trial 2210 / 2217, won | 2217 at 390.093, 2210 one host row later (390.191) | 473.497: `s0 m1`, `s10 m1` (11111), `s2 m0`, `s0 m7` [2210] (11111), `s0 m4` | 473.538 | 490.892 `s2 m1`; 490.996 `s9 m0`, `s0 m1`, `s0 m7`; deleted 491.194 |
+| race 2339 / 2347, won, rival 2335 | 1630.611, one row | 1793.309: `s0 m3` [2339, P], `s0 m1`, `s10 m1` (11111), `s2 m0`, `s0 m4`; no `m7` | 1793.336 | 1800.907 `s2 m1`; 1801.007 `s9 m0`, `s0 m3` [2347, P], `s0 m1`; no `m7`; deleted 1801.206 |
+| touge 6030 / 6038, quit, rival 6025 | 2105.430, one row | 2261.915 the rival leaves both modes (`s0 m3` [6030, 6025]; on 6038 `s10 m1`, `s2 m0`, `s2 m1`, `s9 m0`, `s0 m3`); 2262.115: `s0 m1`, `s10 m1` [6038, P] (11111), `s2 m0`, `s0 m7` [6030] (11111), `s0 m4` | 2262.134 | 2325.412 `s2 m1`, `s9 m0`, `s0 m1`, `s0 m7`; deleted 2325.612 |
+| touge 7767 / 7777, won, rival 7763 | 2406.433, one row | 2587.420: `s0 m1`, `s10 m1` (11111), `s2 m0`, `s0 m4`; no `m7`; the rival leaves 7777 only at 2608.320 | 2587.467 | 2631.021 `s2 m1`; 2631.120 `s9 m0`, `s0 m3` [7777, P], `s0 m1`, `s0 m7`; deleted 2631.320 |
+
+The race and touges also give their rival root `m2` and `s10 m0` on the instance mode in the
+race's start row (1632.205, 2107.911, 2407.613 / 2407.712). The client sends `s5 m0` [mode, x, y]
+to the instance mode's CopDispatchManager during the pursuits (225.206, 445.135, 1750.102,
+2174.206, 2201.167 and later); the official answer is unknown, ours drops the call as unsupported.
+
 OBSERVED, the other instance modes of the decodes at hand (RAN `scan2.py` on mro-easy, E1026,
-career, E994 run 02, manu-easy, spike-circuit and E1285): no second `instancegamemode`; two
-`nocopsinstancegamemode` objects (another blueprint, 12 serializers there):
+career, E994 run 02, manu-easy, spike-circuit and E1285): no second `instancegamemode` in those
+seven; two `nocopsinstancegamemode` objects (another blueprint, 12 serializers there):
 
 | Capture | Mode | Created | Launcher calls | End |
 | --- | --- | --- | --- | --- |
@@ -72,27 +97,50 @@ after the launcher calls (1 racer, 4 racers). READ `cache/scratch/post-prologue/
 section 3: an earlier timeline of outlaw-medium-long shows an `instancegamemode` beside a race mode
 with `s0 m2` and `s10 m0` in the race's start row (arguments not in that timeline).
 
-What the three samples agree on: the instance launcher's `m4` [scene, instance mode] goes right
-before the event launcher's `m4` [scene, event mode] in one row (3 of 3); the racer leaves the
-entry state after it left the event's mode; the mode ends with root `m1`, the client answers with
-root `m0`, and the mode is deleted 0.154 to 0.2 s later (3 of 3).
+## The three rules, from all six cops-kind samples (round 33c)
 
-What they do not agree on, and what this proposal does not settle:
+Correction: round 33's first version of this proposal said that no second `instancegamemode` and no
+cops-kind sample with arguments had been decoded. That was false: outlaw-medium-long (above) holds
+five. The three rules below are re-derived from all six (mro-easy 1, outlaw-medium-long 5);
+decision d14 needs a rule to hold in at least three occurrences across at least two captures.
 
-- The creation row: the event mode's own row (2 no-cops samples and the outlaw-medium-long
-  timeline) or the next row (mro-easy, the one cops-kind sample with rows). Built: the next row,
-  as the one sample of this blueprint shows.
-- When the racer leaves the entry state: 0.058 s after the client's leave of the event mode and
-  before that mode's deletion (mro-easy), or 0.6 and 0.7 s after the event mode's deletion (the
-  no-cops samples). mro-easy's two releases (3041.381 and 3054.381) are exactly 13.000 s apart.
-  INFERRED: the host runs the two updates on a 1 s period, so a release comes 0 to 1 s after its
-  condition. Built: at the client's leave (the mro-easy row); the period is not built.
-- Root `m7` on the instance mode in its end row: mro-easy has it, the no-cops samples do not.
-- Root `m7` on the EVENT mode in the row of the racer's release: mro-easy has it for the completed
-  time trial; no other official completion has it while its mode lives (READ proposal
-  `time-trial-end-rows-against-the-official-runs.md`, point 2). The racer was also pursued at that
-  moment, so the sample cannot tell "an instance mode exists" from "a pursuit is live". Built: for
-  a completed event with an instance mode.
+1. The creation row. Same row as the event mode 4 times (outlaw-medium-long 114.286, 1630.611,
+   2105.430, 2406.433), one host row before it once (390.093 against 390.191), one host row after
+   it once (mro-easy 2899.277 against 2899.198). No placement holds in two captures; the rule that
+   fits all six (6 occurrences, 2 captures) is: in the event start's pass, within one host row of
+   the event mode. Built: the next row, inside that rule; the exact row is not traced. The
+   instance launcher's `m4` right before the event launcher's is in mro-easy (2900.077) and the
+   no-cops samples; outlaw-medium-long's redecode rows were not read for it.
+2. The release from the external state (`s10 m1`, `s2 m0` for the racer). In the event mode's end
+   row (its root `m1`) 5 times (181.387, 473.497, 1793.309, 2262.115, 2587.420; the client's leave
+   follows 0.015 to 0.047 s later), one host row after it once (mro-easy: root `m1` 3041.280,
+   client's leave 3041.323, release 3041.381). Rule (6 occurrences, 2 captures): with the event
+   mode's end, at most one host row later, never waiting for the client's leave; it agrees with the
+   trace (the external state's update releases a participant once the linked mode no longer holds
+   it). Built: in the root `m1` row. The earlier build (at the client's leave, 0.400 s after it)
+   was wrong in all six samples.
+3. The event root's `m7` in the release row. Present: mro-easy time trial 6766 (completed), drift
+   trial 619 (quit), drift trial 2210 (won), touge 6030 (quit; its rival left the mode 0.200 s
+   earlier). Absent: race 2339 (won) and touge 7767 (won), whose rival was still in the mode (2339's
+   rival never leaves it; 7767's leaves 21 s later). So quit against completed is not the cause:
+   619 quit and 2210 won both have it, 7767 won lacks it. Rule (6 of 6 in 2 captures; present 4
+   times in 2 captures, absent 2 times): `m7` when the racer was the mode's last participant. The
+   client side (TRACED above) only raises the end event. Built: a completed end without an AI racer
+   still racing, or an abandon (our abandon removes every rival at the choice, as 6030's rival
+   left before the racer). A restart or a timed-out end with an instance mode is in no capture:
+   no `m7` in the release row (a timed-out departure keeps its own `m7`, `event_left`).
+
+Not settled by the six samples:
+
+- The instance mode's own end row. Root `m7` on it in 5 of 6 (not race 2347, whose rival never
+  left it), consistent with the same "last participant" rule; built: always, because our instance
+  mode never holds the AI racers. Root `m3` [mode, P] in 2347 and 7777 but not 6038, 626, 2217 or
+  6773: not built, no rule found. `s2 m1` and the rest split over two rows in 626, 2217, 2347 and
+  7777; built in one row.
+- When the racer leaves the pursuit state: 0.8 s after the pursuit mode's deletion (outlaw-medium-long
+  0.795, 0.799, 0.801, 0.702 s per the round 33 review; mro-easy 0.801 s). Built as one constant.
+- The no-cops samples release 0.6 and 0.7 s after the event mode's deletion; they are another
+  blueprint and are not built.
 
 ## Proposed scenarios
 
@@ -102,7 +150,7 @@ Feature: An event's pursuit instance game mode
   Scenario: PUR-INST-001 an event with an instance launcher creates its instance game mode
     Given an event whose start area is linked by a gameplay/gamemodes/instancegamemodelauncher
     When a racer starts the event
-    Then the host creates a gameplay/gamemodes/instancegamemode one frame after the event's game mode
+    Then the host creates a gameplay/gamemodes/instancegamemode within one host frame of the event's game mode
     And its root holds the event mode's three Gameplay bindings and the racer
     And the racer is in its BlockIfInExternalGameModeState and its other lists are empty
     And an event whose start area has no such launcher gets no instance game mode
@@ -112,12 +160,18 @@ Feature: An event's pursuit instance game mode
     When the host sends the event launcher's game-mode call
     Then the instance launcher's method 4 with the scene and the instance game mode precedes it in the same frame
 
-  Scenario: PUR-INST-003 the racer leaves the external block state when it leaves the event's mode
+  Scenario: PUR-INST-003 the racer leaves the external block state when the event's mode ends
     Given a racer in an event with an instance game mode
-    When the client leaves the event's game mode
-    Then the host removes the racer from the BlockIfInExternalGameModeState
+    When the event's game mode ends for the racer (its root method 1)
+    Then in that frame, or the next one, the host removes the racer from the BlockIfInExternalGameModeState
     And adds it to the BlockIfInPursuitGameModeState
-    And a completed event's root gets method 7 in that frame, before the event mode's deletion
+    And it does not wait for the client's leave of the event's game mode
+
+  Scenario: PUR-INST-006 the event's root ends the event when the racer was its last participant
+    Given a racer released from an instance game mode's BlockIfInExternalGameModeState at its event's end
+    When no other participant is left in the event's game mode
+    Then the event's root gets method 7 in the release's frame, before the event mode's deletion
+    And when a rival is still racing in the event's game mode the root gets no method 7 there
 
   Scenario: PUR-INST-004 the racer stays in the pursuit block state while it is pursued
     Given a racer in the instance game mode's BlockIfInPursuitGameModeState
@@ -153,7 +207,8 @@ Feature: An event's pursuit instance game mode
   whole event is refused ("unsupported event class RoadblockManagerEntityData"). The rows change
   no other installed input of the six families: the same test prepares all 190 events with none
   refused. `BUILDER_REVISION` 49 rebuilds cached content, which gains the field.
-- PUR-INST-001, 002, 003 and 005 as written. PUR-INST-004 with a server rule for its timing: the
+- PUR-INST-001 (the next frame), 002, 003 (in the root `m1` frame), 005 and 006 as written; 006's
+  "no other participant" is our grid's racing rivals at a completed end, and every abandon. PUR-INST-004 with a server rule for its timing: the
   release goes 0.8 s after the last tick the racer's pursuit session was live (OBSERVED, one
   sample: 7315 deleted 3053.580, release 3054.381), and in the first event pass after the racer
   entered the state when it was never pursued there (CONSTRUCTED; the no-cops samples pass their
@@ -167,14 +222,17 @@ Feature: An event's pursuit instance game mode
   list holds. A client therefore sees an instance mode whose traffic and cops lists stay empty;
   what the client does with those lists (the private world instance of
   `ParticipantInstanceAssignment`) is not traced.
-- The AI racers of an event with opponents (root `m2` and the entry state's `m0` per racer in the
-  no-cops samples; arguments unread for the one cops-kind race).
-- The 1 s period of the host's two updates (INFERRED above) and the creation in the event mode's
-  own row for a race.
+- The AI racers of an event with opponents: root `m2` and `s10 m0` [mode, racer] in the race's
+  start row (outlaw-medium-long 1632.205, 2107.911, 2407.613), their release when they leave the
+  race (2261.915, 2608.320: `s10 m1`, `s2 m0`, `s2 m1`, `s9 m0`, root `m3`, and `s9 m1` in 2608),
+  and the instance end row's root `m3` and missing `m7` that follow from them. Which members the
+  private world instance (`ParticipantInstanceAssignment`) separates on the client is not traced.
+  No story case reaches the six races or touge_002.
+- The host's update period (INFERRED above).
 - `nocopsinstancegamemode` and `dragraceinstancegamemode` (other blueprints, other launchers).
-- For the 16 races, drift trials and touges above only one official sample of this blueprint with
-  arguments exists (mro-easy's time trial). They get the same creation, launcher call, states and
-  end as the time trial; the AI racers' calls are missing (above).
+- The 16 races, drift trials and touges get the time trial's creation, launcher call and states;
+  outlaw-medium-long's five samples (drift trial, race, touge) agree with the three rules above;
+  the AI racers' calls are missing (above).
 - The alignment bits `11111` of the external state's `m1` and of the event root's `m7` (ours
   `00000`; READ proposal `time-trial-end-rows-against-the-official-runs.md`, point 6).
 - A host deletion 2 s after the end calls when the client never leaves the mode is local policy,
@@ -191,6 +249,8 @@ Feature: An event's pursuit instance game mode
   pursuit mode deleted 239.700, cooldown deleted 237.250), so our end row (240.500, 0.800 s after the
   pursuit mode's deletion as officially 0.801 s) falls after the window. What makes the host wait for
   the pursuit is not traced; the instance mode's end calls do not depend on it.
-- The release row comes 0.400 s after the client's leave of the event mode and the event mode's
-  deletion 0.500 s after it (official 0.058 s and 0.159 s); that pacing is the existing departure
-  path's and is not changed here.
+- RESTATED (round 33c): the tests expected the release and the event root's `m7` in the client
+  leave's frame (round 33). The official rows put them in the root `m1` row (outlaw-medium-long
+  181.387, 473.497, 1793.309, 2262.115, 2587.420) or one host row after it, before the deletion
+  (mro-easy 3041.381). The test now expects them in the root `m1` frame, and the instance mode's
+  end calls (never pursued) one pass earlier, in the leave's pass.
