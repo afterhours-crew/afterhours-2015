@@ -97,13 +97,24 @@ fn link_dir(target: &Path, link: &Path) {
     );
 }
 
+/// A patch layout for game version `head`, as the game and Frosty Mod
+/// Manager write `Update\Patch\Data\layout.toc`.
+fn layout(head: i32) -> Vec<u8> {
+    use nfs_frostbite::synthetic::{Db, clear_header};
+    clear_header(&Db::Object(vec![("head", Db::Int(head))]).record(None))
+}
+
 /// A pack in `game`'s ModData whose Data leads to `data`, finished when
-/// `finished` (its own layout.toc written).
+/// `finished`: its layout for the game's version and, written last, its
+/// list of mods. The game's own patch is at that version.
 fn pack(game: &Path, name: &str, data: &Path, finished: bool) {
+    fs::create_dir_all(game.join("Update/Patch/Data")).unwrap();
+    fs::write(game.join("Update/Patch/Data/layout.toc"), layout(1234)).unwrap();
     let root = game.join("ModData").join(name);
     fs::create_dir_all(root.join("Update/Patch/Data")).unwrap();
     if finished {
-        fs::write(root.join("Update/Patch/Data/layout.toc"), b"modded").unwrap();
+        fs::write(root.join("Update/Patch/Data/layout.toc"), layout(1234)).unwrap();
+        fs::write(root.join("Update/Patch/Data/mods.json"), b"[]").unwrap();
     }
     link_dir(data, &root.join("Data"));
 }

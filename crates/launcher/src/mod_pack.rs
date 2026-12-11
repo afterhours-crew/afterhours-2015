@@ -6,11 +6,16 @@
 //!
 //! Frosty Mod Manager builds a pack into `<game>\ModData\<pack>`: `Data`
 //! links to the installation's own `Data`, and `Update\Patch\Data` holds the
-//! rebuilt containers, with its `layout.toc` written last. It then starts
-//! `NFS16.exe` from the game folder with `-dataPath "<game>\ModData\<pack>"`
-//! and nothing else changed. A session started with `--mod-pack` does the
-//! same. The pack is only read here; building and changing packs stays with
-//! Frosty Mod Manager.
+//! rebuilt containers. It writes the pack's `Update\Patch\Data\mods.json`
+//! last and deletes it first whenever it rebuilds the pack (keeping
+//! `layout.toc`), so a pack without it is unfinished or being rebuilt. It
+//! rebuilds a pack whose `layout.toc` "head" differs from the game's own
+//! `Update\Patch\Data\layout.toc`: the game was updated since
+//! (FrostyModExecutor.cs, 1.0.6.3: Run and IsSamePatch). It then starts
+//! `NFS16.exe` from the game folder with `-dataPath "<game>\ModData\<pack>"`.
+//! A session started with `--mod-pack` does the same with a pack that is
+//! finished and current. The pack is only read here; building and changing
+//! packs stays with Frosty Mod Manager.
 
 use crate::exit::{Failure, Result};
 use std::path::{Path, PathBuf};
@@ -19,8 +24,34 @@ use std::path::{Path, PathBuf};
 pub const MOD_DATA: &str = "ModData";
 /// The client option naming the data root.
 pub const DATA_PATH_ARGUMENT: &str = "-dataPath";
-/// What a finished pack has, relative to its folder.
-const LAYOUT: [&str; 4] = ["Update", "Patch", "Data", "layout.toc"];
+/// Where a pack's rebuilt containers are, as the game's own patch is.
+const PATCH: [&str; 3] = ["Update", "Patch", "Data"];
+/// The patch's layout, whose "head" names the game version it is for.
+const LAYOUT: &str = "layout.toc";
+/// The mods a pack was built from: Frosty Mod Manager writes it last.
+const BUILT: &str = "mods.json";
+
+fn patch(root: &Path) -> PathBuf {
+    PATCH
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part))
+}
+
+/// The "head" of the patch layout in `root`: the game version a patch is
+/// for. `None` when the layout is missing or cannot be read.
+fn patch_head(root: &Path) -> Option<i64> {
+    let limits = nfs_frostbite::Limits::default();
+    let path = patch(root).join(LAYOUT);
+    let size = std::fs::metadata(&path).ok()?.len();
+    if size > limits.max_container_bytes as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    nfs_frostbite::dbobject::load(&bytes, &limits)
+        .ok()?
+        .get("head")?
+        .as_i64()
+}
 
 /// Whether `name` is one folder name, never a path: no separators, no
 /// drive, not `.` or `..`, no control characters, not padded, not too long.
@@ -59,14 +90,27 @@ pub fn check(game: &Path, name: &str) -> Result<PathBuf> {
             )));
         }
     }
-    if !LAYOUT
-        .iter()
-        .fold(pack.clone(), |p, part| p.join(part))
-        .is_file()
-    {
+    // Frosty Mod Manager's own record that it finished: written last, and
+    // deleted first whenever it rebuilds the pack.
+    if !patch(&pack).join(BUILT).is_file() || !patch(&pack).join(LAYOUT).is_file() {
         return Err(Failure::refused(format!(
             "Frosty Mod Manager did not finish building the mod pack \"{name}\". Launch it once from Frosty Mod Manager to build it again."
         )));
+    }
+    // Built for the game version installed now, as Frosty Mod Manager
+    // checks before it starts a pack.
+    match (patch_head(game), patch_head(&pack)) {
+        (Some(installed), Some(built)) if installed == built => {}
+        (Some(_), Some(_)) => {
+            return Err(Failure::refused(format!(
+                "The mod pack \"{name}\" was built for an earlier version of the game, which has been updated since. Launch it once from Frosty Mod Manager to build it again."
+            )));
+        }
+        _ => {
+            return Err(Failure::refused(format!(
+                "Whether the mod pack \"{name}\" was built for this version of the game cannot be told. Launch it once from Frosty Mod Manager to build it again."
+            )));
+        }
     }
     // The game reads the pack by its full path, as Frosty starts it.
     Ok(std::path::absolute(&pack)?)
@@ -105,14 +149,31 @@ pub(crate) mod fixture {
         }
     }
 
-    /// A game folder, and a pack built from it as Frosty Mod Manager does.
+    /// A patch layout for game version `head`, as the game and Frosty
+    /// Mod Manager write `Update\Patch\Data\layout.toc`.
+    pub(crate) fn layout(head: i32) -> Vec<u8> {
+        use nfs_frostbite::synthetic::{Db, clear_header};
+        clear_header(
+            &Db::Object(vec![
+                ("head", Db::Int(head)),
+                ("superBundles", Db::List(vec![])),
+            ])
+            .record(None),
+        )
+    }
+
+    /// A game folder at version 1234, and a pack built from it as Frosty
+    /// Mod Manager does: its layout and, last, its list of mods.
     pub(crate) fn game_with_pack(dir: &Path, pack: &str) -> PathBuf {
         let game = dir.join("game");
         std::fs::create_dir_all(game.join("Data")).unwrap();
         std::fs::write(game.join("Data/layout.toc"), b"toc").unwrap();
+        std::fs::create_dir_all(game.join("Update/Patch/Data")).unwrap();
+        std::fs::write(game.join("Update/Patch/Data/layout.toc"), layout(1234)).unwrap();
         let root = game.join(MOD_DATA).join(pack);
         std::fs::create_dir_all(root.join("Update/Patch/Data")).unwrap();
-        std::fs::write(root.join("Update/Patch/Data/layout.toc"), b"modded").unwrap();
+        std::fs::write(root.join("Update/Patch/Data/layout.toc"), layout(1234)).unwrap();
+        std::fs::write(root.join("Update/Patch/Data/mods.json"), b"[]").unwrap();
         link_dir(&game.join("Data"), &root.join("Data"));
         game
     }
@@ -263,17 +324,61 @@ mod tests {
     }
 
     // Spec: LCH-MOD-006 (partly: the refusal, exit code and message; that nothing starts is the launch test)
+    // Spec: LCH-MOD-010
     #[test]
     fn an_unfinished_pack_is_refused() {
-        let dir = Dir::new("half");
-        let game = game_with_pack(&dir.0, "Half");
-        std::fs::remove_file(game.join("ModData/Half/Update/Patch/Data/layout.toc")).unwrap();
-        let failure = check(&game, "Half").unwrap_err();
+        // Without its layout, and without the list of mods Frosty Mod
+        // Manager writes last: interrupted, or being rebuilt.
+        for missing in ["layout.toc", "mods.json"] {
+            let dir = Dir::new(&format!("half-{missing}"));
+            let game = game_with_pack(&dir.0, "Half");
+            std::fs::remove_file(game.join("ModData/Half/Update/Patch/Data").join(missing))
+                .unwrap();
+            let failure = check(&game, "Half").unwrap_err();
+            assert_eq!(failure.exit, Exit::Refused, "{missing}");
+            assert!(
+                failure.message.contains("did not finish"),
+                "{missing}: {}",
+                failure.message
+            );
+        }
+    }
+
+    // Spec: LCH-MOD-011
+    #[test]
+    fn a_pack_built_for_an_earlier_game_version_is_refused() {
+        let dir = Dir::new("outdated");
+        let game = game_with_pack(&dir.0, "Night");
+        assert!(check(&game, "Night").is_ok());
+        // The game was updated since the pack was built.
+        std::fs::write(
+            game.join("Update/Patch/Data/layout.toc"),
+            fixture::layout(1300),
+        )
+        .unwrap();
+        let failure = check(&game, "Night").unwrap_err();
         assert_eq!(failure.exit, Exit::Refused);
         assert!(
-            failure.message.contains("did not finish"),
+            failure.message.contains("earlier version"),
             "{}",
             failure.message
         );
+        // A layout that cannot be read, the game's or the pack's, tells
+        // nothing: refused as well.
+        for broken in [
+            "Update/Patch/Data/layout.toc",
+            "ModData/Night/Update/Patch/Data/layout.toc",
+        ] {
+            let dir = Dir::new("unreadable");
+            let game = game_with_pack(&dir.0, "Night");
+            std::fs::write(game.join(broken), b"not a layout").unwrap();
+            let failure = check(&game, "Night").unwrap_err();
+            assert_eq!(failure.exit, Exit::Refused, "{broken}");
+            assert!(
+                failure.message.contains("cannot be told"),
+                "{broken}: {}",
+                failure.message
+            );
+        }
     }
 }
