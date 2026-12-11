@@ -358,6 +358,9 @@ pub(super) struct State {
     /// first segment endless and the ring stays at level 0 (E1248).
     pub held: BTreeSet<u64>,
     pub held_rpcs: VecDeque<HostRpc>,
+    /// Created entities' collision queries whose first Begin the creation
+    /// already shows, by ghost (`start`, `collect_output`).
+    pub folded_begins: BTreeMap<u16, BTreeSet<u16>>,
     pub held_since_ms: u64,
     /// `held_rpcs` holds a committed credit's calls, waiting for a held
     /// batch banked after it. Calls committed or released after that credit
@@ -1559,6 +1562,18 @@ impl PlayerListener {
             merge_record(&mut state.dirty, record)?;
         }
         for (node, command) in output.commands {
+            // A Begin the creation already shows (`start`) is not sent; any
+            // other control of that query ends the fold.
+            if let Some(folded) = state.folded_begins.get_mut(&ghost)
+                && folded.remove(&node)
+            {
+                if folded.is_empty() {
+                    state.folded_begins.remove(&ghost);
+                }
+                if command == nfs_world::scoring::collision::Command::Begin {
+                    continue;
+                }
+            }
             collected.replies.push(HostRpc::Query(
                 content.command(which, players, ghost, node, command)?,
             ));
@@ -1768,6 +1783,19 @@ impl PlayerListener {
                     .remove(0);
                 let ghost = record.id;
                 merge_record(&mut state.dirty, record)?;
+                // The creation shows a query its next update Begins as
+                // querying (`Content::creation`); that first Begin is not
+                // sent (`collect_output`).
+                let folded: BTreeSet<u16> = session
+                    .first_update_begins()
+                    .into_iter()
+                    .filter(|node| session.collision_querying(*node) == Some(false))
+                    .collect();
+                if folded.is_empty() {
+                    state.folded_begins.remove(&ghost);
+                } else {
+                    state.folded_begins.insert(ghost, folded);
+                }
                 (
                     ghost,
                     Output {
@@ -2581,6 +2609,66 @@ impl PlayerListener {
                 now_ms,
                 &mut collected,
             )?;
+        }
+        self.finish_scoring(&content, players, state, collected, now_ms)
+    }
+
+    /// Tests: step every pending delay entry of the participant's live
+    /// sessions once with no elapsed time (the zero delays an AutoStart
+    /// scheduled fire), as the next walk does, and flush their outputs.
+    #[cfg(test)]
+    pub(in crate::net::players) fn step_free_roam_zero_delays(
+        &mut self,
+        participant: u16,
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
+        let content = self.scoring.clone().ok_or(replication::Error::Shape)?;
+        let mut state = self.scoring_state.clone();
+        let mut players = self.players.clone();
+        let mut collected = Collected::default();
+        let live = state
+            .live
+            .get(&participant)
+            .ok_or(replication::Error::Shape)?;
+        let car = live.car;
+        let kinds: Vec<(Which, u16)> = live.entities.iter().map(|e| (e.which, e.ghost)).collect();
+        let inputs = self.scoring_inputs(
+            &content,
+            &players,
+            car,
+            now_ms,
+            state.nitrous.get(&car),
+            &state,
+        )?;
+        for (which, ghost) in kinds {
+            let mut after = None;
+            loop {
+                let entity = state
+                    .live
+                    .get_mut(&participant)
+                    .and_then(|live| live.entity_mut(which))
+                    .ok_or(replication::Error::Shape)?;
+                let Some(entry) = entity.session.next_delay(after) else {
+                    break;
+                };
+                after = Some(entry);
+                let output = entity
+                    .session
+                    .step_delay(entry, 0.0, &inputs)
+                    .map_err(fail("delay step"))?;
+                Self::collect_output(
+                    &content,
+                    &mut players,
+                    &mut state,
+                    Scope {
+                        participant,
+                        which,
+                        ghost,
+                    },
+                    output,
+                    &mut collected,
+                )?;
+            }
         }
         self.finish_scoring(&content, players, state, collected, now_ms)
     }

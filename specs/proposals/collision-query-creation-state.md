@@ -40,15 +40,6 @@ seconds), READ (file and line, or asset and object), RAN, INFERRED.
   `r32/drift/ours-023.tsv`): every driving-style creation 4 true, 6 true, 9 true, and an `s9 m1` in
   the next host row (object 358: created 210.150, `s9 m1` 210.200).
 
-## Not built
-
-- The redundant Begin. The official host sends no Begin for the slam query after the creation
-  (28 of 28 driving-style creations, no `s9 m1`); ours still sends `s9 m1` in the host row after
-  the creation (Delay #1 fires at the next walk while the server's query is not yet querying).
-  The fold (drop the first Begin of a query the creation already shows querying) was written but
-  not committed: no unit test could drive a free-roam walk in the installed harness in time
-  (`r33/score/OPEN.md` F).
-
 ## Not covered
 
 - The 3 of 28 official creations with 4 true: by this rule the clean-driving compare held at the
@@ -57,3 +48,10 @@ seconds), READ (file and line, or asset and object), RAN, INFERRED.
 - Event-owned logics (created by the game mode) keep their Booleans from `event_logic.rs`; ours
   still sends `s11 m1` on `eventdrivingstylescoringparticipantlogic` in its creation's step, which
   no official row shows. That belongs to the game-mode lanes.
+
+## Built
+
+- `Content::creation` (server `scoring.rs`): the Boolean is the query's state after the startup, or
+  true when an AutoStart Delay of 0 s or less is wired to its BEGIN (`Session::first_update_begins`).
+- `start` / `collect_output` (server `net/players/scoring.rs`): for such a query the first Begin
+  the next walk makes is not sent (`State::folded_begins`); any other control of it ends the fold.

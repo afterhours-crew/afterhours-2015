@@ -1522,6 +1522,59 @@ fn the_free_roam_participants_carry_their_queries_state_after_the_next_update() 
     assert_eq!(bools(acquisition), [true], "selector 3");
 }
 
+/// The slam query's Begin that the next update fires (its AutoStart Delay of
+/// 0) is not sent: the creation already shows the query querying. Official
+/// mro-easy: no `s9 m1` after any of 28 driving-style creations.
+/// Proposal: specs/proposals/collision-query-creation-state.md (no approved scenario).
+#[test]
+fn the_free_roam_participants_first_update_begin_is_not_sent() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &prepared);
+    let scoring = scoring_for(&installed, &prepared);
+    let content = prepared.contents().next().unwrap().clone();
+    let mut h = harness(&world, Arc::new(content));
+    h.listener.scoring = Some(scoring);
+    h.listener
+        .open_free_roam_scoring(h.participant, 1_000)
+        .unwrap();
+    let queued = h.listener.outbound.rpcs.len();
+    h.listener
+        .step_free_roam_zero_delays(h.participant, 1_050)
+        .unwrap();
+    let live = &h.listener.scoring_state.live[&h.participant];
+    let ghosts: Vec<u16> = live.entities.iter().map(|e| e.ghost).collect();
+    // The delay fired: each slam query is querying on the host now.
+    let begun: Vec<(crate::scoring::Which, Option<bool>)> = live
+        .entities
+        .iter()
+        .flat_map(|e| {
+            e.session
+                .first_update_begins()
+                .into_iter()
+                .map(move |node| (e.which, e.session.collision_querying(node)))
+        })
+        .collect();
+    assert_eq!(
+        begun,
+        [
+            (crate::scoring::Which::Acquisition, Some(true)),
+            (crate::scoring::Which::Scoring, Some(true)),
+        ]
+    );
+    let calls: Vec<_> = h
+        .listener
+        .outbound
+        .rpcs
+        .iter()
+        .skip(queued)
+        .filter(|rpc| matches!(rpc, HostRpc::Query(c) if ghosts.contains(&c.entity)))
+        .collect();
+    assert!(calls.is_empty(), "{calls:?}");
+}
+
 /// The event start retires the free-roam driving-style participant in the
 /// game mode's frame (official amy-full-r2: deleted at 99,996 ms with the
 /// mode's creation), while data acquisition keeps running.
