@@ -12,8 +12,8 @@ received were caused by them (the draft above lists them, OBSERVED mro-easy). Th
 control connection its own world host with its own `Players` (READ `crates/server/src/net.rs`
 `run_control`: one `world_host` per control connection; `PlayerListener::new` per world), so a second
 real client could never cause those rows: only a replay could hand them over as RECORDED INPUT
-(`net::WorldIo::recorded_peer_actions`). The owner asked (2026-12-11) whether the work would be easier
-with multiplayer built in, as the real server expects. This is the first piece: the world connections
+(`net::WorldIo::recorded_peer_actions`). A question raised on 2026-12-11 was whether the work would be
+easier with multiplayer built in, as the real server expects. This is the first piece: the world connections
 of one running server share the three actions the server already has rules for.
 
 ## Proposed rules
