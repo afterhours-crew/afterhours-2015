@@ -222,6 +222,11 @@ fn creation_sends_the_plb_the_mode_and_its_three_plbs() {
             Carrier::Create(Ghost::RoadblockCollision),
             Carrier::Create(Ghost::Stats),
             Carrier::Create(Ghost::Vfx),
+            // The escape state takes the pursued and the cop (restated in
+            // round 33: 11 of 11 official creations send two `[3]` before
+            // any other event on the mode, `Session::start`).
+            logic(Ghost::Mode, 1, &[3]),
+            logic(Ghost::Mode, 1, &[3]),
         ]
     );
     assert_eq!(session.state(), State::Spotted);
@@ -787,16 +792,20 @@ fn escape_sends_code_3_the_end_row_and_deletes_on_the_client_call() {
         Some(Activation::Instance),
     );
     let created: Vec<_> = created.into_iter().map(|(_, c)| c).collect();
-    // Created active: the LOGIC events only, no field change (row 152852).
+    // Created active: the LOGIC events only, no field change (row 152852,
+    // 2941.179: entity 1 `[3]` twice, entity 2 `[36]`, entity 1 `[60, 61,
+    // 63, 64]`; restated in round 33, the two `[3]` were not sent before).
     assert_eq!(
-        &created[5..7],
+        &created[5..9],
         &[
+            logic(Ghost::Mode, 1, &[3]),
+            logic(Ghost::Mode, 1, &[3]),
             logic(Ghost::Mode, 2, &[36]),
             logic(Ghost::Mode, 1, &[60, 61, 63, 64])
         ]
     );
     assert_eq!(
-        created[7],
+        created[9],
         Carrier::Fine {
             action: 16,
             amount: 0

@@ -609,6 +609,26 @@ impl Session {
                     carriers.extend(
                         [Ghost::RoadblockCollision, Ghost::Stats, Ghost::Vfx].map(Carrier::Create),
                     );
+                    // The escape state takes the pursued and the creation
+                    // cop into its list: entity 1 `[3]` once for each (module
+                    // docs), before the activation's events. OBSERVED, 11 of
+                    // 11 official creations of mro-easy, E1026 and E994 run
+                    // 02 (`r33/cops/modefires-*.txt`): two `[3]` and no
+                    // other event on the mode before them, 0.096 to 1.099 s
+                    // after the creation (mro-easy 2517 +0.296, 2926 +0.099,
+                    // 5418 +0.800, 6892 +0.101, 7108 +0.197, 7315 +0.098;
+                    // E1026 985 +0.200, 1692 +1.099, 2386 +0.201, 3059
+                    // +0.998; E994 2149 +0.096); where the mode is created
+                    // active they lead the activation's row (`[3]`, `[3]`,
+                    // entity 2 `[36]`, `[60, 61, 63, 64]`: 6 of 6). Here in
+                    // the creation's frame, as the activation's events are
+                    // (officially a later row, DIVERGENCE; what times the
+                    // row is not traced).
+                    carriers.extend((0..2).map(|_| Carrier::Logic {
+                        ghost: Ghost::Mode,
+                        entity: 1,
+                        events: vec![3],
+                    }));
                 }
                 other => session.map(start.now, other, &mut carriers, &mut Frame::default(), true),
             }
