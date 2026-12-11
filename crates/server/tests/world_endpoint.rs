@@ -127,6 +127,9 @@ async fn world_host_handshakes_syncs_publishes_the_proof_and_closes() {
     let (start, start_rx) = mpsc::channel(1);
     let (proof_tx, mut proof) = watch::channel(None);
     let (board, mut map) = nfs_server::map_feed::Board::new();
+    // Another connection of the same server, seated before this host starts.
+    let hub = nfs_server::peers::Hub::default();
+    let other = hub.seat(9, 0x2000_0009);
     let task = tokio::spawn(world_host(
         socket,
         start_rx,
@@ -144,6 +147,7 @@ async fn world_host_handshakes_syncs_publishes_the_proof_and_closes() {
             rivals: None,
             ai: Default::default(),
             map_feed: Some(board),
+            peers: Some(hub.clone()),
             recorded_roadblocks: None,
             garage_logic: None,
             scoring: None,
@@ -232,6 +236,16 @@ async fn world_host_handshakes_syncs_publishes_the_proof_and_closes() {
         serde_json::from_str(&map.next_line().unwrap().expect("its removal")).unwrap();
     assert_eq!(line["worlds"], serde_json::json!([]));
     assert_eq!(map.next_line(), Err(nfs_server::map_feed::Closed));
+    // Proposal peer-clients-share-actions rule 2 (a draft, no spec ID yet):
+    // the other seated connection is told this player left, once.
+    assert_eq!(
+        other.take(),
+        [nfs_server::peers::Action::Livery {
+            persona: 0x1000_0007,
+            key: Vec::new(),
+        }]
+    );
+    assert!(other.take().is_empty());
     drop(recorder);
     thread.finish().unwrap();
     let events = std::fs::read_to_string(root.output().join("events.jsonl")).unwrap();
@@ -268,6 +282,7 @@ async fn world_host_without_identities_or_template_does_not_serve() {
             rivals: None,
             ai: Default::default(),
             map_feed: None,
+            peers: None,
             recorded_roadblocks: None,
             garage_logic: None,
             scoring: None,

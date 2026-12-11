@@ -215,6 +215,22 @@ fn garage_livery_cache_update_uses_owned_scene_and_reliable_reply_queue() {
         "capacity refusal must preserve the input for retry"
     );
     assert_eq!(listener.outbound.rpcs.len(), 1);
+    // Proposal peer-clients-share-actions rule 1 (a draft, no spec ID yet):
+    // each accepted report, once, is this player's action for the other
+    // seated connections: the repeat and the refused frame add none.
+    let nfs_world::participants::HostRpc::LiveryInvalidation(answer) = listener.outbound.rpcs[0]
+    else {
+        panic!("{:?}", listener.outbound.rpcs[0]);
+    };
+    let reported = crate::peers::Action::Livery {
+        persona: answer.persona,
+        key: key.to_vec(),
+    };
+    assert_eq!(
+        listener.take_own_peer_actions(),
+        vec![reported.clone(), reported.clone(), reported]
+    );
+    assert!(listener.take_own_peer_actions().is_empty());
 }
 
 #[test]
@@ -2374,5 +2390,75 @@ fn executes_frm_tmr_002() {
             "Then starting and stopping it on this visit produces one measurement for this visit alone",
         ],
         recreated_customization_timer_accepts_new_lifetime_without_reusing_old_measurement,
+    );
+}
+
+/// Spec: none (proposal `peer-clients-share-actions.md` rules 1 and 2, with
+/// `other-players-activity-in-a-replay.md` rule 3; drafts). Two world
+/// connections of one server seated at one hub: the first player's accepted
+/// livery report reaches the second connection as `liveryCacheUpdated`, and
+/// when the first connection ends the second is sent its persona with an
+/// empty key. The first connection is never sent its own report.
+#[test]
+fn a_connections_livery_report_and_its_leave_reach_the_other_connection_through_the_hub() {
+    use crate::peers::{Action, Hub};
+    use nfs_protocol::world::rpc::Serial;
+    use nfs_world::replication::sublevel;
+    let first_persona = 1_006_560_218_264;
+    let (mut first, _) = binding_refresh_listener();
+    let (mut second, _) = binding_refresh_listener();
+    let mut kinds = vec![Kind::Noop; 9];
+    kinds[8] = Kind::Rpc;
+    let scenes = Content::new(vec![(101, Profile::new(false, &kinds).unwrap())]).unwrap();
+    let creation = sublevel::ordinary::creation(
+        1,
+        101,
+        None,
+        Serial::new(7).unwrap(),
+        &sublevel::ordinary::unpopulated(scenes.profile(101).unwrap()).unwrap(),
+        &scenes,
+    )
+    .unwrap();
+    second
+        .players
+        .create_scenes(&[1], vec![creation], &scenes)
+        .unwrap();
+    let scene = second.players.objects().scene(101).unwrap();
+    let mut roles = content().roles.unwrap();
+    roles.garage = 101;
+    second.roles = Some(roles);
+    let hub = Hub::default();
+    let first_seat = hub.seat(1, first_persona);
+    let second_seat = hub.seat(2, second.persona);
+    first.own_peer_actions.push(Action::Livery {
+        persona: first_persona,
+        key: b"BakedLivery_0X0".to_vec(),
+    });
+    let (first_before, second_before) = (first.outbound.rpcs.len(), second.outbound.rpcs.len());
+    first.exchange_with_peers(&first_seat);
+    second.exchange_with_peers(&second_seat);
+    first.exchange_with_peers(&first_seat);
+    assert_eq!(first.outbound.rpcs.len(), first_before);
+    assert!(first.own_peer_actions.is_empty());
+    drop(first_seat);
+    second.exchange_with_peers(&second_seat);
+    let sent: Vec<(u16, u64, Vec<u8>)> = second
+        .outbound
+        .rpcs
+        .iter()
+        .skip(second_before)
+        .map(|r| match r {
+            nfs_world::participants::HostRpc::LiveryInvalidation(i) => {
+                (i.endpoint.scene, i.persona, i.key.bytes().to_vec())
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (scene, first_persona, b"BakedLivery_0X0".to_vec()),
+            (scene, first_persona, Vec::new()),
+        ]
     );
 }

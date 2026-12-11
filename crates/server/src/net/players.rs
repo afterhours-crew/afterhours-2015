@@ -322,6 +322,9 @@ pub(super) struct PlayerListener {
     /// RECORDED INPUT of a replay (`crate::peers`): the count of what the
     /// server did with other players' actions it was given.
     peer_tally: crate::peers::Tally,
+    /// What this connection's player did that the other seated connections
+    /// are told (`crate::peers::Hub`), until the world loop takes it.
+    own_peer_actions: Vec<crate::peers::Action>,
     event_discovery: events::discovery::State,
     /// The intro participant's world volume memberships (E1194).
     world_volumes: prologue::volumes::State,
@@ -1411,6 +1414,7 @@ impl PlayerListener {
             events: None,
             event_state: events::State::default(),
             peer_tally: crate::peers::Tally::default(),
+            own_peer_actions: Vec::new(),
             event_discovery: events::discovery::State::default(),
             world_volumes: prologue::volumes::State::default(),
             mode_notified: BTreeMap::new(),
@@ -2000,6 +2004,9 @@ impl Listener for PlayerListener {
         let mut driving_measurements = Vec::new();
         let mut measurements = Vec::new();
         let mut responses = Vec::new();
+        // This player's own livery reports, told to the other seated
+        // connections once the frame is accepted (`crate::peers::Hub`).
+        let mut own_liveries = Vec::new();
         // A narrative movie's calls follow the sections their input produced
         // (`crate::narrative`, host order): queued after this frame's output.
         let mut narrative_following = Vec::new();
@@ -2555,6 +2562,10 @@ impl Listener for PlayerListener {
             }
             match Self::livery_cache_update(self.roles.as_ref(), &players, self.persona, body) {
                 Ok(Some(invalidation)) => {
+                    own_liveries.push(crate::peers::Action::Livery {
+                        persona: invalidation.persona,
+                        key: invalidation.key.bytes().to_vec(),
+                    });
                     responses.push(nfs_world::participants::HostRpc::LiveryInvalidation(
                         invalidation,
                     ));
@@ -4265,6 +4276,7 @@ impl Listener for PlayerListener {
             }
         }
         self.players = players;
+        self.own_peer_actions.extend(own_liveries);
         self.presence.state = presence;
         self.launchers = launchers;
         self.scene_membership = scene_membership.session;

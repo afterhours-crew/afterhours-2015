@@ -68,6 +68,24 @@ impl PlayerListener {
         self.peer_tally
     }
 
+    /// This connection's player's own actions since the last call, for the
+    /// other seated connections (`crate::peers::Hub`).
+    pub(in crate::net) fn take_own_peer_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.own_peer_actions)
+    }
+
+    /// Tells the other connections seated at `seat`'s hub what this
+    /// connection's player did since the last pass, and queues this
+    /// connection's calls for what they did, by the same rules as a
+    /// replay's handed actions (proposal `peer-clients-share-actions.md`).
+    pub(in crate::net) fn exchange_with_peers(&mut self, seat: &crate::peers::Seat) {
+        seat.publish(self.take_own_peer_actions());
+        let heard = seat.take();
+        if !heard.is_empty() {
+            self.apply_peer_actions(heard);
+        }
+    }
+
     fn peer_route_calls(
         &self,
         scene: &str,
