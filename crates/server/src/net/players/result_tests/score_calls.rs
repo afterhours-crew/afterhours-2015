@@ -982,3 +982,6 @@ async fn a_pursuit_fine_leaves_the_bank_with_two_balance_updates() {
         103_532
     );
 }
+
+#[path = "achievement_calls.rs"]
+mod achievement_calls;

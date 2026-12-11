@@ -950,6 +950,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     "levels/genesis01/gameplay",
                     &scoring.categories.keys().copied().collect(),
                 );
+                let level_awards = index.level_achievements();
                 let road = nfs_server::prepared_content::roads::network(
                     &mut index,
                     runtime_cache.as_ref(),
@@ -1106,7 +1107,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     chapters,
                     collectibles,
                     activities,
-                    keepers,
+                    (keepers, level_awards),
                     (objective_delays, gated_delays, travis),
                     (objective_results, pursuit_completions),
                     (presence, pursuit),
@@ -1127,7 +1128,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     chapters,
                     collectibles,
                     activities,
-                    keepers,
+                    (keepers, level_awards),
                     (objective_delays, gated_delays, travis),
                     (objective_results, pursuit_completions),
                     (presence, pursuit),
@@ -1475,6 +1476,21 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                             producer = "score keepers",
                             reason = "installed keepers unreadable or not the keeper table's",
                             "score keepers unavailable; award keeper calls stay off"
+                        ),
+                    }
+                    match level_awards {
+                        Ok(awards) => {
+                            tracing::info!(
+                                bounds = ?awards.awards,
+                                "REP level achievements read from the installation"
+                            );
+                            content = content.with_level_awards(awards);
+                        }
+                        Err(error) => tracing::error!(
+                            ?error,
+                            producer = "REP level achievement calls",
+                            reason = "installed level calculator or achievement manager unreadable",
+                            "REP level achievements unavailable; award calls stay off"
                         ),
                     }
                     match event {

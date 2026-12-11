@@ -3168,7 +3168,7 @@ impl PlayerListener {
             speed: 0,
             style: 0,
         };
-        self.keeper_calls(&self.players, participant, totals, zero)
+        self.keeper_calls(&self.players, participant, totals, zero, None)
     }
 
     /// The Gameplay scene and the selector of each keeper the table lists,
@@ -3221,15 +3221,81 @@ impl PlayerListener {
         Ok(Some((scene, out)))
     }
 
+    /// The achievement manager's `awardAchievement` calls for one changed
+    /// score keeper: one per installed REP level bound that `level` has
+    /// reached, in the calculator's order, each with the participant's
+    /// Player and the flag clear. The installed level calculator fires its
+    /// bounds' achievement entities whenever a keeper's value changes
+    /// (`nfs_content::achievements`); the official host sends the call
+    /// directly before the keeper's own call (mro-easy and manu-easy: 122
+    /// of 122 keeper calls with an amount in three drift trials; none
+    /// before the 133 with amount 0) and sends none below the first bound
+    /// (spike-easy 1,581.509 s at level 9, then 1,581.581 s at level 10).
+    fn achievement_calls(
+        &self,
+        players: &Players,
+        participant: u16,
+        level: i32,
+    ) -> Result<Vec<HostRpc>, replication::Error> {
+        let Some(awards) = self.scoring.as_deref().and_then(Content::level_awards) else {
+            return Ok(vec![]);
+        };
+        if !awards.awards.iter().any(|a| level >= a.level) {
+            return Ok(vec![]);
+        }
+        let world = players.objects();
+        let scene = world
+            .scene(nfs_content::assets::scene_key("levels/genesis01/gameplay"))
+            .ok_or(replication::Error::UnknownObject)?;
+        let Some(replication::Initial::SubLevel { fields, .. }) =
+            world.get(scene).map(|o| &o.initial)
+        else {
+            return Err(replication::Error::TypeMismatch);
+        };
+        let selector = fields
+            .get(awards.manager)
+            .and_then(replication::sublevel::Initial::rpc)
+            .ok_or(replication::Error::TypeMismatch)?
+            .selector;
+        // The call resolves a Player, not its joined Participant.
+        let Some(replication::Initial::Participant(owner)) =
+            world.get(participant).map(|object| &object.initial)
+        else {
+            return Err(replication::Error::TypeMismatch);
+        };
+        awards
+            .awards
+            .iter()
+            .filter(|a| level >= a.level)
+            .map(|a| {
+                Ok(HostRpc::GameMode(crate::event_logic::call(
+                    world,
+                    scene,
+                    selector,
+                    0,
+                    Some(owner.player),
+                    nfs_world::game_mode::Arguments::Achievement {
+                        bundle: awards.bundle,
+                        flat: a.flat,
+                        flag: false,
+                    },
+                )?))
+            })
+            .collect()
+    }
+
     /// A bank's ScoreKeeper calls on the gameplay scene, one per keeper in
     /// the official group order (E1288: s58, s66, s67, s65, s63, s64 in 482
-    /// of 482 official groups).
+    /// of 482 official groups). With `thresholds`, each keeper call with an
+    /// amount follows the level achievement calls of the level the bank's
+    /// Total gives (`achievement_calls`).
     fn keeper_calls(
         &self,
         players: &Players,
         participant: u16,
         totals: nfs_services::reputation::Scores,
         award: nfs_services::reputation::Scores,
+        thresholds: Option<&nfs_services::reputation::Thresholds>,
     ) -> Result<Vec<HostRpc>, replication::Error> {
         let Some((scene, keepers)) = self.keeper_selectors(players)? else {
             return Ok(vec![]);
@@ -3249,8 +3315,18 @@ impl PlayerListener {
             };
             u32::try_from(v).map_err(|_| replication::Error::Shape)
         };
+        let level = thresholds.map(|t| {
+            t.evaluate(totals)
+                .get(nfs_services::reputation::Field::Level)
+        });
         let mut out = Vec::with_capacity(keepers.len());
         for (category, selector) in keepers {
+            let amount = value(&award, category)?;
+            if let Some(level) = level
+                && amount != 0
+            {
+                out.extend(self.achievement_calls(players, participant, level)?);
+            }
             out.push(HostRpc::GameMode(crate::event_logic::call(
                 world,
                 scene,
@@ -3259,7 +3335,7 @@ impl PlayerListener {
                 Some(participant),
                 nfs_world::game_mode::Arguments::ScoreAward {
                     total: value(&totals, category)?,
-                    amount: value(&award, category)?,
+                    amount,
                 },
             )?));
         }
@@ -3276,6 +3352,7 @@ impl PlayerListener {
         participant: u16,
         after: i32,
         grants: &[Grant],
+        thresholds: &nfs_services::reputation::Thresholds,
     ) -> Result<Vec<HostRpc>, replication::Error> {
         let Some((scene, keepers)) = self.keeper_selectors(players)? else {
             return Ok(vec![]);
@@ -3294,6 +3371,21 @@ impl PlayerListener {
             let total =
                 u32::try_from(i64::from(after) - later).map_err(|_| replication::Error::Shape)?;
             let amount = u32::try_from(grant.amount).map_err(|_| replication::Error::Shape)?;
+            if amount != 0 {
+                // The level this grant's own running Total gives (spike-easy
+                // 1,581.581 s: both grants of the finish that reached level 10).
+                let level = thresholds
+                    .evaluate(nfs_services::reputation::Scores {
+                        total: i32::try_from(total).map_err(|_| replication::Error::Shape)?,
+                        build: 0,
+                        crew: 0,
+                        outlaw: 0,
+                        speed: 0,
+                        style: 0,
+                    })
+                    .get(nfs_services::reputation::Field::Level);
+                out.extend(self.achievement_calls(players, participant, level)?);
+            }
             out.push(HostRpc::GameMode(crate::event_logic::call(
                 world,
                 scene,
@@ -3493,6 +3585,7 @@ impl PlayerListener {
                 request.participant,
                 scores,
                 request.credit,
+                Some(&request.thresholds),
             )?);
         } else if let Some(after) = granted_total {
             committed_calls.extend(self.grant_calls(
@@ -3500,6 +3593,7 @@ impl PlayerListener {
                 request.participant,
                 after,
                 &request.grants,
+                &request.thresholds,
             )?);
         }
         let room =

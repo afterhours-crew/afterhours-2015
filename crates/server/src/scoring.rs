@@ -145,6 +145,8 @@ pub struct Content {
     keepers: BTreeMap<u32, usize>,
     /// The keeper links in bank-group order with their expected selectors.
     keeper_order: Vec<(u32, u16)>,
+    /// The installed REP level achievements; None sends no award call.
+    level_awards: Option<Arc<nfs_content::achievements::LevelAwards>>,
 }
 
 impl Content {
@@ -198,7 +200,17 @@ impl Content {
             logics: BTreeMap::new(),
             keepers: BTreeMap::new(),
             keeper_order: Vec::new(),
+            level_awards: None,
         })
+    }
+    /// Attach the installed REP level achievements
+    /// (`AssetIndex::level_achievements`).
+    pub fn with_level_awards(mut self, awards: nfs_content::achievements::LevelAwards) -> Self {
+        self.level_awards = Some(Arc::new(awards));
+        self
+    }
+    pub fn level_awards(&self) -> Option<&nfs_content::achievements::LevelAwards> {
+        self.level_awards.as_deref()
     }
     /// Attach the event driving-style participant. `creation` is the event's
     /// creation content (its entity lives in the event bundle) and `asset`
