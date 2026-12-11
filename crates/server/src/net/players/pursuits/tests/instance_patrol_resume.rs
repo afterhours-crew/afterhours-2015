@@ -423,6 +423,10 @@ fn a_dropped_cop_held_twice_keeps_its_orders() {
     assert!(session(&listener).left().contains(&far));
     assert_eq!(listener.pursuit_cop_entry(far).unwrap().holds, 1);
     assert!(!listener.pursuit.moded.contains(&far));
+    assert!(
+        !listener.pursuit.chasers.contains_key(&far),
+        "still one of the chasers"
+    );
     assert_eq!(
         goal_ids(&listener, far),
         before,
