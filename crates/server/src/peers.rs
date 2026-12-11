@@ -132,10 +132,158 @@ pub fn livery(
     }))
 }
 
+/// The world connections of one running server that tell each other their
+/// players' actions (proposal `specs/proposals/peer-clients-share-actions.md`):
+/// what one connection's player does reaches every other connection seated
+/// at that moment as an [`Action`], and each connection applies it by the
+/// rules above. A connection that is not seated hears nothing and is heard
+/// by nobody; a replay seats none.
+#[derive(Clone, Debug, Default)]
+pub struct Hub {
+    inboxes: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<u32, Vec<Action>>>>,
+}
+
+impl Hub {
+    /// Seats `connection` (player `persona`) until the returned seat drops;
+    /// the drop tells the others that player left (rule 2: its persona with
+    /// an empty key).
+    pub fn seat(&self, connection: u32, persona: u64) -> Seat {
+        self.inboxes().entry(connection).or_default();
+        Seat {
+            hub: self.clone(),
+            connection,
+            persona,
+        }
+    }
+
+    /// How many other players' actions wait for `connection` that it has
+    /// not taken yet (none when it is not seated).
+    pub fn waiting(&self, connection: u32) -> usize {
+        self.inboxes().get(&connection).map_or(0, Vec::len)
+    }
+
+    fn inboxes(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<u32, Vec<Action>>> {
+        // A poisoned lock only means another connection panicked while
+        // queueing; the queued actions are still whole.
+        self.inboxes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn publish(&self, from: u32, action: &Action) {
+        for (connection, inbox) in self.inboxes().iter_mut() {
+            if *connection != from {
+                inbox.push(action.clone());
+            }
+        }
+    }
+}
+
+/// One connection's place at a [`Hub`].
+#[derive(Debug)]
+pub struct Seat {
+    hub: Hub,
+    connection: u32,
+    persona: u64,
+}
+
+impl Seat {
+    /// Tells every other seated connection what this connection's player did.
+    pub fn publish(&self, actions: impl IntoIterator<Item = Action>) {
+        for action in actions {
+            self.hub.publish(self.connection, &action);
+        }
+    }
+
+    /// The other players' actions queued for this connection since the last
+    /// call, in the order they happened.
+    pub fn take(&self) -> Vec<Action> {
+        self.hub
+            .inboxes()
+            .get_mut(&self.connection)
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.hub.inboxes().remove(&self.connection);
+        self.hub.publish(
+            self.connection,
+            &Action::Livery {
+                persona: self.persona,
+                key: Vec::new(),
+            },
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use nfs_protocol::world::rpc::Serial;
+
+    fn livery_of(persona: u64, key: &[u8]) -> Action {
+        Action::Livery {
+            persona,
+            key: key.to_vec(),
+        }
+    }
+
+    // Proposal peer-clients-share-actions rule 1 (with
+    // other-players-activity-in-a-replay WLD-PEER-LIV-001; drafts, no spec ID yet).
+    #[test]
+    fn a_seated_players_action_reaches_every_other_seated_connection_once() {
+        let hub = Hub::default();
+        let a = hub.seat(1, 1_010_416_473_853);
+        let b = hub.seat(2, 855_928_882);
+        let c = hub.seat(3, 7);
+        b.publish([livery_of(855_928_882, b"BakedLivery_0X0")]);
+        assert!(b.take().is_empty(), "a connection never hears itself");
+        assert_eq!((hub.waiting(1), hub.waiting(2), hub.waiting(3)), (1, 0, 1));
+        assert_eq!(
+            hub.waiting(4),
+            0,
+            "nothing waits for a connection not seated"
+        );
+        assert_eq!(a.take(), [livery_of(855_928_882, b"BakedLivery_0X0")]);
+        assert_eq!(hub.waiting(1), 0);
+        assert_eq!(c.take(), [livery_of(855_928_882, b"BakedLivery_0X0")]);
+        assert!(a.take().is_empty(), "each action is taken once");
+        let event = Action::Event {
+            scene: "district06_touge".into(),
+            selectors: vec![142, 143],
+            started: true,
+        };
+        a.publish([event.clone(), livery_of(1, b"K")]);
+        assert_eq!(b.take(), [event, livery_of(1, b"K")]);
+    }
+
+    // Proposal peer-clients-share-actions rule 2 (WLD-PEER-LIV-002; drafts).
+    #[test]
+    fn a_connection_that_ends_is_named_with_an_empty_key_to_those_still_seated() {
+        let hub = Hub::default();
+        let a = hub.seat(1, 1_010_416_473_853);
+        let late_action = {
+            let b = hub.seat(2, 1_006_560_218_264);
+            b.publish([livery_of(1_006_560_218_264, b"X")]);
+            drop(b);
+            a.take()
+        };
+        assert_eq!(
+            late_action,
+            [
+                livery_of(1_006_560_218_264, b"X"),
+                livery_of(1_006_560_218_264, b"")
+            ]
+        );
+        // Only connections seated when it happened hear it, and the one that
+        // left hears nothing more.
+        let c = hub.seat(3, 9);
+        assert!(c.take().is_empty());
+        a.publish([livery_of(5, b"Y")]);
+        assert_eq!(c.take(), [livery_of(5, b"Y")]);
+        assert_eq!(hub.inboxes().len(), 2);
+    }
 
     fn route(scene: &str, waypoints: &[(u16, u16)]) -> Route<'static> {
         Route {

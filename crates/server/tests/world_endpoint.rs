@@ -127,6 +127,9 @@ async fn world_host_handshakes_syncs_publishes_the_proof_and_closes() {
     let (start, start_rx) = mpsc::channel(1);
     let (proof_tx, mut proof) = watch::channel(None);
     let (board, mut map) = nfs_server::map_feed::Board::new();
+    // Another connection of the same server, seated before this host starts.
+    let hub = nfs_server::peers::Hub::default();
+    let other = hub.seat(9, 0x2000_0009);
     let task = tokio::spawn(world_host(
         socket,
         start_rx,
@@ -144,6 +147,7 @@ async fn world_host_handshakes_syncs_publishes_the_proof_and_closes() {
             rivals: None,
             ai: Default::default(),
             map_feed: Some(board),
+            peers: Some(hub.clone()),
             recorded_roadblocks: None,
             recorded_locators: None,
             garage_logic: None,
@@ -222,6 +226,20 @@ async fn world_host_handshakes_syncs_publishes_the_proof_and_closes() {
     assert_eq!(world["persona_id"], (0x1000_0007u64).to_string());
     assert_eq!(world["drivers"], serde_json::json!([]));
     assert_eq!(world["traffic_ring"], serde_json::Value::Null);
+    // Proposal peer-clients-share-actions rule 1 (a draft, no spec ID yet):
+    // the running world host takes what the other seated connection's player
+    // did (this world has no garage, so the livery itself sends nothing).
+    other.publish([nfs_server::peers::Action::Livery {
+        persona: 0x2000_0009,
+        key: b"BakedLivery_0X0".to_vec(),
+    }]);
+    timeout(Duration::from_secs(5), async {
+        while hub.waiting(3) != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the running host takes the other player's action within 5 s");
 
     client.send(&game.close(host_index)).await.unwrap();
     timeout(Duration::from_secs(5), task)
@@ -233,6 +251,16 @@ async fn world_host_handshakes_syncs_publishes_the_proof_and_closes() {
         serde_json::from_str(&map.next_line().unwrap().expect("its removal")).unwrap();
     assert_eq!(line["worlds"], serde_json::json!([]));
     assert_eq!(map.next_line(), Err(nfs_server::map_feed::Closed));
+    // Proposal peer-clients-share-actions rule 2 (a draft, no spec ID yet):
+    // the other seated connection is told this player left, once.
+    assert_eq!(
+        other.take(),
+        [nfs_server::peers::Action::Livery {
+            persona: 0x1000_0007,
+            key: Vec::new(),
+        }]
+    );
+    assert!(other.take().is_empty());
     drop(recorder);
     thread.finish().unwrap();
     let events = std::fs::read_to_string(root.output().join("events.jsonl")).unwrap();
@@ -269,6 +297,7 @@ async fn world_host_without_identities_or_template_does_not_serve() {
             rivals: None,
             ai: Default::default(),
             map_feed: None,
+            peers: None,
             recorded_roadblocks: None,
             recorded_locators: None,
             garage_logic: None,

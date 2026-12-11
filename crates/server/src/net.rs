@@ -112,6 +112,11 @@ pub struct WorldServe {
     pub events: Option<Arc<crate::event_logic::catalog::Catalog>>,
     pub ai: crate::ai_settings::Live,
     pub map_feed: Option<crate::map_feed::Board>,
+    /// The other world connections of this server that hear this player's
+    /// actions and tell it theirs ([`crate::peers::Hub`]). This server's
+    /// own starts give every connection the same hub; a program that embeds
+    /// the server (a replay) gives `None`.
+    pub peers: Option<crate::peers::Hub>,
     /// RECORDED INPUT of a replay: the official host's roadblock decisions
     /// ([`crate::pursuit::roadblocks::recorded`]). Only a program that
     /// embeds the server sets it; this server's own starts give `None`.
@@ -786,6 +791,8 @@ pub async fn serve(
     let (identity, redirector_reply) = advertise(&addresses)?;
     let (identity, redirector_reply) = (Arc::new(identity), Arc::new(redirector_reply));
     let connections = Arc::new(AtomicU32::new(0));
+    // Every world connection of this server sits at one hub (crate::peers).
+    let peer_hub = crate::peers::Hub::default();
     let mut tasks = JoinSet::new();
 
     let mut qos = tokio::spawn(qos::serve(
@@ -828,6 +835,7 @@ pub async fn serve(
                 let rivals = config.rivals.clone();
                 let ai = config.ai.clone();
                 let map_feed = config.map_feed.clone();
+                let peers = peer_hub.clone();
                 let garage_logic = config.garage_logic.clone();
                 let scoring = config.scoring.clone();
                 let events = config.events.clone();
@@ -906,6 +914,7 @@ pub async fn serve(
                             events,
                             ai,
                             map_feed,
+                            peers: Some(peers),
                             recorded_roadblocks: None,
                             recorded_locators: None,
                         },
@@ -1690,6 +1699,7 @@ pub async fn run_world<I: WorldIo>(
         events,
         mut ai,
         map_feed,
+        peers,
         recorded_roadblocks,
         recorded_locators,
     } = serve;
@@ -1758,6 +1768,9 @@ pub async fn run_world<I: WorldIo>(
     };
     // Leaves the map when this world host returns.
     let mut map_feed = map_feed.map(|board| board.publisher(connection, persona));
+    // Tells the other seated connections this player left when this world
+    // host returns.
+    let peer_seat = peers.map(|hub| hub.seat(connection, persona));
     let arrivals = match sequences.as_ref().and_then(|c| c.arrivals()).transpose() {
         Ok(arrivals) => arrivals,
         Err(error) => {
@@ -1896,6 +1909,9 @@ pub async fn run_world<I: WorldIo>(
         }
         if let Some(actions) = io.recorded_peer_actions() {
             io.peer_actions_account(listener.apply_peer_actions(actions));
+        }
+        if let Some(seat) = &peer_seat {
+            listener.exchange_with_peers(seat);
         }
         if let Some(held) = io.recorded_other_pursuits() {
             listener.set_recorded_other_pursuits(held);
