@@ -597,10 +597,19 @@ that connection. Only request envelopes are dispatched after establishment.
 | --- | --- |
 | `GetConfig` | Advertises SDK, profile, login and presence facilities |
 | `GetProfile` | Returns index zero for the caller-supplied account/persona |
+| `QueryImage` | Returns the configured local driver's PNG resource for their advertised avatar ID. Other image IDs return an empty collection. |
 | `GetSetting`, `GetGameInfo` | Returns explicitly configured local values; absent values remain unsupported |
 | `GetInternetConnectedState` | Numeric `1`/`0` for local service availability; performs no Internet probe |
 | `GetAuthCode` | Bounded client/scope fields; a stable 64-character hexadecimal value for retries, fresh on reconnect |
 | `GetPresence`, `SetPresence` | Current account only; bounded text and typed state; invalid writes cannot mutate state |
+
+For a local driver picture, the graphical launcher gives the server
+`AFTERHOURS_PLAYER_AVATAR`, the absolute path of a 256×256 PNG in the player's
+game directory. The server checks the file when each game connection opens.
+For a same-PC connection it advertises `user:<account ID>` as the profile's
+`AvatarId` and returns the PNG's dimensions and local `ResourcePath` when asked.
+The game opens that file on its own PC. If the file is absent, the profile uses
+the default portrait. Clients connecting from another PC receive no host path.
 
 Presence is ephemeral and resets on reconnect. It does not write progression or
 advertise a multiplayer session. Authorization codes are local compatibility

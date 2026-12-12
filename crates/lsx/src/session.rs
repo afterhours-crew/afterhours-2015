@@ -43,6 +43,8 @@ pub struct Config {
     /// the settings queries.
     pub services: Vec<(String, Facility)>,
     pub profile: Profile,
+    /// Local 256px avatar resource for this connection, as supplied by the host.
+    pub avatar_path: Option<String>,
     /// Local-service availability reported to the SDK; no Internet probe is made.
     pub connected: bool,
     pub settings: Vec<(Setting, String)>,
@@ -66,6 +68,7 @@ impl Config {
                 (SDK_SERVICE.to_owned(), Facility::Presence),
             ],
             profile,
+            avatar_path: None,
             connected: true,
             settings: vec![
                 (Setting::Language, "en_US".to_owned()),
@@ -357,10 +360,13 @@ impl Launcher {
                     )));
                     return;
                 }
-                (
-                    "QueryImage",
-                    Envelope::empty_collection(kind, &sender, id, LocalCollection::Images),
-                )
+                let reply = match &self.config.avatar_path {
+                    Some(path) if image_id == self.config.profile.avatar_id => {
+                        Envelope::avatar(kind, &sender, id, &image_id, path)
+                    }
+                    _ => Envelope::empty_collection(kind, &sender, id, LocalCollection::Images),
+                };
+                ("QueryImage", reply)
             }
             Incoming::QueryAchievements {
                 user_id,
