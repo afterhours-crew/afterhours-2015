@@ -3174,7 +3174,15 @@ fn a_comparison_ignores_changes_while_a_bound_operand_is_unready() {
     use crate::scoring::nodes::{
         A, B, CONDITION, Comparison, GREATER, LESS, RESET, SET_TRUE, VALUE_IF_FALSE, VALUE_IF_TRUE,
     };
-    for kind in [Comparison::Integer, Comparison::Float] {
+    // `swap`: the unread road is B and the latch A (the native callback
+    // tests both operands).
+    for (kind, swap) in [
+        (Comparison::Integer, false),
+        (Comparison::Float, false),
+        (Comparison::Integer, true),
+        (Comparison::Float, true),
+    ] {
+        let (road_operand, latch_operand) = if swap { (B, A) } else { (A, B) };
         let (number, kind_of) = match kind {
             Comparison::Integer => (
                 (|v: i32| Value::Integer(v)) as fn(i32) -> Value,
@@ -3242,8 +3250,8 @@ fn a_comparison_ignores_changes_while_a_bound_operand_is_unready() {
                 flag(5),
             ],
             cells: vec![
-                cell(kind_of, &[port(1, FLOAT_VALUE), port(3, A)]),
-                cell(kind_of, &[port(2, OUTPUT), port(3, B)]),
+                cell(kind_of, &[port(1, FLOAT_VALUE), port(3, road_operand)]),
+                cell(kind_of, &[port(2, OUTPUT), port(3, latch_operand)]),
                 cell(Kind::Boolean, &[port(4, FLOAT_VALUE)]),
                 cell(Kind::Boolean, &[port(5, FLOAT_VALUE)]),
             ],
@@ -3266,22 +3274,28 @@ fn a_comparison_ignores_changes_while_a_bound_operand_is_unready() {
         let mut s = Session::new(Arc::new(p)).unwrap();
         s.start(&inputs()).unwrap();
         assert_eq!(s.read(port(2, OUTPUT)).unwrap(), Some(number(i32::MAX)));
-        assert_eq!(s.read(port(3, A)).unwrap(), None, "the road is unread");
+        assert_eq!(
+            s.read(port(3, road_operand)).unwrap(),
+            None,
+            "the road is unread"
+        );
         for flag in [4, 5] {
             assert_eq!(
                 s.read(port(flag, FLOAT_VALUE)).unwrap(),
                 Some(Value::Boolean(false)),
-                "{kind:?}: no startup relation against the authored A"
+                "{kind:?} swap {swap}: no startup relation against the authored road"
             );
         }
         s.event(0, 1, &inputs()).unwrap();
+        // Road below the latch: A < B, or A > B with the operands swapped.
+        let (fired, quiet) = if swap { (5, 4) } else { (4, 5) };
         assert_eq!(
-            s.read(port(4, FLOAT_VALUE)).unwrap(),
+            s.read(port(fired, FLOAT_VALUE)).unwrap(),
             Some(Value::Boolean(true)),
-            "{kind:?}: the first written road position compares below the latch"
+            "{kind:?} swap {swap}: the first written road position compares with the latch"
         );
         assert_eq!(
-            s.read(port(5, FLOAT_VALUE)).unwrap(),
+            s.read(port(quiet, FLOAT_VALUE)).unwrap(),
             Some(Value::Boolean(false))
         );
     }
