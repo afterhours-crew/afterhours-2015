@@ -213,6 +213,7 @@ struct ParticipantPursuit {
 
 #[derive(Clone, Debug)]
 struct CopUnit {
+    slot: Option<u64>,
     ids: ai::Ids,
     goal: CopGoal,
     siren: bool,
@@ -229,6 +230,7 @@ pub(super) struct Runtime {
     cops: BTreeMap<u16, [f32; 3]>,
     /// Spawned police AI vehicles keyed by host spawn key (`POLICE_KEY_START..`).
     units: BTreeMap<u64, CopUnit>,
+    authority: nfs_world::replication::vehicle::authority::Registry,
     next_key: u64,
     completed_ordinal: u64,
     disabled: bool,
@@ -247,10 +249,18 @@ impl Runtime {
             pursuits: BTreeMap::new(),
             cops: BTreeMap::new(),
             units: BTreeMap::new(),
+            authority: nfs_world::replication::vehicle::authority::Registry::default(),
             next_key: crate::traffic_content::population::POLICE_KEY_START,
             completed_ordinal: 0,
             disabled: false,
         }
+    }
+
+    pub fn locations(&self) -> Vec<(u16, [f32; 3])> {
+        self.units
+            .values()
+            .map(|u| (u.ids.participant, u.position))
+            .collect()
     }
 
     pub fn delegated(&self, world: &Players, connection: u8, persona: u64) -> BTreeMap<u16, u64> {
@@ -457,10 +467,14 @@ impl PlayerListener {
             let mut population = population.clone();
             let mut players = self.players.clone();
             let mut police = self.police.clone();
+            let mut garage_pop = self.population.clone();
+            let prev_regs = garage_pop.as_ref().map(|p| p.registrations().clone());
+            let mut regs = prev_regs.clone();
+            let mut content_messages: Vec<nfs_world::content::Message> = Vec::new();
             let mut combined = crate::traffic_content::population::Changes::default();
 
             // 1. Retire distant or excess cops (or all cops when focus is empty).
-            let retire_keys: Vec<u64> = police
+            let retire_keys: Vec<(u64, Option<u64>)> = police
                 .units
                 .iter()
                 .filter(|(_, u)| {
@@ -473,12 +487,34 @@ impl PlayerListener {
                                 dx * dx + dy * dy + dz * dz <= COP_RETIRE_DIST_SQ
                             }))
                 })
-                .map(|(&k, _)| k)
+                .map(|(&k, u)| (k, u.slot))
                 .collect();
-            for key in retire_keys {
-                if let Ok(removed) =
-                    population.remove_police_car(&mut players, connection, self.persona, key)
-                {
+            for (key, slot) in retire_keys {
+                let removed = match slot {
+                    Some(slot_key) => players
+                        .remove_ai_slot(connection, self.persona, slot_key)
+                        .map(|r| {
+                            police.authority.remove_group(key);
+                            let mut c = crate::traffic_content::population::Changes::default();
+                            c.records.extend(r.records);
+                            c.leave.extend(
+                                r.leave
+                                    .into_iter()
+                                    .map(nfs_world::participants::HostRpc::Participant),
+                            );
+                            c.leave.extend(
+                                r.untracked
+                                    .into_iter()
+                                    .map(nfs_world::participants::HostRpc::WorldActivation),
+                            );
+                            c.deleted.extend(r.deleted);
+                            c
+                        }),
+                    None => {
+                        population.remove_police_car(&mut players, connection, self.persona, key)
+                    }
+                };
+                if let Ok(removed) = removed {
                     combined.leave.extend(removed.leave);
                     combined.records.extend(removed.records);
                     combined.deleted.extend(removed.deleted);
@@ -523,54 +559,199 @@ impl PlayerListener {
                 }
 
                 // 3. Spawn at most one new police vehicle per tick until desired_cops is met.
+                // Prefer the player-class Police Crown Victoria Interceptor (with lightbar,
+                // Siren, SearchLight and mode-2 driving physics) via rival_content +
+                // vehicle_content::ai::attach.
                 if police.units.len() < desired_cops
                     && players.ai_count() < ai::MAX_AI
                     && combined.deleted.is_empty()
                 {
-                    let key = police.next_key;
-                    match population.spawn_police_car(
-                        &mut players,
-                        connection,
-                        self.persona,
-                        content,
-                        key,
-                        focus_pos,
-                        target_id,
-                        target_goal,
-                        target_siren,
-                        target_light,
-                    ) {
-                        Ok(Some((ids, pos, spawned))) => {
-                            police.next_key = key.saturating_add(1);
-                            police.units.insert(
-                                key,
-                                CopUnit {
-                                    ids,
-                                    goal: target_goal,
-                                    siren: target_siren,
-                                    search_light: target_light,
-                                    born_ms: now_ms,
-                                    position: pos,
-                                },
-                            );
-                            police.cops.insert(ids.participant, pos);
-                            police.cops.insert(ids.vehicle, pos);
-                            combined.records.extend(spawned.records);
-                            combined.calls.extend(spawned.calls);
-                            combined.deleted.extend(spawned.deleted);
-                            tracing::info!(
-                                participant = ids.participant,
-                                actor = ids.actor,
-                                vehicle = ids.vehicle,
-                                ?target_goal,
-                                siren = target_siren,
-                                count = police.units.len(),
-                                "owned police vehicle spawned"
-                            );
+                    let mut spawned_real = false;
+                    if let (Some(rivals), Some(regs_mut)) =
+                        (self.rival_content.as_deref(), regs.as_mut())
+                        && let Some((provider, preset)) = rivals.police_preset()
+                        && let Some((pos, basis)) =
+                            crate::traffic_content::population::pick_police_spawn_pose(
+                                content, focus_pos,
+                            )
+                    {
+                        let slot_key = police.next_key;
+                        let car_key = slot_key.saturating_add(1);
+                        let managers = rivals.managers();
+                        match players.create_ai_slot(
+                            connection,
+                            self.persona,
+                            ai::Request {
+                                key: slot_key,
+                                name: provider.name.as_bytes().to_vec(),
+                                flags: [true, true],
+                                words: [provider.provider_index, provider.personality_index],
+                                mode: 2,
+                            },
+                            managers,
+                        ) {
+                            Ok(Some(slot_created)) => {
+                                match crate::vehicle_content::ai::attach(
+                                    rivals.vehicles(),
+                                    &mut players,
+                                    regs_mut,
+                                    &mut police.authority,
+                                    crate::vehicle_content::ai::Spawn {
+                                        connection,
+                                        persona: self.persona,
+                                        slot: slot_key,
+                                        key: car_key,
+                                        manager_scene: managers.scene,
+                                        provider,
+                                        preset,
+                                        locator: pos,
+                                        basis,
+                                        speed: crate::rival_content::population::WANDER_SPEED,
+                                    },
+                                ) {
+                                    Ok(attached) => {
+                                        let goal_res = players.replace_ai_goals(
+                                            connection,
+                                            self.persona,
+                                            car_key,
+                                            vec![crate::traffic_content::population::police_goal_record(
+                                                target_goal,
+                                                target_id,
+                                            )],
+                                            None,
+                                        );
+                                        let lights_res = if target_siren || target_light {
+                                            players.set_ai_police_lights(
+                                                connection,
+                                                self.persona,
+                                                car_key,
+                                                target_siren,
+                                                target_light,
+                                            )
+                                        } else {
+                                            Ok(None)
+                                        };
+                                        if let (Ok(goal_changes), Ok(lights)) =
+                                            (goal_res, lights_res)
+                                        {
+                                            police.next_key = car_key.saturating_add(1);
+                                            content_messages.extend(attached.messages);
+                                            combined.records.extend(slot_created.records);
+                                            combined.records.extend(attached.records);
+                                            combined.records.extend(goal_changes.records);
+                                            combined.records.extend(lights);
+                                            combined.calls.extend(slot_created.bound.add.map(
+                                                nfs_world::participants::HostRpc::Participant,
+                                            ));
+                                            combined.calls.extend(
+                                                slot_created
+                                                    .bound
+                                                    .bind
+                                                    .map(nfs_world::participants::HostRpc::Actor),
+                                            );
+                                            combined.calls.extend(slot_created.bound.enter.map(
+                                                nfs_world::participants::HostRpc::Participant,
+                                            ));
+                                            combined.calls.push(
+                                                nfs_world::participants::HostRpc::WorldActivation(
+                                                    attached.tracked,
+                                                ),
+                                            );
+                                            combined.deleted.extend(goal_changes.deleted);
+                                            police.units.insert(
+                                                car_key,
+                                                CopUnit {
+                                                    slot: Some(slot_key),
+                                                    ids: attached.ids,
+                                                    goal: target_goal,
+                                                    siren: target_siren,
+                                                    search_light: target_light,
+                                                    born_ms: now_ms,
+                                                    position: pos,
+                                                },
+                                            );
+                                            police.cops.insert(attached.ids.participant, pos);
+                                            police.cops.insert(attached.ids.vehicle, pos);
+                                            spawned_real = true;
+                                            tracing::info!(
+                                                participant = attached.ids.participant,
+                                                actor = attached.ids.actor,
+                                                vehicle = attached.ids.vehicle,
+                                                ?target_goal,
+                                                siren = target_siren,
+                                                count = police.units.len(),
+                                                "owned police interceptor spawned"
+                                            );
+                                        }
+                                    }
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            slot_key,
+                                            car_key,
+                                            ?error,
+                                            "police interceptor attach failed"
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                tracing::warn!(
+                                    slot_key,
+                                    ?error,
+                                    "police interceptor slot creation failed"
+                                );
+                            }
                         }
-                        Ok(None) => {}
-                        Err(error) => {
-                            tracing::warn!(key, ?error, "owned police vehicle spawn failed");
+                    }
+
+                    if !spawned_real {
+                        let key = police.next_key;
+                        match population.spawn_police_car(
+                            &mut players,
+                            connection,
+                            self.persona,
+                            content,
+                            key,
+                            focus_pos,
+                            target_id,
+                            target_goal,
+                            target_siren,
+                            target_light,
+                        ) {
+                            Ok(Some((ids, pos, spawned))) => {
+                                police.next_key = key.saturating_add(1);
+                                police.units.insert(
+                                    key,
+                                    CopUnit {
+                                        slot: None,
+                                        ids,
+                                        goal: target_goal,
+                                        siren: target_siren,
+                                        search_light: target_light,
+                                        born_ms: now_ms,
+                                        position: pos,
+                                    },
+                                );
+                                police.cops.insert(ids.participant, pos);
+                                police.cops.insert(ids.vehicle, pos);
+                                combined.records.extend(spawned.records);
+                                combined.calls.extend(spawned.calls);
+                                combined.deleted.extend(spawned.deleted);
+                                tracing::info!(
+                                    participant = ids.participant,
+                                    actor = ids.actor,
+                                    vehicle = ids.vehicle,
+                                    ?target_goal,
+                                    siren = target_siren,
+                                    count = police.units.len(),
+                                    "owned police vehicle spawned"
+                                );
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                tracing::warn!(key, ?error, "owned police vehicle spawn failed");
+                            }
                         }
                     }
                 }
@@ -597,10 +778,20 @@ impl PlayerListener {
                     section.deleted = combined.deleted;
                     entries.push((section, combined.calls));
                 }
-                if entries.len() <= MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+                if entries.len() <= MAX_PENDING.saturating_sub(self.pending_entries.len())
+                    && content_messages.len()
+                        <= MAX_PENDING.saturating_sub(self.pending_content.len())
+                {
+                    if let (Some(gpop), Some(prev), Some(next_regs)) =
+                        (garage_pop.as_mut(), prev_regs.as_ref(), regs)
+                    {
+                        gpop.update_registrations(prev, next_regs)?;
+                        self.population = garage_pop;
+                    }
                     self.players = players;
                     self.traffic_population = Some(population);
                     self.police = police;
+                    self.pending_content.extend(content_messages);
                     self.queue_entries(entries);
                 }
             }

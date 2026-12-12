@@ -570,7 +570,7 @@ impl Population {
                     name: selected.name.as_bytes().to_vec(),
                     flags: [true, true],
                     words: [selected.index, u16::MAX],
-                    mode: 0,
+                    mode: 2,
                 },
                 vehicle::EntityCreation {
                     prefix: Prefix {
@@ -668,7 +668,7 @@ impl Population {
     }
 }
 
-fn police_goal_record(
+pub(crate) fn police_goal_record(
     goal: nfs_world::pursuit::CopGoal,
     target_participant: u16,
 ) -> (
@@ -702,9 +702,12 @@ fn police_goal_record(
     }
 }
 
-fn pick_police_spawn_pose(content: &Content, focus: [f32; 3]) -> Option<([f32; 3], [[f32; 3]; 3])> {
-    let preferred_min_sq = 120.0 * 120.0;
-    let preferred_max_sq = 280.0 * 280.0;
+pub(crate) fn pick_police_spawn_pose(
+    content: &Content,
+    focus: [f32; 3],
+) -> Option<([f32; 3], [[f32; 3]; 3])> {
+    let preferred_min_sq = 80.0 * 80.0;
+    let preferred_max_sq = 220.0 * 220.0;
     let fallback_max_sq = 650.0 * 650.0;
     let mut best_preferred: Option<(f32, [f32; 3], [[f32; 3]; 3])> = None;
     let mut best_fallback: Option<(f32, [f32; 3], [[f32; 3]; 3])> = None;

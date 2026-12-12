@@ -115,6 +115,7 @@ impl PlayerListener {
                 .locations(players, self.persona)
                 .map_err(failed("event racers", None))?,
         );
+        locations.extend(self.police.locations());
         // A client frame can retire a story roster before committing either
         // snapshot. Read the modes staged with these players, not self's old
         // roster against the new object registry.

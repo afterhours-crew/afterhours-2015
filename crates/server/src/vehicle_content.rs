@@ -302,6 +302,25 @@ impl Content {
     pub fn definition(&self, guid: &Guid) -> Option<&Definition> {
         self.definitions.get(guid).map(Arc::as_ref)
     }
+    /// Locate an installed police vehicle definition (preferring the Crown
+    /// Victoria Police Interceptor with a Siren component).
+    pub fn police_vehicle_guid(&self) -> Option<Guid> {
+        self.definitions
+            .iter()
+            .find(|(_, def)| {
+                def.profile.kinds().iter().any(|k| matches!(k, Kind::Siren))
+                    && def
+                        .blueprint
+                        .to_ascii_lowercase()
+                        .contains("crownvictoriapoliceinterceptor")
+            })
+            .or_else(|| {
+                self.definitions
+                    .iter()
+                    .find(|(_, def)| def.profile.kinds().iter().any(|k| matches!(k, Kind::Siren)))
+            })
+            .map(|(guid, _)| *guid)
+    }
     /// The nitrous item definition installed on `vehicle`, the one whose
     /// variant the car replicates (E921).
     pub fn nitrous_definition(&self, items: &Collection, vehicle: u64) -> Option<Guid> {
