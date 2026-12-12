@@ -266,6 +266,23 @@ const EXPECTED: &[Chapter] = &[
         invitations: &["gameplay/progression/messages/eddie_01_pho_invitefmv_01_x"],
         ..Chapter::named("gameplay/progression/missionchapters/eddie01")
     },
+    // build03 (#409 round 37, lane build03; DRAFT STY-B03-001..003):
+    // `Obj01_Delay` (120 s; official telemetry BuildFMV03 3655 s -> 3775 s,
+    // flat 444 flow 21 row 73949) and `Obj03_Delay` (10 s; 4057 s -> 4067 s,
+    // flat 309 row 88902); the narrative Gymkhana 022 (official 0xe5fa8f82)
+    // is `Obj01_Gymkhana`'s story event.
+    Chapter {
+        delays: &[2_689_115_267_900_214_405, 2_321_170_226_748_361_382],
+        invitations: &[
+            "gameplay/progression/messages/build_03_obj01_pho_invite_01",
+            "gameplay/progression/messages/build_03_obj03_pho_invite01_01",
+        ],
+        story_events: &[(
+            "gameplay/gamemodes/gymkhana_022_nar",
+            2_781_668_627_929_327_988,
+        )],
+        ..Chapter::named("gameplay/progression/missionchapters/build03")
+    },
 ];
 
 /// One list over every chapter, in order.

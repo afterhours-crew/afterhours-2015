@@ -879,7 +879,14 @@ pub(super) fn drive_drift_to_report(
     install_scores(&mut h, &scoring, scores);
     let start = h.race().start.unwrap();
     let event = h.content.event().clone();
-    match event.game_mode.event_time {
+    // A gymkhana's authored EventTime does not end it: it finishes at its
+    // last checkpoint (official flow 21: the finish crossing at checkpoint
+    // 42, `Family::ends_on_timer`).
+    match event
+        .game_mode
+        .event_time
+        .filter(|_| h.content.family() != event_logic::Family::Gymkhana)
+    {
         // The contest ends on its timer, wherever the car is.
         Some(time) => {
             now = ((start + f64::from(time)) * 1000.) as u64 + 50;
@@ -2984,6 +2991,7 @@ fn executes_evt_drf_002() {
 mod build02_lull;
 mod build02_session;
 mod build02_time_attack;
+mod build03_gymkhana;
 mod busted_in_event;
 mod completion_fires;
 mod crew01;

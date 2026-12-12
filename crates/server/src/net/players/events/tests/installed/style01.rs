@@ -31,7 +31,7 @@ const DRIFT_TRIAL: u64 = 2_493_080_601_309_776_656;
 
 /// The test catalog with objective 30 active, completing as `rule` does,
 /// and `messages` as its phone content.
-fn story(
+pub(super) fn story(
     rule: Completion,
     messages: crate::messages::Content,
 ) -> (

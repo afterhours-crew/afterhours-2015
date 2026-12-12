@@ -551,8 +551,20 @@ fn opening_story_events_prepare_with_their_own_result_reporters() {
     // touge (touge_014_nar, behind filter #69) make 12 (#409, gap 6);
     // speed01's sprint_race_001_nar (Obj2, reporter #173, any result) makes 13
     // (#409, gap 3); build02's `Obj01b Circuit Race` (timeattack_014_nar,
-    // DRAFT EVT-TAK-001; official flow 9 root 6413) makes 14.
-    assert_eq!(rules.len(), 14);
+    // DRAFT EVT-TAK-001; official flow 9 root 6413) makes 14; build03's
+    // `Obj01_Gymkhana` (gymkhana_022_nar, DRAFT STY-B03-002; official flow
+    // 21 root 8013) makes 15.
+    assert_eq!(rules.len(), 15);
+    let gymkhana = rules
+        .iter()
+        .find(|r| r.objective == crate::messages::chapters::build03::OBJ01_GYMKHANA)
+        .unwrap();
+    // Only first place completes it (official: the narrative first place at
+    // 4058 s with the objective at 4057 s).
+    assert_eq!(
+        gymkhana.requirement.as_ref().unwrap().any,
+        [(nfs_content::progression::results::Compare::Equal, 1)]
+    );
     let obj01b = rules
         .iter()
         .find(|r| r.objective == crate::messages::chapters::build02::OBJ01B_RACE)
@@ -597,10 +609,13 @@ fn every_authored_playable_event_prepares() {
     let prepared = installed.prepare(&all.iter().map(String::as_str).collect::<Vec<_>>());
     assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
     // 205 = 195 + the ten time attacks (timeattack_014..018 and their
-    // narrative variants, DRAFT EVT-TAK-001).
+    // narrative variants, DRAFT EVT-TAK-001); 215 = 205 + the ten
+    // gymkhanas (gymkhana_018..022 and their narrative variants, DRAFT
+    // EVT-GYM-001; the two presentation gymkhanas are not selected,
+    // `request::unprepared_gymkhana`).
     assert_eq!(
         prepared.contents().count(),
-        205,
+        215,
         "of {} authored",
         all.len()
     );
@@ -608,6 +623,13 @@ fn every_authored_playable_event_prepares() {
         prepared
             .contents()
             .filter(|c| c.family() == super::Family::TimeAttack)
+            .count(),
+        10
+    );
+    assert_eq!(
+        prepared
+            .contents()
+            .filter(|c| c.family() == super::Family::Gymkhana)
             .count(),
         10
     );
@@ -622,7 +644,10 @@ fn every_authored_playable_event_prepares() {
         let family = content.family();
         let drift = matches!(
             family,
-            super::Family::DriftTrial | super::Family::DriftContest | super::Family::Touge
+            super::Family::DriftTrial
+                | super::Family::DriftContest
+                | super::Family::Touge
+                | super::Family::Gymkhana
         );
         assert_eq!(
             drift,
@@ -637,6 +662,7 @@ fn every_authored_playable_event_prepares() {
                     super::Family::Circuit
                         | super::Family::DriftContest
                         | super::Family::TimeAttack
+                        | super::Family::Gymkhana
                 ),
                 "{}: {family:?} on {layout:?}",
                 content.event().game_mode_id
@@ -1090,6 +1116,183 @@ fn the_build02_time_attack_014_variants_prepare_as_the_timed_family_with_their_o
                 2_089_716_292
             ),
         ])
+    );
+}
+
+/// Both Gymkhana 022 variants prepare as the gymkhana family, each under its
+/// own record, and a first place reports position 1 to the story's result
+/// filter (Build 03 `Obj01_Gymkhana`, `positionscoretag == 1`).
+/// OBSERVED official Amy Medium flow 21 (`r37/build03-lane/gymkhana-crossings.json`):
+/// 43 checkpoint crossings of owner 253, one lap, the finish at checkpoint 42;
+/// the wall rows carry position 1 and event 0xca928f60 for both.
+// Spec: EVT-GYM-001
+// Spec: EVT-GYM-002
+#[test]
+fn the_build03_gymkhana_022_variants_prepare_as_the_gymkhana_family_with_their_own_records() {
+    use nfs_world::scoring::program::Behavior;
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    assert!(super::request::OPENING_STORY_EVENTS.contains(&(
+        "gameplay/gamemodes/gymkhana_022_nar",
+        crate::messages::chapters::build03::OBJ01_GYMKHANA
+    )));
+    let ids = installed.family(super::request::GYMKHANA_MODE);
+    eprintln!("gymkhana variants {ids:?}");
+    for wanted in [
+        "gameplay/gamemodes/gymkhana_022_nar",
+        "gameplay/gamemodes/gymkhana_022",
+    ] {
+        assert!(ids.iter().any(|id| id == wanted), "{wanted}");
+        let entry = installed.roster.iter().find(|e| e.id == wanted).unwrap();
+        // The request selection declined both before (a family gap).
+        assert!(super::request::event(entry).is_some(), "{wanted} selected");
+    }
+    // The presentation gymkhanas stay on the map unselected (their
+    // ConfigEntityData property source is not evaluated).
+    for unselected in [
+        "gameplay/gamemodes/gymkhana_018_pres",
+        "gameplay/gamemodes/gymkhana_022_pres",
+    ] {
+        let entry = installed
+            .roster
+            .iter()
+            .find(|e| e.id == unselected)
+            .unwrap();
+        assert!(super::request::event(entry).is_none(), "{unselected}");
+    }
+    let prepared = installed.prepare(&[
+        "gameplay/gamemodes/gymkhana_022_nar",
+        "gameplay/gamemodes/gymkhana_022",
+    ]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let mut records = BTreeMap::new();
+    let mut walls = BTreeMap::new();
+    for content in prepared.contents() {
+        let id = content.event().game_mode_id.clone();
+        let mode = &content.event().game_mode;
+        assert_eq!(content.family(), super::Family::Gymkhana, "{id}");
+        assert_eq!((mode.laps, mode.checkpoints.len()), (1, 43), "{id}");
+        assert_eq!(mode.target_time, None, "{id}");
+        // READ: an authored 150 s EventTime; both official finishes came
+        // before it (142.070 s and 120.858 s), so what it ends is not
+        // observed and the gymkhana is not a timed family.
+        assert_eq!(mode.event_time, Some(150.), "{id}");
+        assert!(!content.family().ends_on_timer(), "{id}");
+        assert!(!content.has_state(super::State::Holding), "{id}");
+        assert_eq!(
+            content.wall_layout(),
+            nfs_services::speedwall::Layout::ScoreRepPosition,
+            "{id}"
+        );
+        assert_eq!(content.category(), "SpeedWall_Gymkhana", "{id}");
+        // Only the narrative variant carries Obj01_Gymkhana's category.
+        assert_eq!(
+            content.event().categories.contains(&4_048_558_491),
+            id.ends_with("_nar"),
+            "{id}"
+        );
+        // A first place reports position 1 (the requirement's only value);
+        // the gymkhana is not judged against a target.
+        let finish = super::Finish {
+            race_ms: 120_858,
+            position: 1,
+            participants: 1,
+            score: Some(38_802),
+        };
+        assert_eq!(content.target_beaten(finish), None, "{id}");
+        assert_eq!(content.result_position(finish).unwrap(), 1, "{id}");
+        assert_eq!(content.speedwall_position(finish).unwrap(), 1, "{id}");
+        records.insert(id.clone(), content.record_id());
+        walls.insert(id, content.speedwall_event());
+    }
+    // Each its own record (narrative and ordinary kept distinct), both on
+    // the ordinary event's wall (official rows: event 0xca928f60 for both).
+    assert_eq!(
+        records,
+        BTreeMap::from([
+            ("gameplay/gamemodes/gymkhana_022".to_owned(), 0xca92_8f60),
+            (
+                "gameplay/gamemodes/gymkhana_022_nar".to_owned(),
+                0xe5fa_8f82
+            ),
+        ])
+    );
+    eprintln!("gymkhana walls {walls:?}");
+    // The score logic compiles against the owned participant store and its
+    // running chain is a synchronized node of it.
+    let entry = installed
+        .roster
+        .iter()
+        .find(|e| e.id == "gameplay/gamemodes/gymkhana_022_nar")
+        .unwrap()
+        .clone();
+    let context = super::request::event(&entry).unwrap();
+    let resolved = installed.index.event_request(&context).unwrap();
+    let event = installed.index.event(&resolved).unwrap();
+    let layout = event
+        .game_mode_logics
+        .iter()
+        .find(|l| l.blueprint == super::GYMKHANA_SCORE)
+        .unwrap();
+    // The chain is the score logic's ghost field 6 and the bank field 5, as
+    // in the touge's (fields 5 and 6: objects 1 and 8, `Family::score_chain`).
+    // OBSERVED official gymkhanas: field 5 holds the wall score and field 6
+    // is 0 at the last update (ordinary 30,947 row 78726, narrative 38,802
+    // row 87669).
+    let field = |layout: &nfs_content::events::Layout, i: usize| {
+        let f = &layout.fields[i];
+        (f.class.clone(), f.asset.clone(), f.object)
+    };
+    assert_eq!(
+        field(layout, 6),
+        (
+            "SyncedIntEntityData".to_owned(),
+            super::GYMKHANA_SCORE.to_owned(),
+            super::GYMKHANA_SCORE_CHAIN
+        )
+    );
+    assert_eq!(field(layout, 5).0, "SyncedIntEntityData");
+    {
+        let entry = installed
+            .roster
+            .iter()
+            .find(|e| e.id == "gameplay/gamemodes/touge_002")
+            .unwrap()
+            .clone();
+        let context = super::request::event(&entry).unwrap();
+        let resolved = installed.index.event_request(&context).unwrap();
+        let touge = installed.index.event(&resolved).unwrap();
+        let logic = super::Family::Touge.score_logic().unwrap();
+        let layout = touge
+            .game_mode_logics
+            .iter()
+            .find(|l| l.blueprint == logic)
+            .unwrap();
+        assert_eq!(
+            field(layout, 6),
+            (
+                "SyncedIntEntityData".to_owned(),
+                logic.to_owned(),
+                super::Family::Touge.score_chain().unwrap()
+            )
+        );
+    }
+    let compiled = installed.index.event_participant(layout).unwrap();
+    let synced: Vec<_> = compiled
+        .program
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.behavior, Behavior::Synced(_)))
+        .map(|n| (n.identity.asset.clone(), n.identity.index, n.class.clone()))
+        .collect();
+    eprintln!("gymkhana score synced nodes {synced:?}");
+    assert!(
+        synced
+            .iter()
+            .any(|(asset, index, _)| asset == super::GYMKHANA_SCORE
+                && *index as usize == super::GYMKHANA_SCORE_CHAIN),
+        "{synced:?}"
     );
 }
 

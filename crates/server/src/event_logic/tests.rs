@@ -2047,6 +2047,49 @@ fn the_build02_time_attack_family_follows_its_official_creations() {
     assert_eq!(family.record_completion(), RecordCompletion::Constant(1));
 }
 
+/// The gymkhana family (official Amy Medium flow 21, roots 6938 and 8013):
+/// no sound or result-tracking logic with the mode (rows 71172 and 81132),
+/// the drift intro then the countdown, the gymkhana score logic with its
+/// chain at object 7 (created with the driving style, rows 71742 and 81670),
+/// its own result analysis at the finish (rows 79091 and 87913), ended at its
+/// last checkpoint (not on a timer, no holding), not ranked by crossing
+/// order, award before REP and COMP 1 (both INFERRED).
+// Spec: EVT-GYM-001
+// Spec: EVT-GYM-002
+#[test]
+fn the_build03_gymkhana_family_follows_its_official_creations() {
+    let family = Family::of(request::GYMKHANA_MODE).unwrap();
+    assert_eq!(family, Family::Gymkhana);
+    assert_eq!(
+        request::GYMKHANA_MODE,
+        "gameplay/gamemodes/gymkhanagamemode"
+    );
+    assert!(request::PLAYABLE_MODES.contains(&request::GYMKHANA_MODE));
+    assert_eq!(family.sound(), None);
+    assert_eq!(
+        family.intro_sequence(),
+        "gameplay/sequences/driftintrosequence"
+    );
+    assert_eq!(family.intro_ready(), DRIFT_INTRO_READY);
+    assert_eq!(
+        (family.score_logic(), family.score_chain()),
+        (Some("gameplay/scoring/gymkhanascorelogic"), Some(7))
+    );
+    assert_eq!(family.result_tracking(), None);
+    assert_eq!(
+        family.results_logic(),
+        "gameplay/scoring/gymkhanaeventresultanalysislogic"
+    );
+    assert!(!family.ongoing_score() && !family.ranked());
+    assert!(!family.holds_at_line() && !family.scores_opponents());
+    assert!(!family.ends_on_timer() && !family.set_with_intro());
+    assert_eq!(
+        ScoreOrder::resolve(family.results_logic(), "SpeedWall_Gymkhana").unwrap(),
+        ScoreOrder::AwardFirst
+    );
+    assert_eq!(family.record_completion(), RecordCompletion::Constant(1));
+}
+
 /// The touge family (grounding 2026-12-03): no sound logic (official touge
 /// 002 at 80.498 s), the drift intro, the touge score logic with its chain
 /// at object 8, the contest's result analysis (award before REP), placement

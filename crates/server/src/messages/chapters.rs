@@ -16,6 +16,7 @@
 //! end unless its entries must precede another chapter's in a joined list.
 pub mod build01;
 pub mod build02;
+pub mod build03;
 pub mod carstorage01;
 pub mod crew01;
 pub mod dragrace01;
@@ -109,6 +110,7 @@ pub const ALL: &[Chapter] = &[
     build02::CHAPTER,
     dragrace01::CHAPTER,
     eddie01::CHAPTER,
+    build03::CHAPTER,
 ];
 
 /// The number of entries of one [`Chapter`] list over [`ALL`].

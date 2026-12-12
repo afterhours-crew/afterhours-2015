@@ -188,11 +188,22 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
     // eddie01's TravisIntro invitation (round 35, proposal mro-account-threads-
     // in-the-narrative-windows sections 1 and 2) make 17; build02's
     // `Obj02 Time Trial + target speed` invitation (flat 396, lane lull,
-    // DRAFT STY-B02-006) makes 18.
+    // DRAFT STY-B02-006) makes 18; build03's `Obj01_Gymkhana` (flat 444)
+    // and combined objective (flat 309) invitations (DRAFT STY-B03-001 and
+    // STY-B03-003) make 20.
     assert!(sent.iter().any(
         |&(_, objective, manager)| objective == 2_790_938_272_479_611_464 && manager == normal
     ));
-    assert_eq!(sent.len(), 18);
+    for (hash, objective) in [
+        (
+            1_432_086_447,
+            crate::messages::chapters::build03::OBJ01_GYMKHANA,
+        ),
+        (20_158_078, crate::messages::chapters::build03::OBJ03),
+    ] {
+        assert!(sent.contains(&(hash, objective, normal)), "{objective}");
+    }
+    assert_eq!(sent.len(), 20);
     // The gated reminders: unconnected overrides, RandomFloat(1200, 1800),
     // gate = objective active and one of its invitations read.
     let reminders = index
