@@ -15,8 +15,8 @@ pub const RIVAL_MAP_PERIOD_MS: u64 = 1900;
 /// shortest 697 ms, also while racing. Membership changes go at once.
 pub const HUMAN_MAP_PERIOD_MS: u64 = 1000;
 
-/// Official hosts republish the police location map (location service slot
-/// 1) on its own cadence, membership changes included: the median gap
+/// Official hosts republish the police location map (slot 1) on its own
+/// cadence, including membership changes. The median gap
 /// between its updates is 2.1 s (MRO map 676, e1026 619 and Manu 630
 /// 2.100 s, drag 2086 2.200 s), and a cop joining a CopMap is listed from 0
 /// to about 3.1 s later (Manu 29 of 29 within 0.25 s, Outlaw Medium Long at
