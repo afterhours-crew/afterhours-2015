@@ -375,11 +375,11 @@ fn installed_story_parts_each_have_a_part_message() {
     assert_eq!(part(2_879_990_053_341_782_397), Some(0x24e3_0274));
 }
 
-// Spec: STY-B02-012
 /// Installed content (gated on `AFTERHOURS_GAME_DIR`): build02's `Obj03 Time
 /// Trial` (Tanel's Leap) grants the intake manifold 918f58f9..., which the
 /// item document offers for 1,520 (sell 988): the official flow 21 offer of
 /// row 49656.
+// Spec: STY-B02-012
 #[test]
 fn installed_tanels_leap_grants_the_intake_manifold_for_1520() {
     let Some(dir) = crate::installed_fixture::game_dir() else {
