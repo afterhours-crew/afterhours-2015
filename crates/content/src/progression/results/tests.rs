@@ -586,7 +586,8 @@ fn installed_build02_time_trial_needs_its_result_and_the_target_speed() {
             .any(|f| f == Fact::Active(OBJ02_TIME_TRIAL))
     );
     let gate = rule.speed.as_ref().expect("the speed gate #103");
-    assert_eq!(gate.threshold_bits, 67.055_999_755_859_38_f32.to_bits());
+    assert_eq!(gate.threshold_bits, 67.056_f32.to_bits());
+    assert_eq!(f64::from(gate.threshold()), 67.055_999_755_859_38);
     assert_eq!(gate.leave_reset, std::time::Duration::from_secs(5));
     assert!(!gate.context.is_empty());
     let length = |v: [f32; 3]| v.iter().map(|x| x * x).sum::<f32>().sqrt();

@@ -4705,6 +4705,7 @@ impl PlayerListener {
     /// The completion's durable rewards as one credit. Its batch ID takes the
     /// session's credit base with bit 19 set and the session's completion ordinal,
     /// apart from the driving credits' sequence.
+    #[cfg(test)]
     pub(super) fn event_completion(
         &self,
         content: &event_logic::Content,
