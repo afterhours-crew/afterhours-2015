@@ -65,6 +65,7 @@ These files cover the remaining released server operations and the underlying ru
 - [Donor cars and their rewards](collectibles/donor-cars.feature)
 - [Collecting donut spots](collectibles/donut-spots.feature)
 - [Vista and urbex cinematics](collectibles/vista-and-urbex-spots.feature)
+- [Show the size of each collectible family on the HUD](collectibles/family-totals.feature) (draft awaiting owner approval)
 
 ### Economy
 

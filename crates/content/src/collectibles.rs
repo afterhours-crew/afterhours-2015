@@ -215,6 +215,9 @@ pub struct Counter {
     pub family: Family,
     /// The family's `IntParticipantPropertyClientNotification`.
     pub endpoint: Endpoint,
+    /// The family scene's SyncedInt fed by the persistence group's total.
+    #[serde(default)]
+    pub total: Option<Endpoint>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1057,8 +1060,30 @@ impl AssetIndex {
                 return Err(bad("collectible family counter missing"));
             };
             let (scene_key, serializer) = scenes.endpoint(&mut graph, &site)?;
+            // The collected count is a per-player notification. The total is
+            // a separate replicated integer driven by the group's key count.
+            let mut totals = vec![];
+            for node in nodes
+                .iter()
+                .filter(|n| n.object.class == "SyncedIntEntityData")
+            {
+                let sources = graph.property_sources(&node.site, 5_862_146)?;
+                if let [source] = sources.as_slice()
+                    && source.port == 144_257_352
+                    && graph.object(&source.site)?.class == GROUP
+                {
+                    totals.push(scenes.endpoint(&mut graph, &node.site)?);
+                }
+            }
+            let [(total_scene, total_serializer)] = totals.as_slice() else {
+                return Err(bad("collectible family total missing or ambiguous"));
+            };
             counters.push(Counter {
                 family,
+                total: Some(Endpoint {
+                    scene_key: *total_scene,
+                    serializer: *total_serializer,
+                }),
                 endpoint: Endpoint {
                     scene_key,
                     serializer,

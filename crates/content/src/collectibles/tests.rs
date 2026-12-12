@@ -374,6 +374,7 @@ fn content_validation_refuses_duplicates_and_mismatched_keys() {
     let good = Content {
         spots: vec![spot("Donut_001", 1, 2), spot("Donut_002", 3, 4)],
         counters: vec![Counter {
+            total: None,
             family: Family::Donut,
             endpoint: Endpoint {
                 scene_key: 9,

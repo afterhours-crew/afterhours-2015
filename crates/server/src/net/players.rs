@@ -1645,7 +1645,14 @@ impl PlayerListener {
             .scene_profiles
             .as_ref()
             .ok_or(replication::Error::Unsupported)?;
-        let scenes = genesis::tree(rpc, &bindings, profiles, &roles.traffic)?;
+        let mut scenes = genesis::tree(rpc, &bindings, profiles, &roles.traffic)?;
+        if let Some(spots) = self
+            .progression
+            .as_ref()
+            .and_then(|p| p.collectibles.as_ref())
+        {
+            spots.set_scene_totals(&mut scenes)?;
+        }
         let mut players = self.players.clone();
         let mut records = players.create_scene_tree(scenes, profiles)?;
         if let Some(spawners) = &content.garage_spawners {

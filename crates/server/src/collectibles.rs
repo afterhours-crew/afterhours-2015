@@ -284,6 +284,35 @@ impl Content {
         )))
     }
 
+    /// Publish the installed roster size in the creation of each family scene.
+    /// This field is shared by every driver, including one on a fresh save.
+    pub(crate) fn set_scene_totals(
+        &self,
+        scenes: &mut [nfs_world::replication::sublevel::genesis::Scene],
+    ) -> Result<(), Error> {
+        use nfs_world::replication::sublevel::Initial;
+        for counter in &self.content.counters {
+            let Some(endpoint) = counter.total else {
+                continue;
+            };
+            let field = scenes
+                .iter_mut()
+                .find(|scene| scene.creation.prefix.content_key == endpoint.scene_key)
+                .and_then(|scene| scene.creation.body.initial.as_mut())
+                .and_then(|fields| fields.get_mut(endpoint.serializer));
+            let Some(Initial::I32Property(value)) = field else {
+                return Err(Error::TypeMismatch);
+            };
+            let count = self
+                .spots()
+                .iter()
+                .filter(|spot| spot.family == counter.family)
+                .count();
+            *value = Some(i32::try_from(count).map_err(|_| Error::Bound)?);
+        }
+        Ok(())
+    }
+
     /// The calls that bring the client to `collected`: each collected spot's
     /// notification once (and false again if a sent spot is no longer
     /// stored), then each family counter whose value changed, the first time

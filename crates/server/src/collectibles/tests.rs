@@ -28,6 +28,55 @@ fn installed_collectible_presentation_is_bound_to_its_authored_owners() {
     )
     .unwrap();
     let content = Content::prepare(&mut index).unwrap();
+    // The official family scenes carry the total in these slots before the first pickup.
+    let families = [
+        ("levels/genesis01/donorcar", 1, 24),
+        ("levels/genesis01/vistas", 2, 30),
+        ("levels/genesis01/donuts", 2, 30),
+        ("levels/genesis01/urbexspots", 2, 10),
+    ];
+    let profiles = sublevel::Content::new(
+        families
+            .iter()
+            .map(|(name, _, _)| {
+                (
+                    nfs_content::assets::scene_key(name),
+                    index.scene(name).unwrap().profile,
+                )
+            })
+            .collect(),
+    )
+    .unwrap();
+    let mut scenes: Vec<_> = families
+        .iter()
+        .enumerate()
+        .map(|(id, (name, _, _))| {
+            let key = nfs_content::assets::scene_key(name);
+            let empty = sublevel::ordinary::unpopulated(profiles.profile(key).unwrap()).unwrap();
+            sublevel::genesis::Scene {
+                parent_key: None,
+                creation: sublevel::ordinary::creation(
+                    id as u16 + 1,
+                    key,
+                    None,
+                    Serial::new(0).unwrap(),
+                    &empty,
+                    &profiles,
+                )
+                .unwrap(),
+            }
+        })
+        .collect();
+    content.set_scene_totals(&mut scenes).unwrap();
+    for (scene, (name, slot, expected)) in scenes.iter().zip(families) {
+        let bits = scene.creation.encode(&profiles).unwrap();
+        let actual = sublevel::Creation::decode(bits.span(), &profiles).unwrap();
+        assert_eq!(
+            actual.creation.body.initial.unwrap()[slot],
+            sublevel::Initial::I32Property(Some(expected)),
+            "{name}"
+        );
+    }
     // These are the four category gates changed by vista/urbex presentation.
     // Bind their serializer indices from authored scene objects; the leading
     // Noop means their wire selectors are respectively 1, 9, 1 and 0.
@@ -238,6 +287,7 @@ pub(crate) fn content() -> Content {
         ],
         counters: vec![
             Counter {
+                total: None,
                 family: Family::Vista,
                 endpoint: Endpoint {
                     scene_key: FAMILY_VISTAS,
@@ -245,6 +295,7 @@ pub(crate) fn content() -> Content {
                 },
             },
             Counter {
+                total: None,
                 family: Family::Donut,
                 endpoint: Endpoint {
                     scene_key: FAMILY_DONUTS,
@@ -509,5 +560,78 @@ fn executes_col_don_001() {
             "Then straight driving at the same spot earns no completion",
         ],
         a_donut_completes_the_spot_once_inside_and_driving_straight_does_not,
+    );
+}
+
+// Executes: COL-TOT-001
+// Spec: COL-TOT-001
+#[test]
+fn executes_col_tot_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/collectibles/family-totals.feature"),
+        "COL-TOT-001",
+        &[
+            "Given two donut spots and one vista in the installed roster",
+            "When the server creates the two family scenes for a fresh career",
+            "Then the donut scene carries a total of two and the vista scene carries a total of one",
+            "Then collecting one donut changes only the driver's collected count",
+        ],
+        || {
+            let mut spots = content();
+            let scenes = [FAMILY_DONUTS, FAMILY_VISTAS];
+            let profile = Profile::new(
+                false,
+                &[
+                    SceneKind::Noop,
+                    SceneKind::I32Property,
+                    SceneKind::I32Property,
+                ],
+            )
+            .unwrap();
+            let codec =
+                sublevel::Content::new(scenes.map(|s| (s, profile.clone())).to_vec()).unwrap();
+            for counter in &mut spots.content.counters {
+                counter.total = Some(Endpoint {
+                    scene_key: counter.endpoint.scene_key,
+                    serializer: 2,
+                });
+            }
+            let mut trees = scenes.map(|key| sublevel::genesis::Scene {
+                parent_key: None,
+                creation: sublevel::ordinary::creation(
+                    1,
+                    key,
+                    None,
+                    Serial::new(0).unwrap(),
+                    &sublevel::ordinary::unpopulated(&profile).unwrap(),
+                    &codec,
+                )
+                .unwrap(),
+            });
+            spots.set_scene_totals(&mut trees).unwrap();
+            let first = spots
+                .spots()
+                .iter()
+                .find(|s| s.family == Family::Donut)
+                .unwrap()
+                .key;
+            assert_eq!(spots.hud_values(first, &BTreeSet::new()), Some((false, 0)));
+            assert_eq!(
+                spots.hud_values(first, &BTreeSet::from([first])),
+                Some((true, 1))
+            );
+            for (scene, total) in trees.iter().zip([2, 1]) {
+                let wire = scene.creation.encode(&codec).unwrap();
+                let actual = sublevel::Creation::decode(wire.span(), &codec).unwrap();
+                assert_eq!(
+                    actual.creation.body.initial.unwrap(),
+                    [
+                        sublevel::Initial::Empty,
+                        sublevel::Initial::I32Property(None),
+                        sublevel::Initial::I32Property(Some(total)),
+                    ]
+                );
+            }
+        },
     );
 }
