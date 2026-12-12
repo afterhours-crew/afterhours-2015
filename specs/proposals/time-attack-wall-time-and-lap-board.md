@@ -60,3 +60,41 @@ Evidence (OBSERVED, official Amy Medium flow 9, tracking 6478; research scratch
     Then in that frame each changed slot names its racer and best lap, the lower slot first
     And a lap that changes no slot sends nothing
 ```
+
+## 3. The player's split and best lap on the result tracking (TAK-HUD-001)
+
+Reason: the server sent the board slots but never changed the tracking's own fields, so
+the in-race split (ahead or behind the fastest lap) and the personal best stayed empty.
+
+Evidence (OBSERVED, official Amy Medium flow 9, narrative `TimeAttack_014_NAR`, tracking
+6478, and flow 18, ordinary `TimeAttack_014`; research scratch `timeattack-map/check_splits.py`
+and `board-official{9,18}.json`, 0.037 s): every one of the 50 and 55 tracking state updates
+before the results is reproduced by this rule.
+
+- Each accepted crossing of the player carries the waypoint, the lap and the race clock in
+  seconds (the game mode's component 6 method 2). Elapsed = truncate((crossing s - lap start
+  s) x 1000) ms; the first lap starts at 0 s.
+- In the frame of each crossing the tracking's field 4 = elapsed at that waypoint in the
+  player's fastest completed lap - elapsed now. Before the first completed lap the
+  reference is 2^31 ms (first sample: 2147479522 at 4,126 ms).
+- A strictly faster completed lap replaces the reference before publishing, so its field 4
+  is 0, and fields 5 and 14 carry the lap (narrative 30516, 26929, 25976, 24934; ordinary
+  27758, 25999, 24903, 24823).
+- Fields 2 and 6 become 1 at the first completed lap (both captures are first places).
+- Ruled out: the previous lap as the reference (ordinary lap 5 waypoint 0 would give
+  +1,697 ms; the wire has -31).
+- Open: no official repeat of an unchanged value (the server sends only changed fields,
+  INFERRED from replication); the lower-place display; a lapless player.
+
+```gherkin
+  @TAK-HUD-001
+  Scenario: The time attack shows the split against the fastest lap and the personal best
+    Given the driver races a story or ordinary time attack
+    When the driver passes a checkpoint before completing a lap
+    Then in that frame the tracking's split is 2^31 ms less the time since the lap started
+    When the driver completes a first lap
+    Then in that frame the first-lap flags are 1, the best lap is that lap and the split is 0
+    When the driver later passes a checkpoint
+    Then the split is that checkpoint's time in the fastest completed lap less the time now
+    And a faster completed lap becomes the new best and the reference, with a split of 0
+```
