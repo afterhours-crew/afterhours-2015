@@ -525,6 +525,32 @@ async fn the_combined_objectives_timer_completion_carries_its_fork_member() {
     }
 }
 
+/// The activation of a completion-edge fork's objective sends nothing: the
+/// same objectives that make an activation-edge fork send its member
+/// (`a_counter_fork_sends_the_member_its_counter_chooses_on_activation`)
+/// leave the completion-edge fork undecided until the completion.
+// Spec: STY-B3D-009
+#[tokio::test]
+async fn a_completion_edge_fork_sends_nothing_on_its_objectives_activation() {
+    let mut c = Case::new();
+    let Ok(mut progression) = Arc::try_unwrap(progression()) else {
+        panic!("one owner")
+    };
+    progression.messages = Some(Arc::new(completion_messages(completion_fork(true))));
+    c.progression = Arc::new(progression);
+    c.listener.progression = Some(c.progression.clone());
+    c.listener.active_invitations.count_results(leg_steps(
+        &[completion_fork(true)],
+        FORK,
+        1,
+        false,
+    ));
+    for objective in [10, 20, RESULT, DELAY] {
+        c.commit(Action::Complete { objective }).await;
+    }
+    assert!(c.queued().is_empty());
+}
+
 // Executes: STY-B3D-009
 // Spec: STY-B3D-009 (partly: the installed fork, the counter rules and the session's timer completion; not a connected replay)
 #[test]
@@ -549,6 +575,7 @@ fn executes_sty_b3d_009() {
             leg_steps_count_only_their_own_objectives_legs();
             a_completion_edge_fork_is_decided_only_with_its_objectives_completion();
             the_combined_objectives_timer_completion_carries_its_fork_member();
+            a_completion_edge_fork_sends_nothing_on_its_objectives_activation();
             // Ordinary and Prestige races save no leg, so they never reach
             // `leg_steps` (`events/reporting.rs`).
             crate::progression::dual::tests::ordinary_and_prestige_variants_save_no_leg();

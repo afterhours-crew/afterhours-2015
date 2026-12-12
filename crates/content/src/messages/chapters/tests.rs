@@ -994,3 +994,39 @@ fn a_constant_is_an_input_free_int_or_an_unbound_interface_default() {
     prefab.fields.0[2].1 = Value::Array(vec![]);
     assert!(interface_constant(&mut unbound).is_err());
 }
+
+/// A fork on an objective's `Completed` edge (members without an objective
+/// attachment) counts only the legs of the two-result instance that
+/// completes that objective: the crew01 shape moved to the completion edge,
+/// whose counter is incremented by a reporter completing another objective,
+/// is refused; so is a detached pair whose CompareBool reads `IsActive`.
+#[test]
+fn a_completion_edge_fork_refuses_a_counter_of_another_objectives_result() {
+    let detached = |port: u32| {
+        let mut m = counter_fixture();
+        for sender in [3, 4] {
+            let attachment = edge(local(sender), ATTACHMENT, local(1), 0);
+            table(&mut m, "LinkConnections").retain(|l| *l != attachment);
+        }
+        let properties = table(&mut m, "PropertyConnections");
+        let at = properties
+            .iter()
+            .position(|e| *e == edge(local(1), ACTIVE, local(13), BOOL))
+            .unwrap();
+        properties[at] = edge(local(1), port, local(13), BOOL);
+        m
+    };
+    assert!(shape_error(compile_counter(
+        &mut detached(COMPLETED),
+        ["l", "h"]
+    )));
+    assert!(shape_error(compile_counter(
+        &mut detached(ACTIVE),
+        ["l", "h"]
+    )));
+    // The attached crew01 shape itself still compiles.
+    assert_eq!(
+        compile_counter(&mut counter_fixture(), ["l", "h"]).unwrap(),
+        crew01_fork()
+    );
+}
