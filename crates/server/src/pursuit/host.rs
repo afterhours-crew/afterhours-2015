@@ -108,8 +108,9 @@
 //!   car or no car. The token is weak: once the participant object is
 //!   deleted the update reads it null (0x14462d6f0) and step 3 does not
 //!   hold; the caller reports that deletion
-//!   ([`Host::participant_deleted`], PUR-ESC-023 proposal). The flag is kept for every cop the caller gives a pose for
-//!   (INFERRED: which cops the detector's map holds is not traced).
+//!   ([`Host::participant_deleted`], PUR-ESC-023 proposal). The flag is
+//!   kept for every cop the caller gives a pose for (INFERRED: which cops
+//!   the detector's map holds is not traced).
 //! - Re-spot (TRACED, police-r13 review and lane-sight: the cooldown
 //!   state's update 0x14466cfa0 (frame time in xmm1) to 0x14466d40a, per
 //!   cop 0x14466d640 tail-calling 0x14466d530; content `TargetSpot`). Each
