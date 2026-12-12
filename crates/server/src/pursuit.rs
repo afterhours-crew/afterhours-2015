@@ -122,7 +122,8 @@ pub enum Output {
 }
 
 /// An input the rules refuse in the current state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Refused {
     Range,
     Bound,

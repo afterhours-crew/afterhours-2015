@@ -403,6 +403,10 @@ impl Host {
     pub fn hidden(&self) -> f32 {
         self.hidden
     }
+    /// World time in seconds of the most recent committed host simulation frame.
+    pub(crate) fn last_frame(&self) -> Option<f64> {
+        self.frame_clock
+    }
     /// Whether the crash detector flagged this cop.
     pub fn crashed(&self, cop: u16) -> bool {
         self.crashes.crashed(cop)

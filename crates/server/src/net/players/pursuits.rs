@@ -1935,6 +1935,8 @@ impl PlayerListener {
         // The live pursuit's walk-driven tick (`Session::tick_walks`): its
         // frames, the client inputs given to it and the fines it decided.
         let mut given = 0;
+        // Report decisions only once the outbound changes for this pass commit.
+        let mut visibility_reports = Vec::new();
         // The host's update walks due by now (1/30 s, `scoring::walks_after`):
         // the client's inputs of each walk first (the host reads the
         // network before it updates its entities), then every racer's plb
@@ -2182,7 +2184,7 @@ impl PlayerListener {
             // updates, the re-spot's Spotted fine, the prompt and the
             // busting meter on the walk, police-r15 fix0). The fines leave
             // the tracked events.
-            if let Some((session, _, pursued)) = &mut lane.session {
+            if let Some((session, live, pursued)) = &mut lane.session {
                 let pursued = *pursued;
                 let time = step.map_or(now, |w| super::scoring::walk_ms(w) / 1000.0);
                 if let Some(walk) = step {
@@ -2218,9 +2220,14 @@ impl PlayerListener {
                 let frame = session
                     .tick_walks_in_passes(time, &walk_times, &client[given..], &fines, &mut limiter)
                     .map_err(|_| replication::Error::Shape)?;
-                for (n, taken) in frame.inputs.iter().enumerate() {
+                for (&(at, input), &taken) in client[given..].iter().zip(&frame.inputs) {
+                    if let Some(report) =
+                        diagnostics::VisibilityReport::from_input(pursued, live, at, input, taken)
+                    {
+                        visibility_reports.push(report);
+                    }
                     if let Err(refused) = taken {
-                        tracing::info!(?refused, input = ?client[given + n].1, "pursuit input refused");
+                        tracing::info!(?refused, ?input, "pursuit input refused");
                     }
                 }
                 for (fine, decided) in fines.iter().zip(&frame.fines) {
@@ -3103,7 +3110,7 @@ impl PlayerListener {
             return Ok(());
         }
         if out.records.is_empty() && out.calls.is_empty() && out.deleted.is_empty() {
-            lane.log_escape(now_ms);
+            lane.log_escape(now_ms, visibility_reports);
             self.pursuit = lane;
             self.queue_course_calls(course_calls);
             self.report_pursuit(finished);
@@ -3143,7 +3150,7 @@ impl PlayerListener {
             self.event_state = event;
         }
         self.players = players;
-        lane.log_escape(now_ms);
+        lane.log_escape(now_ms, visibility_reports);
         self.pursuit = lane;
         self.queue_course_calls(course_calls);
         self.queue_entries(entries);
