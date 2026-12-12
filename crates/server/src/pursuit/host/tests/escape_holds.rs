@@ -201,6 +201,37 @@ fn a_car_less_cop_reporting_sight_does_not_respot() {
     assert_eq!(at(&out, |o| *o == Output::CooldownAborted), vec![2.0]);
 }
 
+/// TRACED (lane escape, 0x14466d6d7 -> 0x14466d802 with closeness 0): a cop
+/// that saw the racer from far off (111 m, closeness 0.1: 2.75 s needed)
+/// for 1.5 s and then loses its car keeps reporting sight. Its record now
+/// needs the full MaxSpottedTime (closeness 0) while its time falls, so the
+/// time it already has never re-spots and the racer escapes. Read as close
+/// (closeness 1: MinSpottedTime 0.5 s), the same time would re-spot at once.
+// Proposal: specs/proposals/pursuit-lost-sight-cops-without-a-car.md PUR-SPOT-018
+// Spec: PUR-SPOT-003
+// Spec: PUR-SPOT-004
+#[test]
+fn a_cop_losing_its_car_mid_sighting_does_not_respot_on_its_time() {
+    let mut h = host(free_roam(), &[]);
+    h.list(1).unwrap();
+    h.pursuit_mut()
+        .activate(0.2, Activation::NoSurrender)
+        .unwrap();
+    h.pursuit_mut().lost_sight(1.0).unwrap();
+    chase(&mut h, &[], &[(1, 111.0)]);
+    step_frames(&mut h, 1.5, false);
+    h.report(1.55, Report::CopSees(1)).unwrap();
+    let out = step_frames(&mut h, 3.0, false);
+    assert!(at(&out, |o| *o == Output::CooldownAborted).is_empty());
+    chase(&mut h, &[], &[]);
+    let out = step_frames(&mut h, 120.0, false);
+    assert!(
+        at(&out, |o| *o == Output::CooldownAborted).is_empty(),
+        "{out:?}"
+    );
+    assert_eq!(evaded(&out).len(), 1);
+}
+
 /// TRACED (methods 2 and 3 change only a listed cop, 0x144634230 and
 /// 0x144630e30): a report naming a cop the host does not list changes
 /// nothing. A racer whose listed cop lost him cools down although the
