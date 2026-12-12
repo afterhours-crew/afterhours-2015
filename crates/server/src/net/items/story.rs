@@ -1009,7 +1009,7 @@ impl Profile {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::net) mod tests {
     use super::*;
     /// One claimable starter car, definition `[9; 16]`.
     fn car_catalog() -> Arc<InventoryCatalog> {
@@ -1311,7 +1311,7 @@ mod tests {
     /// offer (82/98 bytes there), and its `unlockmessage` follows from a
     /// durable intent committed with the completion.
     #[tokio::test]
-    async fn a_story_completion_offers_its_part_with_its_message_intent_once() {
+    pub(in crate::net) async fn a_story_completion_offers_its_part_with_its_message_intent_once() {
         let (repository, account, _) = crate::progression::tests::local();
         let repository = Arc::new(repository);
         let (service, catalog) = story_service(repository.clone());

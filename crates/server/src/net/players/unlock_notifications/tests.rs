@@ -500,7 +500,8 @@ async fn offer_with(
 /// the part's `unlockmessage` follows its delay. Driven through the
 /// connection's Items exchanges.
 #[tokio::test]
-async fn a_completion_announces_its_state_before_its_offer_and_the_part_message_follows() {
+pub(in crate::net::players) async fn a_completion_announces_its_state_before_its_offer_and_the_part_message_follows()
+ {
     let mut f = offer(30).await;
     let before = f.generation();
     let request = f.request(30);

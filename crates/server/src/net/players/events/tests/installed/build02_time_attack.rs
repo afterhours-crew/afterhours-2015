@@ -848,3 +848,112 @@ fn the_build02_time_attack_tracking_publishes_the_official_splits_and_best_laps_
         eprintln!("{id}: {published} tracking state updates, all official");
     }
 }
+
+/// The DRAFT time attack feature (`specs/events/time-attack.feature`).
+const FEATURE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../specs/events/time-attack.feature"
+));
+
+/// The installed tests above return early without a game directory; a
+/// scenario binding must fail instead.
+fn require_installation() {
+    assert!(
+        nfs_content::installed_fixture::game_dir().is_some(),
+        "requires AFTERHOURS_GAME_DIR"
+    );
+}
+
+// Executes: EVT-TAK-001
+// Spec: EVT-TAK-001
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_evt_tak_001() {
+    crate::feature_steps::example(
+        FEATURE,
+        "EVT-TAK-001",
+        &[
+            "Given the installation holds the story time attack of Amy's Build 02 and its ordinary version",
+            "When the server prepares the events it offers",
+            "Then both time attacks are offered with a start prompt as time attacks",
+            "Then the story version and the ordinary version keep separate event records",
+        ],
+        || {
+            require_installation();
+            // Both variants select, prepare as the time-attack family with
+            // their own records (2089716292 and 3837778086), and the story
+            // one is build02's `Obj01b Circuit Race` event.
+            crate::event_logic::installed_tests::the_build02_time_attack_014_variants_prepare_as_the_timed_family_with_their_own_records();
+            crate::event_logic::tests::the_build02_time_attack_family_follows_its_official_creations();
+            // Each variant's start area is entered from its start volume
+            // under its own record and races to its timer.
+            a_build02_time_attack_lapless_human_places_after_lapped_opponents_and_the_ordinary_variant_is_timed_too();
+        },
+    );
+}
+
+// Executes: EVT-TAK-002
+// Spec: EVT-TAK-002
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_evt_tak_002() {
+    crate::feature_steps::example(
+        FEATURE,
+        "EVT-TAK-002",
+        &[
+            "Given the driver has started a time attack whose EventTime is 180 seconds",
+            "Given the driver keeps passing checkpoints over several laps",
+            "When 180 seconds have passed since the countdown frame that created the result tracking",
+            "Then in that frame the server ends the time attack and presents its results and awards",
+            "Then driving all declared laps before then does not end it early",
+            "Then a driver who passes no checkpoint for the authored 80 seconds leaves the time attack as not finished",
+        ],
+        || {
+            require_installation();
+            {
+                // The authored progress deadline the DNF test drives to.
+                let mut installed = installed().expect("requires the installed time attacks");
+                let prepared = installed.prepare(&[STORY, ORDINARY]);
+                assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+                for id in [STORY, ORDINARY] {
+                    let content = touge_content(&prepared, id);
+                    assert_eq!(content.event().dnf_timeout, 80., "{id}");
+                    assert_eq!(content.event().game_mode.event_time, Some(180.), "{id}");
+                }
+            }
+            crate::event_logic::tests::the_build02_time_attack_family_follows_its_official_creations();
+            the_build02_story_time_attack_tracks_laps_and_presents_results_at_its_180_s_timer();
+            a_build02_time_attack_without_progress_for_80_s_ends_as_a_dnf();
+        },
+    );
+}
+
+// Executes: EVT-TAK-003
+// Spec: EVT-TAK-003
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_evt_tak_003() {
+    crate::feature_steps::example(
+        FEATURE,
+        "EVT-TAK-003",
+        &[
+            "Given the driver and the opponents have each driven laps of a time attack",
+            "When its timer runs out",
+            "Then the driver with the fastest completed lap places first",
+            "Then a driver who completed no lap places after every driver who did",
+            "Then the payout follows the placement tiers of the time attack's reward channel",
+        ],
+        || {
+            require_installation();
+            // The fastest lap (20 s against 45 s) places first and is paid
+            // the first tier (7,000 cash, 18,000 REP) at the timer.
+            the_build02_story_time_attack_tracks_laps_and_presents_results_at_its_180_s_timer();
+            // A lapless human places after every lapped opponent, in both
+            // variants, and the results present that place's tier cash.
+            a_build02_time_attack_lapless_human_places_after_lapped_opponents_and_the_ordinary_variant_is_timed_too();
+            // The tiers come from `gameplay/timeattackrewards` and the REP
+            // channel, the first being the start area's offer.
+            crate::event_logic::installed_tests::the_build02_time_attack_014_variants_prepare_as_the_timed_family_with_their_own_records();
+        },
+    );
+}

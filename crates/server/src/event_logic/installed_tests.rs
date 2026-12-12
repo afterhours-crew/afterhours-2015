@@ -1027,7 +1027,8 @@ fn the_cinematic_intros_hold_their_scripted_inputs_on_their_timelines() {
 /// time trial stays the time-trial family (the control).
 // Spec: EVT-TAK-001
 #[test]
-fn the_build02_time_attack_014_variants_prepare_as_the_timed_family_with_their_own_records() {
+pub(crate) fn the_build02_time_attack_014_variants_prepare_as_the_timed_family_with_their_own_records()
+ {
     let Some(mut installed) = installed() else {
         return;
     };

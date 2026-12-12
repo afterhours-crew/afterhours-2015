@@ -270,7 +270,7 @@ impl Active {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use nfs_world::{logic::EntityRef, scoring::event_sync::Binding};
     fn fixture() -> (Players, Content, Owner, Owner) {
@@ -499,7 +499,7 @@ mod tests {
     // Spec: STY-GVD-001 (partly: both installed chapters attach with their own field, completion and end)
     // Spec: STY-GVD-002 (partly: the installed end each chapter's sequence stops on)
     #[test]
-    fn installed_build01_and_build02_garage_composites_attach_together() {
+    pub(crate) fn installed_build01_and_build02_garage_composites_attach_together() {
         let Some(dir) = nfs_content::installed_fixture::game_dir() else {
             return;
         };
@@ -571,6 +571,47 @@ mod tests {
             [
                 (2_487_719_897_360_022_866, 150),
                 (0x2110_a3db_8e7a_aeae, 169)
+            ]
+        );
+    }
+
+    /// Installed content (gated on `AFTERHOURS_GAME_DIR`; skipped without
+    /// it): each chapter-end garage video's fallback, read from its
+    /// installed sequence timing, is 300 s (DRAFT STY-GVD-002: kept only for
+    /// a game that never reports the end).
+    // Spec: STY-GVD-002 (partly: the installed 300 s fallback)
+    #[test]
+    pub(crate) fn installed_garage_videos_fall_back_after_300_s() {
+        let Some(dir) = nfs_content::installed_fixture::game_dir() else {
+            return;
+        };
+        let mut index =
+            AssetIndex::open(std::path::Path::new(&dir), &nfs_content::Options::default()).unwrap();
+        let parent = Asset {
+            bundle: 4,
+            type_id: 8,
+            local_index: 0,
+        };
+        let mut fallbacks = vec![];
+        for capability in crate::messages::OUT_DRIVING_COMPOSITES {
+            let content =
+                Content::prepare_in(&mut index, parent, capability, composite::Root::Main).unwrap();
+            fallbacks.push((
+                content.data.sequence.blueprint.clone(),
+                content.fallback_seconds,
+            ));
+        }
+        assert_eq!(
+            fallbacks,
+            [
+                (
+                    "cinematics/build02statedemogaragecompositestatesequence".to_owned(),
+                    300.
+                ),
+                (
+                    "cinematics/build03statedemogaragecompositestatesequence".to_owned(),
+                    300.
+                ),
             ]
         );
     }
