@@ -26,6 +26,12 @@
 //!   the chapter's 1 s world-time Delay #27, whose output completes the
 //!   objective (#48).
 //!
+//! - the instance's property output -766449792 (prefab And #7: `Enabled`
+//!   AND either persister's `value > 0`) is the only input of one
+//!   unrestricted unique sender's `SendMessage` (chapter #66,
+//!   `build_03_obj03_pho_feedback01_01`, flat 116), sent once when the first
+//!   leg is saved while the gate is open.
+//!
 //! So each leg's reported result, while the objective's gate is open, saves
 //! that leg's integer; the objective completes 1 s after both are saved, in
 //! either order. The reader pins the prefab by name and checks the chapter
@@ -57,6 +63,10 @@ const LEGS: [(u32, u32, u32, u32); 2] = [
         (-1_089_253_806i32) as u32,
     ),
 ];
+/// The instance's property output: `Enabled` AND either leg saved.
+const ANY_SAVED: u32 = (-766_449_792i32) as u32;
+/// A unique sender's `SendMessage` input.
+const SEND: u32 = 1_037_321_618;
 /// The completion delay's bound: the installed one is 1 s.
 const MAX_DELAY_SECONDS: f32 = 10.;
 
@@ -77,6 +87,10 @@ pub struct DualCompletion {
     pub enabled: Condition,
     pub legs: [DualLeg; 2],
     pub delay: Duration,
+    /// The message sent once either leg is saved while `enabled` holds, as
+    /// (hash, manager serializer): the unique sender whose `SendMessage` is
+    /// the instance's [`ANY_SAVED`] output.
+    pub saved_message: (u32, usize),
 }
 
 impl AssetIndex {
@@ -209,10 +223,39 @@ fn read<S: Source>(
     if !enabled.facts().any(|f| f == Fact::Active(objective)) {
         return Err(bad("dual result does not depend on its activation"));
     }
+    // The one sender whose only input is the instance's "either leg saved".
+    let mut saved_message = None;
+    for node in context
+        .nodes
+        .iter()
+        .filter(|n| n.object.class == "UniqueMessageSenderEntityData")
+    {
+        let sources = graph.property_sources(&node.site, SEND)?;
+        if !sources
+            .iter()
+            .any(|s| s.site == instance && s.port == ANY_SAVED)
+        {
+            continue;
+        }
+        if sources.len() != 1
+            || graph.input_ports(&node.site)? != [SEND]
+            || super::event_inputs(graph, &node.site)? != 0
+            || saved_message.is_some()
+        {
+            return Err(bad("unsupported dual result saved-leg sender"));
+        }
+        saved_message = Some(super::feedback_sender(
+            graph,
+            node,
+            &context.world,
+            &context.managers,
+        )?);
+    }
     Ok(DualCompletion {
         objective,
         enabled,
         legs: [first, second],
         delay: Duration::from_secs_f32(*seconds),
+        saved_message: saved_message.ok_or_else(|| bad("dual result saved-leg sender missing"))?,
     })
 }

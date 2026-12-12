@@ -290,7 +290,11 @@ impl PlayerListener {
             let announcement = match request.action {
                 Action::UnlockMessage { .. } => None,
                 Action::Message { hash, manager }
-                | Action::CompleteWithFeedback { hash, manager, .. } => Some((manager, vec![hash])),
+                | Action::CompleteWithFeedback { hash, manager, .. }
+                | Action::SaveLeg {
+                    saved_message: Some((hash, manager)),
+                    ..
+                } => Some((manager, vec![hash])),
                 // A donor car's message, committed with its part: the donor
                 // senders use the underground manager (channel link 0xf54f2db0).
                 Action::Collect { key } => request

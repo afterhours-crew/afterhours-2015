@@ -49,4 +49,22 @@ Feature: Build 03's combined Sprint 037 and Touge 010 objective and the Build 03
     When Build 03's garage movie is completed
     Then ten seconds later Amy's Build 04 invitation 681 is sent
 
-  # Not covered yet (lane dualrace, awaiting a later lane): the session writing each leg's saved value with the race's result, the 1 s completion timer at run time, feedback 116 after Sprint 037, feedback 936 after the combined objective, the 830-credit ignition offer and its part message.
+  # Evidence [OBSERVED]: installed game content, missionchapters/build03: unique sender #66 (build_03_obj03_pho_feedback01_01, flat 116, unrestricted) has the persisterdualevent instance's output -766449792 as its only SendMessage input; inside the prefab that output is And #7 of the instance's Enabled and an Or of the two persisters' positive values. [OBSERVED] Official Amy Medium flow 21 (r37 build03-lane dual-drive.json): 116 added in the narrative Sprint 037's wall result frame (row 1899498); the same capture's main progression ghost turns off only field 180 in that result packet (STY-B3M-002). [CONSTRUCTED] A project rule: the saved value is written in its own story transaction, retried without effect.
+  @STY-B3D-007
+  Scenario: Each saved leg is durable and the first one sends Amy's feedback 116
+    Given the driver has read Amy's invitation to Sprint 037 and Touge 010 and the combined objective is active
+    When the driver finishes the narrative Sprint 037 or the narrative Touge 010 and the server saves that leg
+    Then the server stores that leg's saved value 1 in its own story transaction, together with Amy's feedback 116 when the driver does not have it yet
+    And the game learns of the save only through that race's switch turning off
+    And the other leg, saved later, stores its own value and does not send 116 again
+    And nothing is stored when the combined objective is no longer active
+
+  # Evidence [OBSERVED]: installed game content, the persisterdualevent prefab: CompareBool #12 on the And of both persisters' positive values starts the chapter's 1 s world-time Delay #27, whose output completes the combined objective. [OBSERVED] Official telemetry: the Touge 010 result at 4432 s, the combined objective at 4433 s. [INFERRED] The reverse order follows from the authored And; no capture played it.
+  @STY-B3D-008
+  Scenario: The session completes the combined objective one second after the second saved leg
+    Given the driver's session has the combined objective active
+    When the second leg's save is committed, in either order
+    Then the server completes the combined objective one second of world time later
+    And with only one leg saved the combined objective is never completed
+
+  # Not covered yet (lane dualrace2): feedback 936 (build_03_obj03_pho_feedback02_01, chapter sender #67) is the at-or-above member of a messagefork_aboveorbelow (#9) decided on the combined objective's completion edge, whose Current counts first places reported by either leg (ScoreResultFilter #54, Score 1, on both reporters' result links, into server Int #41) and whose other member (#61) shares restrictor #46; the server's counter-fork reader supports only activation edges and direct reporters, so 936 is not sent. The 830-credit ignition offer and its part message follow from the completion through the existing story-unlock path (prepared item content: the combined objective unlocks IgnitionItemData bd766d43..., buy 830, sell 539; delivery part id 0x24970874).

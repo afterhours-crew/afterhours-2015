@@ -35,6 +35,7 @@ const OPERATION_MASK: u64 = crate::batch_ids::STORY_OPERATION_LIMIT - 1;
 pub mod editing;
 pub mod rewards;
 pub mod unlocks;
+pub mod values;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Checkpoint {

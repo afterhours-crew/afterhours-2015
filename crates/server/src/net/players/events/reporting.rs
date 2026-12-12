@@ -149,6 +149,65 @@ impl PlayerListener {
                 loaded,
             ));
         }
+        // A two-result objective's race leg (`progression::dual`): the
+        // reported result of a narrative leg, while the objective's gate is
+        // open, saves that leg's integer, with the rule's "either leg saved"
+        // message (Build 03 flat 116). OBSERVED official Amy Medium flow 21:
+        // 116 was added in the narrative Sprint 037's wall result frame; the
+        // game sees the save only as the race switch turning off (maps309,
+        // STY-B3M-002), sent with the commit's synced bools.
+        if let (Some(progression), Some(loaded), Some(_)) =
+            (&self.progression, self.persistent.as_deref(), position)
+            && !progression.dual_results.is_empty()
+        {
+            match progression.saved_leg(content.played(), &content.event().categories, loaded) {
+                Ok(Some(leg)) => {
+                    let saved_message = progression
+                        .dual_results
+                        .iter()
+                        .find(|r| r.objective == leg.objective)
+                        .and_then(|r| {
+                            let manager =
+                                progression.messages.as_ref()?.manager(r.saved_message.1)?;
+                            Some((r.saved_message.0, manager))
+                        });
+                    if saved_message.is_none() {
+                        tracing::warn!(
+                            participant,
+                            objective = leg.objective,
+                            "two-result leg message has no manager; the leg is saved alone"
+                        );
+                    }
+                    tracing::info!(
+                        participant,
+                        objective = leg.objective,
+                        integer = leg.integer,
+                        "owned event result saves a race leg"
+                    );
+                    out.story.push(Request {
+                        participant,
+                        player_index: players
+                            .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
+                            .map(u32::from)
+                            .ok_or(replication::Error::UnknownObject)?,
+                        progression: progression.clone(),
+                        action: Action::SaveLeg {
+                            objective: leg.objective,
+                            integer: leg.integer,
+                            saved_message,
+                        },
+                    });
+                }
+                Ok(None) => {}
+                // A narrative leg finished with the gate closed (objective
+                // done or invitation unread) saves nothing.
+                Err(error) => tracing::warn!(
+                    participant,
+                    ?error,
+                    "narrative race leg reported with its gate closed; nothing saved"
+                ),
+            }
+        }
         if let Some(story) = &race.story {
             let objective = story.objective;
             // A single winning result message rides the completion

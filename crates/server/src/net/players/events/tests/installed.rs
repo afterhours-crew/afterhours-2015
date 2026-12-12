@@ -3018,6 +3018,7 @@ mod build02_lull;
 mod build02_session;
 mod build02_time_attack;
 mod build02_time_trial;
+mod build03_dual_race;
 mod build03_gymkhana;
 mod busted_in_event;
 mod completion_fires;

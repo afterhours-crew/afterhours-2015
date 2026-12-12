@@ -59,6 +59,9 @@ pub const STORY_UNLOCK_RECONCILE: u64 = 5 << 47;
 /// table (`speedwall::records::fold_corner_walls`). It sits between the
 /// story unlock reconcile and the collectibles.
 pub const SPEEDWALL_CORNER_FOLD: u64 = 6 << 47;
+/// Saved story integers (`story::values`: a race leg's persister). It sits
+/// between the speed-wall corner fold and the collectibles.
+pub const STORY_VALUES: u64 = 7 << 47;
 /// Reserved: collected spots (collectibles lane).
 pub const COLLECTIBLES: u64 = 1 << 50;
 /// Driving distance statistic.
@@ -91,13 +94,14 @@ pub const STORY_OPERATIONS: u64 = 3 << 60;
 pub const SESSION_CREDITS: u64 = 1 << 63;
 
 /// Every generation-keyed namespace, for the registry's own checks.
-pub const GENERATION_KEYED: [(&str, u64); 19] = [
+pub const GENERATION_KEYED: [(&str, u64); 20] = [
     ("event screenshot", EVENT_SCREENSHOT),
     ("narrative fold", NARRATIVE_FOLD),
     ("activities", ACTIVITIES),
     ("claim", CLAIM),
     ("story unlock reconcile", STORY_UNLOCK_RECONCILE),
     ("speed-wall corner fold", SPEEDWALL_CORNER_FOLD),
+    ("story values", STORY_VALUES),
     ("collectibles", COLLECTIBLES),
     ("driving distance", DRIVING_DISTANCE),
     ("map points", MAP_POINTS),
@@ -209,6 +213,16 @@ mod tests {
         assert_eq!(
             keyed(ACTIVITIES, GENERATION_LIMIT - 1).map(|id| id + 1),
             Some(CLAIM)
+        );
+        // Story values fill the gap between the corner fold and the
+        // collectibles.
+        assert_eq!(
+            keyed(SPEEDWALL_CORNER_FOLD, GENERATION_LIMIT - 1).map(|id| id + 1),
+            Some(STORY_VALUES)
+        );
+        assert_eq!(
+            keyed(STORY_VALUES, GENERATION_LIMIT - 1).map(|id| id + 1),
+            Some(COLLECTIBLES)
         );
         let base = session_base(1_793_229_486_171_947);
         assert!((SESSION_CREDITS..FRESH_ACCOUNT_INITIAL).contains(&base));

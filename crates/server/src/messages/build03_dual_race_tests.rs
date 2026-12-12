@@ -25,6 +25,8 @@ use std::{collections::BTreeSet, path::Path, time::Duration};
 /// integers the race switches 180 and 179 read, STY-B3M-002).
 const SPRINT_LEG: u64 = 2_666_297_009_429_021_494;
 const TOUGE_LEG: u64 = 2_746_631_829_308_092_467;
+/// Feedback 116's hash (`build_03_obj03_pho_feedback01_01`).
+const FEEDBACK_116: u32 = 869_875_406;
 /// Invitation 309's hash (flat 309).
 const INVITATION_309: u32 = 20_158_078;
 
@@ -65,7 +67,12 @@ pub(crate) fn installed_combined_objective_reads_two_narrative_legs() {
     let Some(mut index) = open() else {
         return;
     };
-    let rules = index.dual_results(&BTreeSet::from([OBJ03])).unwrap();
+    // The startup's own selection (`cli`: a reader failure refuses the
+    // start, so the installed content must always parse).
+    assert_eq!(DUAL_RESULTS, [OBJ03]);
+    let rules = index
+        .dual_results(&DUAL_RESULTS.iter().copied().collect())
+        .unwrap();
     let [rule] = rules.as_slice() else {
         panic!("{rules:?}");
     };
@@ -87,6 +94,19 @@ pub(crate) fn installed_combined_objective_reads_two_narrative_legs() {
             }
         )),
         "{facts:?}"
+    );
+    // The "either leg saved" sender is chapter #66's flat 116, on the
+    // manager of invitation 309 (Amy's phone).
+    let manager_309 = facts.iter().find_map(|f| match f {
+        Fact::MessageRead {
+            hash: INVITATION_309,
+            manager,
+        } => Some(*manager),
+        _ => None,
+    });
+    assert_eq!(
+        Some(rule.saved_message),
+        manager_309.map(|m| (FEEDBACK_116, m))
     );
     // Only the narrative variants hold a leg's categories, each its own:
     // the ordinary events and Prestige Touge hold neither.
@@ -220,7 +240,7 @@ fn build03_dual_race() -> &'static str {
 }
 
 // Executes: STY-B3D-001
-// Spec: STY-B3D-001 (partly: the leg the server selects; the session does not write it yet)
+// Spec: STY-B3D-001 (partly: the leg the server selects; the session's queueing and the worker's write are STY-B3D-007)
 #[test]
 fn executes_sty_b3d_001() {
     crate::feature_steps::example(
@@ -239,7 +259,7 @@ fn executes_sty_b3d_001() {
 }
 
 // Executes: STY-B3D-002
-// Spec: STY-B3D-002 (partly: due from the saved state; the session's 1 s timer is not built)
+// Spec: STY-B3D-002 (partly: due from the saved state; the session's 1 s timer is STY-B3D-008)
 #[test]
 fn executes_sty_b3d_002() {
     crate::feature_steps::example(
