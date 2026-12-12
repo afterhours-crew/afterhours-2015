@@ -146,3 +146,18 @@ starting `+0x1b0` at 1, getter 0x1433ca9f0, tick 0x144615d20, add 0x1446018c0.
 3. The siren's audio and lights on the Windows client: the client's on/off handlers fire the
    component's output events (above); the linked sound and light entities were not traced. A
    live check is still needed.
+4. Review (2026-12-12, independent re-scan of every vehicle Siren update in the outlaw-drag
+   `world.json`, 203 records on 119 cars; matches 2259 row 41887 at 832.583 `[Some(true), None]`
+   without pulse in the `[36]` datagram, and the eight creations with flag 0):
+   - Car 3576's add record at 995.184 is `[Some(true), None], trigger: true`: flag 0 together with a
+     pulse. The rule's late add sends flag 0 without a pulse; the pulse is the separate mask 4
+     (the replay sends no pulse at a chase goal either, above). Not modelled.
+   - The drop rule is INFERRED, not traced: the removal 0x144609cd0 (setSiren false at
+     0x144609dd0) has no direct call or stored pointer in the overlay (RAN `xref.py`), and car
+     2064's off at 793.784 is 0.296 s before mode 2091's deletion (794.080), so it does not tell a
+     ChaseInterface drop from the mode's end. Our server sends no off when a pursuit ends while
+     its cars stay.
+   - Five bundle-177 cars of participant 78 / actor 117 (no chase goal) get `[Some(false), None]`
+     about every 100 ms for most of their lifetime: 3266 40 records (954.680 to 958.581), 3326 31
+     (965.581 to 968.580), 3210 3, 3180 1, 4525 1. This fits a per-tick caller of turnOffSirens
+     (0x1446162c5 in 0x1446161a0, INFERRED); it is not modelled and does not switch a siren on.
