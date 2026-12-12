@@ -1932,6 +1932,22 @@ impl PlayerListener {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        // A spotter whose participant object the server deleted (a stowed or
+        // retired cop's `remove_car`, any other participant deletion) reads
+        // null on the official host (weak token, TRACED 0x14462d6f0,
+        // proposal PUR-ESC-023), and the client sends no null for it. A
+        // departed cop keeps its participant, so it stays named until the
+        // client clears it. Object ids are never reused in a world.
+        if let Some((session, ..)) = lane.session.as_mut()
+            && let Some(spotter) = session.host().spotter()
+            && players.objects().get(spotter).is_none()
+            && session.participant_deleted(spotter)
+        {
+            tracing::info!(
+                spotter,
+                "pursuit spotter cleared: its participant was deleted"
+            );
+        }
         // The live pursuit's walk-driven tick (`Session::tick_walks`): its
         // frames, the client inputs given to it and the fines it decided.
         let mut given = 0;

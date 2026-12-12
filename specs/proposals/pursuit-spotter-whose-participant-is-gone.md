@@ -3,8 +3,17 @@
 Proposed for the owner's approval as one addition to the DRAFT
 `specs/police/pursuit-sight-escape-cooldown.feature`: PUR-ESC-023 after PUR-ESC-009. The draft
 file is unchanged. Written by round 37, lane escape2 (#409, owner Windows session cd24f46c: a
-Speeding pursuit stayed Active for 256 s and never cooled down). The server is NOT changed by
-this lane; the scenario below is a gap the server has today. No test cites it yet.
+Speeding pursuit stayed Active for 256 s and never cooled down). Lane escape2 did not change
+the server.
+
+Status: IMPLEMENTED on branch `feature/lane-esc023-20261212` (round 37, lane esc023) under the
+owner's standing direction of 2026-12-12 for changes that match traced official behaviour. NOT
+approved: no approval stamp, the draft feature file is unchanged, and this proposal stays the
+record. The world loop's pursuit pass clears the spotter when the world no longer has the named
+participant's object (`net/players/pursuits.rs`, `Host::participant_deleted`); a departure keeps
+the participant and the spotter. Tests (not citing the ID, which no feature file has yet):
+`net::players::pursuits::tests::spotter_gone` (the deletion, a living spotter, a car-only
+departure held until the client's null).
 
 Labels: TRACED (client image address, e1280 flat image, radare2 6.2.0, `-m 0x140000000`),
 OBSERVED (capture or fixture), READ (file), INFERRED.

@@ -2973,6 +2973,7 @@ mod race_arrest;
 mod road_sighting;
 mod searchlight;
 mod siren;
+mod spotter_gone;
 
 mod late_start;
 mod opening_publication;
