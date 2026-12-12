@@ -593,6 +593,7 @@ fn installed_build02_time_trial_needs_its_result_and_the_target_speed() {
     let length = |v: [f32; 3]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
     assert!(!gate.reached(67.031_25), "codec-rounded 67.056");
     assert!(!gate.reached(0.));
+    assert!(gate.reached(gate.threshold()), "A>=B: equal passes");
     assert!(gate.reached(67.0625));
     assert!(gate.reached(length([-15.593_75, 5.25, -65.093_75])));
 }

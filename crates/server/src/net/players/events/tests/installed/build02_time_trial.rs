@@ -213,6 +213,41 @@ fn the_narrative_time_trial_completes_only_at_the_target_speed_on_the_wire() {
     }
 }
 
+/// The race keeps its highest sampled wire speed: a car that reached the
+/// target speed and then slowed before the finish still holds it (the
+/// installed CompareFloat #84 `A>=B` fires into EventAndGate #103 when the
+/// speed crosses, and only leaving the context resets the gate). Speed
+/// reported before the racing phase does not count (DRAFT `STY-B02-008`
+/// evidence, INFERRED window). CONSTRUCTED: the phase is set to racing by
+/// hand after the intro, and the samples are taken directly.
+// Spec: STY-B02-008
+#[test]
+fn the_race_keeps_its_highest_wire_speed_from_the_racing_phase_only() {
+    let Some(t) = trial() else {
+        return;
+    };
+    let (mut h, _, now, _, _) = drive_to_intro_end(&t.world, Arc::new(t.story.clone()));
+    let fast = report_velocity(&mut h, [-15.593_75, 5.25, -65.093_75], now);
+    let fast = fast.iter().map(|v| v * v).sum::<f32>().sqrt();
+    h.listener.sample_event_speeds(now);
+    assert_ne!(h.race().phase, Phase::Racing);
+    assert_eq!(h.race().top_speed, None, "no speed before the racing phase");
+    let participant = h.participant;
+    h.listener
+        .event_state
+        .entries
+        .get_mut(&participant)
+        .and_then(|e| e.race.as_mut())
+        .unwrap()
+        .phase = Phase::Racing;
+    h.listener.sample_event_speeds(now + 50);
+    assert_eq!(h.race().top_speed, Some(fast));
+    report_velocity(&mut h, [25., 0., 0.], now + 100);
+    h.listener.sample_event_speeds(now + 100);
+    assert_eq!(h.race().top_speed, Some(fast), "the highest speed is kept");
+    assert!(t.rule.speed.as_ref().unwrap().reached(fast));
+}
+
 /// A slow run (the car never near the target speed, the course slower than
 /// its target) leaves the objective active.
 // Spec: STY-B02-008
