@@ -571,6 +571,7 @@ fn executes_sty_b3d_009() {
         ],
         || {
             crate::messages::build03_dual_race_tests::installed_build03_completion_fork_reads_936_and_its_badresult();
+            crate::messages::build03_dual_race_tests::installed_badresult_446_is_sent_only_by_the_build03_completion_fork();
             a_completion_edge_fork_reads_the_completing_legs_first_place();
             leg_steps_count_only_their_own_objectives_legs();
             a_completion_edge_fork_is_decided_only_with_its_objectives_completion();

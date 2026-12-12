@@ -485,3 +485,83 @@ pub(crate) fn installed_build03_completion_fork_reads_936_and_its_badresult() {
         .unwrap();
     assert_eq!(rules[0].objective, fork.counter.objective);
 }
+
+/// Does a player who already holds the below member still get 936 for a
+/// first place? The completion fork sends nothing once a member of its
+/// restrictor group (#46: #61 below, #67 936) is stored
+/// (`counter_fork::at_completion`, `held`). The below member is the
+/// Build 01 asset `build_01_obj03_pho_feedback02_badresult_01` (flat 446),
+/// so a Build 01 delivery of it would suppress 936. READ (lane post309b,
+/// every installed EBX partition's import table, 87,884 assets,
+/// `r37/post309b-lane/senders-446-936.json`): only
+/// `missionchapters/build03` imports 446 or 936 besides the message
+/// catalogs (`gameplay/messages/genesismessages`,
+/// `gameplay_networkregistry_win32`); no Build 01 graph sends 446. The
+/// session's assembled content agrees: 446 is a member of this fork's
+/// group and of no other sender, threshold, restrictor, counter, reminder,
+/// latch, won-feedback or result fork. So 446 can only be held because
+/// this fork already chose it (restrictor: one member, never two), and a
+/// first place always gets 936. Decision: keep the held check.
+// Spec: STY-B3D-009
+#[test]
+pub(crate) fn installed_badresult_446_is_sent_only_by_the_build03_completion_fork() {
+    let Some(mut index) = open() else {
+        return;
+    };
+    let chapters = index.chapter_messages(&CHAPTER_SELECTION).unwrap();
+    let [fork] = chapters
+        .counters
+        .iter()
+        .filter(|f| f.objective == OBJ03)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("{:?}", chapters.counters)
+    };
+    let below = fork.below;
+    let content = Content::prepare(&mut index)
+        .unwrap()
+        .with_chapters(chapters.clone())
+        .unwrap();
+    assert_eq!(content.catalog.by_hash(below).unwrap().flat, 446);
+    // Every decimal number in a Debug rendering, as whole tokens.
+    let names = |text: String| -> Vec<u32> {
+        text.split(|c: char| !c.is_ascii_digit())
+            .filter_map(|t| t.parse().ok())
+            .collect()
+    };
+    let others = format!(
+        "{:?}",
+        (
+            &content.licensed,
+            &content.active,
+            &content.power,
+            &content.result,
+            &content.unlocks,
+            &content.reminders,
+            &content.out_driving,
+            &content.result_latches,
+            &content.won_feedback,
+            &content.result_forks,
+        )
+    );
+    assert!(!names(others).contains(&below), "446 has another sender");
+    let mut chapter_lists = content.chapters.clone();
+    let own = chapter_lists
+        .counters
+        .iter()
+        .position(|f| f.objective == OBJ03)
+        .unwrap();
+    chapter_lists.counters.remove(own);
+    assert!(
+        !names(format!("{chapter_lists:?}")).contains(&below),
+        "446 is in another chapter group"
+    );
+    // Its only group is the fork's own pair with 936.
+    assert_eq!(
+        content.conditional_hashes(OBJ03, Manager::Normal),
+        Some(vec![below, FEEDBACK_936])
+    );
+    // Control: the same scan finds 446 in the chapter lists that still hold
+    // the fork.
+    assert!(names(format!("{:?}", content.chapters)).contains(&below));
+}
