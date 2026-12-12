@@ -1291,3 +1291,197 @@ async fn verify_preorder_licence() {
     );
     assert!(pending.is_empty());
 }
+
+/// The same two chapters as above: while the selected chapter's video is
+/// held, the saved state changes so that the other chapter is enabled. The
+/// held video stays the selected chapter's through its end, acknowledgement
+/// and completion, and only that chapter's completion EventSync queues its
+/// objective (DRAFT STY-GVD-001; the world model keeps the selection inside a
+/// load, `nfs_world` participants tests).
+// Spec: STY-GVD-001
+#[tokio::test]
+async fn the_held_chapter_video_survives_a_saved_state_change_until_its_own_completion() {
+    use crate::net::players::garage_composite::tests::{SECOND, SECOND_GATE, two_chapters};
+    use crate::net::players::prologue::tests::{drain, native_completion, send};
+    use nfs_world::participants::Stage;
+    let (listener, _, _) = crate::net::players::prologue::tests::setup();
+    let opening = listener.prologue.as_ref().unwrap().opening.clone();
+    let logic = listener.logic.clone();
+    let (mut listener, participant) = fresh_participant(listener);
+    opening_parent(&mut listener, participant);
+    let mut s = session_with(listener, participant).await;
+    let parent = s
+        .progression
+        .construction
+        .blueprint(Branch::Main)
+        .unwrap()
+        .asset();
+    let chapter = |objective, entity, gate| {
+        crate::prologue::composite::Content::for_test(
+            nfs_content::prologue::composite::Composite {
+                objective,
+                sequence: nfs_content::prologue::movies::Sequence {
+                    blueprint: "test/garage".into(),
+                    reference: nfs_content::scoring::events::Identity {
+                        asset: "test/garage".into(),
+                        index: 1,
+                        instances: vec![],
+                    },
+                    state: (909, 89),
+                },
+                completion: nfs_world::scoring::event_sync::Binding {
+                    entity,
+                    event: 21_758_796,
+                    node: 0,
+                },
+                enabled: Some(fixture::node(gate)),
+            },
+            opening.clone(),
+            parent,
+        )
+    };
+    s.progression = Arc::new(
+        two_chapters()
+            .with_garage_composite(chapter(SECOND, 71, SECOND_GATE))
+            .unwrap()
+            .with_garage_composite(chapter(OBJECTIVE, 64, GATE))
+            .unwrap(),
+    );
+    s.listener.progression = Some(s.progression.clone());
+    s.adopt(Session::read(INVITE)).await;
+    s.listener.logic = logic;
+    let root = s.create();
+    assert_eq!(s.bools(root)[&GATE], Some(true));
+    assert_eq!(s.bools(root)[&SECOND_GATE], Some(false));
+    assert_eq!(
+        s.listener.participants.selected_composite(participant),
+        Some(1)
+    );
+    let progression = s.progression.clone();
+    let listener = &mut s.listener;
+    let mut sequences = listener.sequences.take().unwrap();
+    PlayerListener::start_sequences(
+        &mut listener.players,
+        &listener.participants,
+        Some(&mut sequences),
+        listener.persona,
+    )
+    .unwrap();
+    let waiting = sequences.ghost(participant).unwrap();
+    listener.world_ms += 300_000;
+    assert_eq!(sequences.poll(listener.world_ms, 1).unwrap().len(), 1);
+    listener.sequences = Some(sequences);
+    drain(listener);
+    let waited = native_completion(Completed {
+        sequence: waiting,
+        participant,
+    });
+    assert!(send(listener, 0, 47, waited.span()));
+    assert_eq!(
+        listener.participants.stage(participant),
+        Some(Stage::GarageComposite)
+    );
+    // The held composite is the selected chapter's, not the first attached.
+    let active = &listener.garage_composites[&participant];
+    assert!(active.is_of(&progression.garage_composites[1].0));
+    assert!(!active.is_of(&progression.garage_composites[0].0));
+    let sequence = active.ghost();
+    // The saved state changes during the video: the other chapter becomes
+    // the enabled one, as the active invitations' sync records it for the
+    // next garage entry (`set_composite_chapter`). The held video stays
+    // this chapter's, on the same sequence.
+    listener
+        .participants
+        .set_composite_chapter(participant, Some(0));
+    let changed_ms = listener.world_ms;
+    listener.advance_garage_composites(changed_ms).unwrap();
+    let held = &listener.garage_composites[&participant];
+    assert!(held.is_of(&progression.garage_composites[1].0));
+    assert!(!held.is_of(&progression.garage_composites[0].0));
+    assert_eq!(held.ghost(), sequence);
+    assert_eq!(
+        listener.participants.stage(participant),
+        Some(Stage::GarageComposite)
+    );
+    let slot = listener
+        .players
+        .local_slot(HOST_SELECTOR as u8, listener.persona, participant)
+        .unwrap();
+    assert!(send(listener, 1, 82, reached(sequence, 1, 37, slot).span()));
+    drain(listener);
+    let ack = native_completion(Completed {
+        sequence,
+        participant,
+    });
+    assert!(send(listener, 2, 47, ack.span()));
+    assert_eq!(
+        listener.participants.stage(participant),
+        Some(Stage::Customization)
+    );
+    drain(listener);
+    let world_ms = listener.world_ms;
+    // The other chapter's completion (entity 71) queues nothing.
+    let (_, warnings) = crate::net::players::test_wire::warnings(|| {
+        send(listener, 3, 82, reached(root, 71, 21_758_796, slot).span());
+        listener.advance_garage_composites(world_ms).unwrap();
+    });
+    assert!(listener.story_pending.is_empty(), "{warnings}");
+    assert!(send(
+        listener,
+        4,
+        82,
+        reached(root, 64, 21_758_796, slot).span()
+    ));
+    listener.advance_garage_composites(world_ms).unwrap();
+    let queued: Vec<_> = listener
+        .story_pending
+        .iter()
+        .map(|r| r.action.clone())
+        .collect();
+    assert_eq!(
+        queued,
+        [Action::Complete {
+            objective: OBJECTIVE
+        }]
+    );
+    assert!(listener.garage_composites.is_empty());
+}
+
+// Executes: STY-GVD-001
+// Spec: STY-GVD-001
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_sty_gvd_001() {
+    crate::feature_steps::example(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/story/garage-videos-of-both-chapters.feature"
+        )),
+        "STY-GVD-001",
+        &[
+            "Given the server has prepared the Build 01 and the Build 02 garage videos together",
+            "Given the driver's save shows one chapter's garage invitation read and that chapter's video objective active",
+            "When the driver enters the garage",
+            "Then the server holds that chapter's video, not the other chapter's",
+            "Then it keeps that chapter's video until the video completes, even if the saved state changes during the video",
+            "Then only that chapter's completion signal, sent by the driver's game after the video, queues that chapter's objective",
+        ],
+        || {
+            assert!(
+                nfs_content::installed_fixture::game_dir().is_some(),
+                "requires AFTERHOURS_GAME_DIR"
+            );
+            // The installed build01 and build02 videos attach together, each
+            // with its own `Enabled` field (150, 169), completion and end.
+            crate::prologue::composite::tests::installed_build01_and_build02_garage_composites_attach_together();
+            // Both stay attached; the enabled chapter is the one selected.
+            crate::net::players::garage_composite::tests::both_chapters_attach_and_the_enabled_one_is_selected();
+            // The read invitation and active objective select that chapter
+            // at the entry; the hold plays it, not the first attached, and
+            // only its completion queues its objective.
+            the_hold_starts_the_composite_of_the_chapter_selected_at_the_entry();
+            // A saved-state change during the video keeps the held chapter.
+            the_held_chapter_video_survives_a_saved_state_change_until_its_own_completion();
+        },
+    );
+}

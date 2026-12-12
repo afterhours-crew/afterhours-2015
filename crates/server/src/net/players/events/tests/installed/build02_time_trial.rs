@@ -342,3 +342,394 @@ fn the_second_time_trial_completes_on_its_met_target_only() {
         );
     }
 }
+
+use super::build02_session::{FEATURE, require_installation};
+use super::story_session::{Save, installed_story};
+use crate::messages::chapters::build02::{OBJ03_INVITATION, OBJ03_TIME_TRIAL};
+use nfs_storage::{AccountId, Batch, MemoryRepository, Op};
+
+const TT042: &str = "gameplay/gamemodes/time_trial_042_nar";
+
+/// The hash of the invitation `objective`'s activation sends, checked by
+/// its flat number.
+fn invitation_hash(story: &crate::progression::Content, objective: u64, flat: u16) -> u32 {
+    let messages = story.messages.as_ref().unwrap();
+    let sent: Vec<_> = messages
+        .active
+        .iter()
+        .filter(|p| p.objective == objective)
+        .collect();
+    let [plan] = sent.as_slice() else {
+        panic!("one invitation for {objective}: {sent:?}")
+    };
+    assert_eq!(messages.catalog.by_hash(plan.hash).unwrap().flat, flat);
+    plan.hash
+}
+
+/// The facts of a save whose `objective` is active and whose invitation
+/// `hash` was read: the installed result rule of `objective` holds with
+/// them and not without the read.
+fn active_and_read(story: &crate::progression::Content, objective: u64, hash: u32) -> Vec<Fact> {
+    let rule = story
+        .objective_results
+        .iter()
+        .find(|r| r.objective == objective)
+        .unwrap_or_else(|| panic!("no installed result rule for {objective}"));
+    let read = rule
+        .enabled
+        .facts()
+        .find(|f| matches!(f, Fact::MessageRead { hash: h, .. } if *h == hash))
+        .unwrap_or_else(|| panic!("{objective}'s rule reads invitation {hash}"));
+    let facts = vec![Fact::Active(objective), read];
+    let holds = |facts: &[Fact]| rule.enabled.evaluate(|f| Some(facts.contains(&f))).unwrap();
+    assert!(holds(&facts), "{facts:?}");
+    assert!(!holds(&facts[..1]), "the rule needs the read invitation");
+    facts
+}
+
+/// Drive `id` through the session on the INSTALLED story (its own result
+/// rules, no re-homing) from a save holding `facts`, with the car reporting
+/// `velocity` from the intro's end: the story actions the result queues and
+/// the race time against the target time.
+fn installed_session(
+    installed: &mut Installed,
+    id: &str,
+    facts: &[Fact],
+    velocity: [f32; 3],
+    pace: f64,
+) -> (Vec<crate::net::items::story::Action>, f64, f64) {
+    let story = installed_story(installed);
+    let prepared = installed.prepare(&[id]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let content = prepared.contents().next().unwrap().clone();
+    let target = f64::from(content.event().game_mode.target_time.unwrap()) * 1000.;
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(installed, &sprint);
+    let save = Save::new(&story, facts, &[], 0);
+    let (mut h, run, now, frame, _) = drive_to_intro_end(&world, Arc::new(content));
+    h.listener.progression = Some(story.clone());
+    h.listener.persistent = Some(save.loaded());
+    report_velocity(&mut h, velocity, now);
+    let run = drive_from_countdown_at(h, run, now, frame, &mut |_: &mut Harness, _: u64| {}, pace);
+    (run.story, f64::from(run.race_ms.unwrap()), target)
+}
+
+/// The recorded narrative vector (67.1411 m/s on the wire).
+const RECORDED: [f32; 3] = [-15.593_75, 5.25, -65.093_75];
+
+/// On the installed story and its own rule (the objective active and
+/// invitation 396 read): the narrative "Red Makes It Faster" at the
+/// recorded speed completes `Obj02 Time Trial + target speed`; at an input
+/// of 67.056 (67.03125 on the wire) it does not; the ordinary trial at the
+/// recorded speed does not.
+fn the_installed_story_completes_the_build02_time_trial_only_in_the_narrative_at_speed() {
+    let mut installed = installed().expect("requires the installed story");
+    let story = installed_story(&mut installed);
+    let hash = invitation_hash(&story, OBJ02_TIME_TRIAL, 396);
+    let facts = active_and_read(&story, OBJ02_TIME_TRIAL, hash);
+    for (id, velocity, completes) in [
+        (STORY, RECORDED, true),
+        (STORY, [67.056, 0., 0.], false),
+        (ORDINARY, RECORDED, false),
+    ] {
+        let (story, race_ms, target) =
+            installed_session(&mut installed, id, &facts, velocity, WINNING_PACE);
+        assert!(race_ms <= target, "{id}: {race_ms} ms within {target}");
+        assert_eq!(
+            completed(&story),
+            if completes {
+                vec![OBJ02_TIME_TRIAL]
+            } else {
+                vec![]
+            },
+            "{id} at {velocity:?}"
+        );
+    }
+}
+
+/// On the installed story and its own rule (the objective active and
+/// invitation 907 read): Tanel's Leap within its target queues one story
+/// action, the completion of `Obj03 Time Trial` (whose commit carries the
+/// story offer and its part message); after its target it queues none, so
+/// neither an offer nor a part message can follow (official late TT042,
+/// research `r37/build03-lane/check_story_parts.py --late-tt042`).
+fn the_installed_story_completes_obj03_on_tanels_leap_within_its_target() {
+    let mut installed = installed().expect("requires the installed story");
+    let story = installed_story(&mut installed);
+    let hash = invitation_hash(&story, OBJ03_TIME_TRIAL, 907);
+    assert_eq!(
+        story
+            .messages
+            .as_ref()
+            .unwrap()
+            .catalog
+            .by_hash(hash)
+            .unwrap()
+            .name,
+        OBJ03_INVITATION
+    );
+    let facts = active_and_read(&story, OBJ03_TIME_TRIAL, hash);
+    for (pace, completes) in [(WINNING_PACE, true), (15., false)] {
+        let (story, race_ms, target) =
+            installed_session(&mut installed, TT042, &facts, [25., 0., 0.], pace);
+        assert_eq!(
+            race_ms <= target,
+            completes,
+            "{race_ms} ms against {target}"
+        );
+        assert_eq!(
+            completed(&story),
+            if completes {
+                vec![OBJ03_TIME_TRIAL]
+            } else {
+                vec![]
+            },
+            "{race_ms} ms"
+        );
+        assert_eq!(story.len(), usize::from(completes), "{story:?}");
+    }
+}
+
+/// The intake manifold `Obj03 Time Trial` grants (READ installed item
+/// document; OBSERVED official flow 21 row 49656).
+const MANIFOLD: &str = "918f58f9a6b08c585faf8041195743ed";
+
+/// `Obj03 Time Trial`'s completion, planned with the installed policies as
+/// the story path plans a completion's grants (`net::items::story`
+/// `story_grants`: the story offers, then the unlock-message intents of
+/// those offers, in the completion's batch): one ownerless PURCHASABLE
+/// intake manifold at 1,520 (sell 988) is saved, with one saved part-message
+/// intent naming the part (attachment `0024e30277`, official flow 21 row
+/// 49975); a driver already holding an owned copy gets the offer and no
+/// part message (the count gate of the story rewards specs). A second
+/// planning grants nothing more.
+// Spec: STY-B02-012
+#[test]
+fn the_obj03_completion_offers_the_installed_intake_manifold_for_1520_with_its_part_message() {
+    use nfs_services::messages::unlocks;
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let guid: [u8; 16] =
+        std::array::from_fn(|i| u8::from_str_radix(&MANIFOLD[2 * i..2 * i + 2], 16).unwrap());
+    let notifications = crate::messages::installed(&mut installed.index)
+        .unwrap()
+        .unlock_policy()
+        .unwrap()
+        .unwrap();
+    let catalog = installed.items.inventory().unwrap();
+    let grants = installed
+        .items
+        .purchase_offers()
+        .unwrap()
+        .item_unlocks()
+        .unwrap();
+    assert_eq!(
+        grants.story_grants(OBJ03_TIME_TRIAL).collect::<Vec<_>>(),
+        [&guid]
+    );
+    let (part, hashes) = notifications.part_messages(&guid).expect("a part message");
+    assert_eq!(part, 0x24e3_0277);
+    assert!(!hashes.is_empty());
+    for holds in [false, true] {
+        let repository = MemoryRepository::default();
+        let account = AccountId::from_owned_config([72; 16]).unwrap();
+        nfs_services::inventory::load(&repository, account, catalog, 1, Timestamp(1)).unwrap();
+        if holds {
+            // An earlier offer of the part, bought: an owned copy.
+            let snapshot = repository.snapshot(account).unwrap();
+            let mut ops = grants
+                .story_operations(&snapshot, catalog, OBJ03_TIME_TRIAL)
+                .unwrap();
+            for op in &mut ops {
+                if let Op::Insert(record) = op {
+                    record.state = nfs_world::items::OWNED;
+                }
+            }
+            repository
+                .apply(
+                    account,
+                    &Batch {
+                        id: 900,
+                        expected_generation: snapshot.generation,
+                        ops,
+                    },
+                    Timestamp(2),
+                )
+                .unwrap();
+        }
+        let before = repository.snapshot(account).unwrap();
+        let mut batch = Batch {
+            id: 901,
+            expected_generation: before.generation,
+            ops: grants
+                .story_operations(&before, catalog, OBJ03_TIME_TRIAL)
+                .unwrap(),
+        };
+        assert!(!batch.ops.is_empty(), "holds {holds}: an offer is planned");
+        batch
+            .ops
+            .extend(notifications.operations(&before, catalog, &batch).unwrap());
+        repository.apply(account, &batch, Timestamp(3)).unwrap();
+        let after = repository.snapshot(account).unwrap();
+        let offered: Vec<_> = after
+            .items
+            .values()
+            .filter(|r| r.definition.0 == guid && r.state == nfs_world::items::PURCHASABLE)
+            .map(|r| (r.owner, r.buy_price, r.sell_price))
+            .collect();
+        assert_eq!(offered, [(None, 1_520, 988)], "holds {holds}");
+        let intents: Vec<_> = unlocks::pending(
+            after
+                .tables
+                .get(&nfs_services::persistent::key(unlocks::TABLE)),
+        )
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.part == Some(part))
+        .collect();
+        if holds {
+            assert!(intents.is_empty(), "{intents:?}");
+        } else {
+            assert_eq!(
+                intents.iter().map(|p| p.hash).collect::<BTreeSet<_>>(),
+                hashes.iter().copied().collect::<BTreeSet<_>>()
+            );
+            assert!(intents.iter().all(|p| p.signal == after.generation));
+        }
+        // Once: the next planning finds the offer and grants nothing more.
+        assert!(
+            grants
+                .story_operations(&after, catalog, OBJ03_TIME_TRIAL)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+// Executes: STY-B02-008
+// Spec: STY-B02-008
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_sty_b02_008() {
+    let given = [
+        "Given the Build 02 time trial objective is active and Amy's invitation was read",
+        "Given the driver races the narrative \"Red Makes It Faster\" time trial",
+    ];
+    let case = |speed: &str, outcome: &str| {
+        [
+            given[0].to_owned(),
+            given[1].to_owned(),
+            format!(
+                "When the car's reported speed, as the server decodes it, reaches {speed} m/s during the race"
+            ),
+            "When the driver finishes the trial".to_owned(),
+            format!("Then the server {outcome} the time trial objective"),
+        ]
+    };
+    let expected: Vec<String> = [
+        case(
+            "67.03125 (an input of 67.056 on the wire)",
+            "does not complete",
+        ),
+        case("67.0625", "completes"),
+        case("67.1411 (the recorded narrative vector)", "completes"),
+        case("25, finishing after the target time", "does not complete"),
+    ]
+    .concat();
+    crate::feature_steps::example(
+        FEATURE,
+        "STY-B02-008",
+        &expected.iter().map(String::as_str).collect::<Vec<_>>(),
+        || {
+            require_installation();
+            // Every example on the installed rule: 67.03125 on the wire does
+            // not complete, 67.0625 and the recorded vector do (within the
+            // target), and 25 m/s after the target does not.
+            the_narrative_time_trial_completes_only_at_the_target_speed_on_the_wire();
+            a_slow_narrative_time_trial_leaves_the_objective_active();
+            // "During the race": the speed counts from the racing phase and
+            // its highest sample is kept to the finish.
+            the_race_keeps_its_highest_wire_speed_from_the_racing_phase_only();
+            // The Given: the installed story's own rule needs the objective
+            // active and invitation 396 read, and completes on it.
+            the_installed_story_completes_the_build02_time_trial_only_in_the_narrative_at_speed();
+        },
+    );
+}
+
+// Executes: STY-B02-009
+// Spec: STY-B02-009
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_sty_b02_009() {
+    crate::feature_steps::example(
+        FEATURE,
+        "STY-B02-009",
+        &[
+            "Given the Build 02 time trial objective is active and Amy's invitation was read",
+            "When the driver finishes the ordinary \"Red Makes It Faster\" time trial after reaching 67.1411 m/s in it",
+            "Then the server does not complete the time trial objective",
+        ],
+        || {
+            require_installation();
+            the_ordinary_time_trial_at_speed_leaves_the_story_objective_active();
+            the_installed_story_completes_the_build02_time_trial_only_in_the_narrative_at_speed();
+        },
+    );
+}
+
+// Executes: STY-B02-011
+// Spec: STY-B02-011
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_sty_b02_011() {
+    crate::feature_steps::example(
+        FEATURE,
+        "STY-B02-011",
+        &[
+            "Given the Obj03 time trial objective is active and Amy's invitation 907 was read",
+            "When the driver finishes the narrative \"Tanel's Leap\" time trial within its target time",
+            "Then the server completes the Obj03 time trial objective",
+            "Given the Obj03 time trial objective is active and Amy's invitation 907 was read",
+            "When the driver finishes the narrative \"Tanel's Leap\" time trial after its target time",
+            "Then the server does not complete the Obj03 time trial objective",
+        ],
+        || {
+            require_installation();
+            the_second_time_trial_completes_on_its_met_target_only();
+            the_installed_story_completes_obj03_on_tanels_leap_within_its_target();
+        },
+    );
+}
+
+// Executes: STY-B02-012
+// Spec: STY-B02-012
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_sty_b02_012() {
+    crate::feature_steps::example(
+        FEATURE,
+        "STY-B02-012",
+        &[
+            "Given the Obj03 time trial objective is active and Amy's invitation 907 was read",
+            "When the driver wins the narrative \"Tanel's Leap\" time trial within its target time",
+            "Then the server offers the intake manifold in the shop for 1,520, owned by nobody, and saves the offer",
+            "Then unless the driver already holds that part, its part message arrives in the phone once, after the offer, and is saved",
+        ],
+        || {
+            require_installation();
+            // The win completes `Obj03 Time Trial` on the installed story;
+            // a late finish queues nothing (no offer, no part message).
+            the_installed_story_completes_obj03_on_tanels_leap_within_its_target();
+            // Its completion offers the installed manifold at 1,520 with
+            // its saved part-message intent, none for a driver holding it.
+            the_obj03_completion_offers_the_installed_intake_manifold_for_1520_with_its_part_message();
+            // The story path commits the offer with the intent once
+            // (retries grant nothing), and the part message is delivered
+            // after the offer's announcement, at its delay.
+            crate::net::items::story::tests::a_story_completion_offers_its_part_with_its_message_intent_once();
+            crate::net::players::unlock_notifications::tests::a_completion_announces_its_state_before_its_offer_and_the_part_message_follows();
+        },
+    );
+}

@@ -320,7 +320,7 @@ fn chapter(
 /// chapter enabled in committed state is the one a garage entry selects.
 // Spec: STY-GVD-001 (partly: both attach, and the enabled chapter is the one selected)
 #[test]
-fn both_chapters_attach_and_the_enabled_one_is_selected() {
+pub(crate) fn both_chapters_attach_and_the_enabled_one_is_selected() {
     let (_, sequence, _, _) = crate::sequence_content::authored::tests::fixture();
     let parent = Asset {
         bundle: 4,
@@ -585,4 +585,186 @@ fn a_held_garage_composite_keeps_the_garage_streaming_membership() {
         Outcome::Advanced(_)
     ));
     assert!(sync(&life).is_empty(), "customization keeps it");
+}
+
+/// One driver's held chapter video for the STY-GVD-002 binding: the
+/// constructed build02-shaped chapter (completion entity 71, event
+/// 21758796; native end entity 1 event 37), started at 5 s with the 300 s
+/// fallback of `composite::Content::for_test`.
+struct HeldVideo {
+    players: Players,
+    content: composite::Content,
+    owner: nfs_world::sequences::Owner,
+    active: composite::Active,
+    record: nfs_world::replication::Record,
+    root: u16,
+    stopped: Option<f64>,
+}
+impl HeldVideo {
+    const START: f64 = 5.;
+    fn start() -> Self {
+        let (mut players, sequence, _, owner) = crate::sequence_content::authored::tests::fixture();
+        let parent = Asset {
+            bundle: 4,
+            type_id: 8,
+            local_index: 0,
+        };
+        let content = chapter(SECOND, 71, SECOND_GATE, sequence, parent);
+        let (active, record) =
+            composite::Active::start(&content, &mut players, owner, Self::START).unwrap();
+        let root = parent_of(&players, parent, owner.participant);
+        Self {
+            players,
+            content,
+            owner,
+            active,
+            record,
+            root,
+            stopped: None,
+        }
+    }
+    fn signal(ghost: u16, entity: u32, event: u32) -> nfs_world::logic::Message {
+        nfs_world::logic::Message::Reached {
+            event,
+            target: EntityRef { ghost, entity },
+            player: 0,
+        }
+    }
+    /// The chapter's completion signal, before and after the driver's game
+    /// acknowledges the stop: refused before, the chapter's objective once
+    /// after, and the driver left the video.
+    fn acknowledge_and_complete(&mut self) {
+        let completion = Self::signal(self.root, 71, 21_758_796);
+        assert_eq!(
+            self.active.completion(&self.players, &completion).unwrap(),
+            None,
+            "no completion before the acknowledgement"
+        );
+        let ack = Completed {
+            sequence: self.record.id,
+            participant: self.owner.participant,
+        };
+        assert_eq!(
+            self.active.completed(&mut self.players, ack).unwrap(),
+            Some(self.record.id)
+        );
+        assert!(self.active.finished(), "the driver left the video");
+        assert_eq!(
+            self.active.completion(&self.players, &completion).unwrap(),
+            Some(SECOND)
+        );
+        assert_eq!(
+            self.active.completion(&self.players, &completion).unwrap(),
+            None,
+            "completed once"
+        );
+    }
+}
+
+// Executes: STY-GVD-002
+// Spec: STY-GVD-002
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_sty_gvd_002() {
+    assert!(
+        nfs_content::installed_fixture::game_dir().is_some(),
+        "requires AFTERHOURS_GAME_DIR"
+    );
+    // Installed: each chapter's sequence stops on its own reported end
+    // (build01 entity 1 event 17944838, build02 entity 1 event 6772889)
+    // and falls back after 300 s.
+    crate::prologue::composite::tests::installed_build01_and_build02_garage_composites_attach_together();
+    crate::prologue::composite::tests::installed_garage_videos_fall_back_after_300_s();
+    // Each composite stops only on its own chapter's end.
+    each_composite_completes_its_own_chapter_on_the_native_end();
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/story/garage-videos-of-both-chapters.feature"
+        )),
+        "STY-GVD-002",
+        || None::<HeldVideo>,
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the server holds a chapter's garage video for the driver") => {
+                    *world = Some(HeldVideo::start());
+                }
+                ("When", "the driver's game reports that chapter's video end") => {
+                    let v = world.as_mut().unwrap();
+                    let at = HeldVideo::START + 80.996;
+                    assert!(
+                        v.active
+                            .advance(&v.content, &v.players, at)
+                            .unwrap()
+                            .is_none()
+                    );
+                    let end = HeldVideo::signal(v.record.id, 1, 37);
+                    assert!(
+                        v.active
+                            .signal(&v.content, &v.players, &end)
+                            .unwrap()
+                            .is_some()
+                    );
+                    v.stopped = Some(at);
+                    // Repeated end reports stop nothing again.
+                    assert!(
+                        v.active
+                            .signal(&v.content, &v.players, &end)
+                            .unwrap()
+                            .is_none()
+                    );
+                }
+                (
+                    "Then",
+                    "the server stops the video at once instead of waiting for its fallback timer",
+                ) => {
+                    let v = world.as_mut().unwrap();
+                    assert!(v.stopped.unwrap() < HeldVideo::START + 300.);
+                    // The fallback does not stop it a second time.
+                    assert!(
+                        v.active
+                            .advance(&v.content, &v.players, HeldVideo::START + 300.)
+                            .unwrap()
+                            .is_none()
+                    );
+                }
+                (
+                    "Then",
+                    "after the game acknowledges the stop the driver leaves the video and the chapter can complete",
+                ) => world.as_mut().unwrap().acknowledge_and_complete(),
+                ("When", "the driver's game never reports the video end") => {
+                    let mut v = HeldVideo::start();
+                    for at in [100., 299.999] {
+                        assert!(
+                            v.active
+                                .advance(&v.content, &v.players, HeldVideo::START + at)
+                                .unwrap()
+                                .is_none(),
+                            "no stop at {at} s"
+                        );
+                    }
+                    *world = Some(v);
+                }
+                (
+                    "Then",
+                    "the server stops the video after its 300 s fallback, and the chapter can still complete after the acknowledgement",
+                ) => {
+                    let v = world.as_mut().unwrap();
+                    assert!(
+                        v.active
+                            .advance(&v.content, &v.players, HeldVideo::START + 300.)
+                            .unwrap()
+                            .is_some()
+                    );
+                    assert!(
+                        !v.active.finished(),
+                        "the stop waits for its acknowledgement"
+                    );
+                    v.acknowledge_and_complete();
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
 }

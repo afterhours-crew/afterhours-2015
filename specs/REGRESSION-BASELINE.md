@@ -39,6 +39,8 @@ E866–E870 cover ordinary garage trips. E1136 and E1137 are later music playtes
 
 The v0.5.0 tester account started after the prologue with test resources. The later E1261/E1263 career played the opening with the Civic and resumed it after restarting. The Mustang and BRZ have replay and saved-equipment checks. E1282 recorded the second Amy race finishing after the driver let Amy pass on a retry. The stall while leading, finished-event medal, visual outro control, post-race tweet and completed snapshot upload still lack a successful player check in that record. E1130 showed a donor reward from a prepared save and recorded a hang on claim.
 
+The regression run also checks [Amy's Build 02 with a car that already has the power](story/build-02-already-powerful-car.feature), [the time attack that ends on its timer](events/time-attack.feature) and [both chapters' garage videos on one server](story/garage-videos-of-both-chapters.feature). These three drafts await owner approval.
+
 ## Launcher and hosting
 
 | What to review | Specs |

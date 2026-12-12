@@ -2011,7 +2011,7 @@ fn a_time_trial_is_judged_against_its_authored_target() {
 // Spec: EVT-TAK-001
 // Spec: EVT-TAK-002
 #[test]
-fn the_build02_time_attack_family_follows_its_official_creations() {
+pub(crate) fn the_build02_time_attack_family_follows_its_official_creations() {
     let family = Family::of(request::TIME_ATTACK_MODE).unwrap();
     assert_eq!(family, Family::TimeAttack);
     assert!(request::PLAYABLE_MODES.contains(&request::TIME_ATTACK_MODE));

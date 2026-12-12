@@ -309,3 +309,99 @@ fn a_build02_power_gate_reads_the_owned_car_s_current_power_not_its_stock() {
         .insert(world.car, (world.participant, false));
     assert_eq!(listener.timer_car_power(world.participant), None);
 }
+
+/// The DRAFT Build 02 feature (`specs/story/build-02-already-powerful-car.feature`).
+pub(super) const FEATURE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../specs/story/build-02-already-powerful-car.feature"
+));
+
+/// The installed tests return early without a game directory; a scenario
+/// binding must fail instead.
+pub(super) fn require_installation() {
+    assert!(
+        nfs_content::installed_fixture::game_dir().is_some(),
+        "requires AFTERHOURS_GAME_DIR"
+    );
+}
+
+// Executes: STY-B02-001
+// Spec: STY-B02-001
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_sty_b02_001() {
+    crate::feature_steps::example(
+        FEATURE,
+        "STY-B02-001",
+        &[
+            "Given the driver has watched the Build 01 garage video, which starts the Build 02 chapter",
+            "Given the driver's car has at least 350 horsepower",
+            "When 120 seconds of world time have passed since the chapter started",
+            "Then the server completes the chapter's first timer",
+            "Then it completes the \"upgrade the car\" message objective and the upgrade objective without sending either lower-power invitation",
+        ],
+        || {
+            require_installation();
+            // The installed gates (350 on the car's maximum power) and timers.
+            the_installed_build02_power_gates_timers_and_latched_invitation_are_read();
+            // From `Obj01 Delay` active: nothing before 120 s, its completion
+            // at 120 s, then both power objectives as plain completions (no
+            // invitation) at 350 hp, and only the already-powerful
+            // invitation afterwards.
+            the_installed_build02_thread_sends_the_already_powerful_invitation_ten_seconds_after_the_power_completions();
+            // The production path reads the owned car's current power.
+            a_build02_power_gate_reads_the_owned_car_s_current_power_not_its_stock();
+        },
+    );
+}
+
+// Executes: STY-B02-002
+// Spec: STY-B02-002
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_sty_b02_002() {
+    crate::feature_steps::example(
+        FEATURE,
+        "STY-B02-002",
+        &[
+            "Given the server has completed both power objectives because the car had at least 350 horsepower",
+            "When 10 more seconds of world time have passed",
+            "Then the server activates the first Build 02 race objective",
+            "Then Amy's message for a car that is already powerful arrives in the phone, once, with the activation",
+        ],
+        || {
+            require_installation();
+            // The latched invitation is flat 906, sent by `Obj01b Circuit
+            // Race`'s activation.
+            the_installed_build02_power_gates_timers_and_latched_invitation_are_read();
+            // `Obj01b Delay` expires 10 s after the power completions, not
+            // earlier, with one CompleteAndInvite carrying flat 906; its
+            // commit leaves `Obj01b Circuit Race` active.
+            the_installed_build02_thread_sends_the_already_powerful_invitation_ten_seconds_after_the_power_completions();
+        },
+    );
+}
+
+// Executes: STY-B02-003
+// Spec: STY-B02-003
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_sty_b02_003() {
+    crate::feature_steps::example(
+        FEATURE,
+        "STY-B02-003",
+        &[
+            "Given the Build 02 chapter's first timer has completed",
+            "Given the driver's car has less than 350 horsepower, or no car can be read",
+            "When any amount of world time passes",
+            "Then the server completes neither power objective and sends no Build 02 race invitation",
+        ],
+        || {
+            require_installation();
+            // At 349 hp and with no readable car: after `Obj01 Delay`
+            // completes, no job is queued over the next 600 s and both power
+            // objectives stay uncompleted.
+            the_installed_build02_thread_sends_the_already_powerful_invitation_ten_seconds_after_the_power_completions();
+        },
+    );
+}
