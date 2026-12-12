@@ -1218,7 +1218,16 @@ fn the_build03_gymkhana_022_variants_prepare_as_the_gymkhana_family_with_their_o
             ),
         ])
     );
-    eprintln!("gymkhana walls {walls:?}");
+    assert_eq!(
+        walls,
+        BTreeMap::from([
+            ("gameplay/gamemodes/gymkhana_022".to_owned(), 0xca92_8f60),
+            (
+                "gameplay/gamemodes/gymkhana_022_nar".to_owned(),
+                0xca92_8f60
+            ),
+        ])
+    );
     // The score logic compiles against the owned participant store and its
     // running chain is a synchronized node of it.
     let entry = installed

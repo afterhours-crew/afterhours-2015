@@ -93,12 +93,14 @@ fn installed_build03_runs_its_opening_and_follow_up_timers() {
             .map(|o| o["active"].clone())
             .unwrap()
     };
-    eprintln!(
-        "build03 Obj01_Delay activation {:?}; BuildFMV03 {:?}",
+    // The chain: BuildFMV03 (build02's garage movie) -> Obj01_Delay ->
+    // Obj01_Gymkhana -> Obj03_Delay -> Obj03. The first link crosses from
+    // build02 into build03 (official telemetry BuildFMV03 3655 s ->
+    // Obj01_Delay 3775 s).
+    assert_eq!(
         activation(OBJ01_DELAY),
-        activation(BUILD_FMV03)
+        serde_json::json!({ "completed": BUILD_FMV03 })
     );
-    // The chain: Obj01_Delay -> Obj01_Gymkhana -> Obj03_Delay -> Obj03.
     assert_eq!(
         activation(OBJ01_GYMKHANA),
         serde_json::json!({ "completed": OBJ01_DELAY })
@@ -146,4 +148,19 @@ fn installed_build03_gymkhana_completes_only_on_the_narrative_first_place() {
     );
     assert!(requirement.accepts(1));
     assert!(!requirement.accepts(2));
+    // Enabled only while the objective is active and its invitation (flat
+    // 444, hash 1432086447) has been read.
+    use nfs_content::progression::conditions::Fact;
+    let facts: Vec<Fact> = rule.enabled.facts().collect();
+    assert!(facts.contains(&Fact::Active(OBJ01_GYMKHANA)), "{facts:?}");
+    assert!(
+        facts.iter().any(|f| matches!(
+            f,
+            Fact::MessageRead {
+                hash: 1_432_086_447,
+                ..
+            }
+        )),
+        "{facts:?}"
+    );
 }
