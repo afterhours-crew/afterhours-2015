@@ -147,6 +147,11 @@ impl Active {
             record,
         ))
     }
+    /// Whether this composite was started from `content` (its chapter's
+    /// definition, kept from the start through completion).
+    pub fn is_of(&self, content: &Content) -> bool {
+        self.definition == content.data
+    }
     fn validate(&self, content: &Content) -> Result<(), Error> {
         if self.definition != content.data {
             return Err(Error::Shape);
@@ -373,6 +378,7 @@ mod tests {
         assert_eq!(active.completion(&players, &completion).unwrap(), Some(17));
         assert_eq!(active.completion(&players, &completion).unwrap(), None);
     }
+    // Spec: STY-GVD-002 (partly: the fallback without a reported end)
     #[test]
     fn fallback_only_stops_and_still_requires_native_ack_and_story_signal() {
         let (mut players, content, owner, _) = fixture();
@@ -450,8 +456,10 @@ mod tests {
                     .collect(),
             )
             .unwrap();
-        assert_eq!(senders.len(), 1);
+        // build01's invitation, then build02's (#409 round 37).
+        assert_eq!(senders.len(), 2);
         assert_eq!(senders[0].objective, content.data.objective);
+        assert_ne!(senders[1].objective, content.data.objective);
         let messages = crate::messages::Content::prepare(&mut index)
             .unwrap()
             .with_out_driving(senders)
@@ -466,7 +474,8 @@ mod tests {
                 .with_messages(messages)
                 .with_garage_composite(content)
                 .unwrap();
-        assert_eq!(progression.garage_composite.as_ref().unwrap().1, 150);
+        assert_eq!(progression.garage_composites.len(), 1);
+        assert_eq!(progression.garage_composites[0].1, 150);
         // A fresh account: every modelled gate's inputs are answerable from
         // the installed messages (no field falls back to unavailable), and
         // every gate is closed.
@@ -478,5 +487,91 @@ mod tests {
         assert!(values.unavailable.is_empty(), "{:?}", values.unavailable);
         assert_eq!(values.values.len(), 108);
         assert!(values.values.values().all(|value| !value));
+    }
+    /// Both installed chapter-end garage composites attach to one startup
+    /// content, each with its own invitation, `Enabled` field, completion
+    /// and native end (#409 round 37: installed `garage-bindings.log`;
+    /// OBSERVED official Amy Medium flows 9 and 21: the client's end
+    /// reports entity 1 / event 17944838 on `build02statedemo...` and
+    /// entity 1 / event 6772889 on `build03statedemo...`; completion
+    /// entities 64 and 71, event 21758796). Two registrations used to keep
+    /// only build02's field 169 (`garage-dual-registration.log`).
+    // Spec: STY-GVD-001 (partly: both installed chapters attach with their own field, completion and end)
+    // Spec: STY-GVD-002 (partly: the installed end each chapter's sequence stops on)
+    #[test]
+    fn installed_build01_and_build02_garage_composites_attach_together() {
+        let Some(dir) = nfs_content::installed_fixture::game_dir() else {
+            return;
+        };
+        let mut index =
+            AssetIndex::open(std::path::Path::new(&dir), &nfs_content::Options::default()).unwrap();
+        let parent = Asset {
+            bundle: 4,
+            type_id: 8,
+            local_index: 0,
+        };
+        let senders = index
+            .out_driving_messages(
+                &crate::messages::OUT_DRIVING
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect(),
+            )
+            .unwrap();
+        let messages = crate::messages::Content::prepare(&mut index)
+            .unwrap()
+            .with_out_driving(senders)
+            .unwrap();
+        let bytes = nfs_content::progression::build(&mut index, &"00".repeat(32)).unwrap();
+        let mut progression =
+            crate::progression::Content::from_json(&serde_json::from_slice(&bytes).unwrap())
+                .unwrap()
+                .with_messages(messages);
+        let mut found = vec![];
+        for capability in crate::messages::OUT_DRIVING_COMPOSITES {
+            let content =
+                Content::prepare_in(&mut index, parent, capability, composite::Root::Main).unwrap();
+            let ends = sequences::direct_stop_signals(&mut index, &content.data.sequence.blueprint)
+                .unwrap()
+                .iter()
+                .map(|b| (b.entity, b.event))
+                .collect::<Vec<_>>();
+            found.push((
+                content.data.sequence.blueprint.clone(),
+                ends,
+                (
+                    content.data.completion.entity,
+                    content.data.completion.event,
+                ),
+            ));
+            progression = progression.with_garage_composite(content).unwrap();
+        }
+        assert_eq!(
+            found,
+            [
+                (
+                    "cinematics/build02statedemogaragecompositestatesequence".to_owned(),
+                    vec![(1, 17_944_838)],
+                    (64, 21_758_796)
+                ),
+                (
+                    "cinematics/build03statedemogaragecompositestatesequence".to_owned(),
+                    vec![(1, 6_772_889)],
+                    (71, 21_758_796)
+                ),
+            ]
+        );
+        let kept = progression
+            .garage_composites
+            .iter()
+            .map(|c| (c.0.data.objective, c.1))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kept,
+            [
+                (2_487_719_897_360_022_866, 150),
+                (0x2110_a3db_8e7a_aeae, 169)
+            ]
+        );
     }
 }

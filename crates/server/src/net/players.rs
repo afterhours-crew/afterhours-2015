@@ -933,11 +933,10 @@ impl PlayerListener {
                     // E1026 37,989 ms): the composite gate is read there,
                     // from the mission's synced `Enabled` the creation above
                     // carries.
-                    let enabled = progression
-                        .garage_composite
-                        .as_ref()
-                        .is_some_and(|c| bools.get(&c.1).copied().unwrap_or(false));
-                    participants.set_composite_enabled(participant, enabled);
+                    participants.set_composite_chapter(
+                        participant,
+                        garage_composite::enabled_in(progression, &bools),
+                    );
                     participants.enter_garage_with_actor(binding)?
                 });
                 // After EnteredGame: hide every objective chapter's debug print
@@ -2004,10 +2003,10 @@ impl Listener for PlayerListener {
         let mut narrative = self.narrative.clone();
         let mut intro_composites = self.intro_composites.clone();
         let mut garage_composites = self.garage_composites.clone();
-        let composite_content = self
+        let composite_progression = self
             .progression
-            .as_ref()
-            .and_then(|p| p.garage_composite.clone());
+            .clone()
+            .filter(|p| !p.garage_composites.is_empty());
         let mut unsupported_logic = 0;
         let mut event_inputs = Vec::new();
         let mut collectible_accepts = Vec::new();
@@ -2105,9 +2104,9 @@ impl Listener for PlayerListener {
                 {
                     continue;
                 }
-                if let Some(composite) = &composite_content {
+                if let Some(progression) = &composite_progression {
                     if prologue::finale::signal_with(
-                        Some(&composite.0),
+                        |active| garage_composite::content_of(progression, active),
                         &mut garage_composites,
                         &players,
                         self.persona,
@@ -2120,7 +2119,11 @@ impl Listener for PlayerListener {
                     // Composite leave while enabled; this server completes it
                     // only after a selected, played composite (E1288 round 4
                     // build01 composite, recorded divergence).
-                    if garage_composite::is_completion(&composite.0, &players, &message) {
+                    if progression
+                        .garage_composites
+                        .iter()
+                        .any(|c| garage_composite::is_completion(&c.0, &players, &message))
+                    {
                         tracing::warn!(
                             producer = "garage composite",
                             reason = "no active composite sequence",
@@ -3926,12 +3929,15 @@ impl Listener for PlayerListener {
                 if !sequences.is_complete(participant) {
                     continue;
                 }
-                if participants.composite_selected(participant) {
-                    // The load selected the garage composite at its
+                if let Some(chapter) = participants.selected_composite(participant) {
+                    // The load selected a chapter's garage composite at its
                     // BeginGarageState Enter: hold Composite State for it.
-                    let (Some(composite), Some(seconds)) =
-                        (&composite_content, self.event_seconds(self.world_ms))
-                    else {
+                    let (Some(composite), Some(seconds)) = (
+                        composite_progression
+                            .as_ref()
+                            .and_then(|p| p.garage_composites.get(chapter)),
+                        self.event_seconds(self.world_ms),
+                    ) else {
                         continue;
                     };
                     let owner = nfs_world::sequences::Owner {

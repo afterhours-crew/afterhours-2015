@@ -35,18 +35,42 @@ use nfs_world::{
     sequences::Owner,
 };
 
-/// The composite mission's `Enabled` in `loaded`: the committed value of its
-/// SyncedBool field on the main progression ghost. A field whose inputs the
+/// The chapter whose composite mission is `Enabled` in `loaded`: the index
+/// of the first attached composite whose SyncedBool field on the main
+/// progression ghost holds true in committed state. A field whose inputs the
 /// state cannot answer is false (and logged by `synced_bools::evaluate`).
 pub(super) fn enabled(
     progression: &crate::progression::Content,
     loaded: &crate::persistent::Loaded,
-) -> bool {
-    progression.garage_composite.as_ref().is_some_and(|c| {
-        super::synced_bools::evaluate(progression, loaded)
-            .and_then(|b| b.values.get(&c.1).copied())
-            .unwrap_or(false)
-    })
+) -> Option<usize> {
+    if progression.garage_composites.is_empty() {
+        return None;
+    }
+    let bools = super::synced_bools::evaluate(progression, loaded)?;
+    enabled_in(progression, &bools.values)
+}
+
+/// [`enabled`] from evaluated Bool field values.
+pub(super) fn enabled_in(
+    progression: &crate::progression::Content,
+    values: &BTreeMap<usize, bool>,
+) -> Option<usize> {
+    progression
+        .garage_composites
+        .iter()
+        .position(|c| values.get(&c.1).copied().unwrap_or(false))
+}
+
+/// The attached chapter composite `active` was started from.
+pub(super) fn content_of<'a>(
+    progression: &'a crate::progression::Content,
+    active: &composite::Active,
+) -> Option<&'a composite::Content> {
+    progression
+        .garage_composites
+        .iter()
+        .map(|c| &*c.0)
+        .find(|c| active.is_of(c))
 }
 
 /// Start the selected composite of `owner`'s participant once its garage
@@ -180,9 +204,6 @@ impl PlayerListener {
         let Some(progression) = self.progression.clone() else {
             return Ok(());
         };
-        let Some(content) = progression.garage_composite.clone() else {
-            return Ok(());
-        };
         let mut composites = self.garage_composites.clone();
         composites.retain(|&participant, active| {
             self.players.owns_participant(
@@ -197,7 +218,8 @@ impl PlayerListener {
         };
         let mut stops = Vec::new();
         for active in composites.values_mut() {
-            if let Some(stop) = active.advance(&content.0, &self.players, seconds)? {
+            let content = content_of(&progression, active).ok_or(replication::Error::Shape)?;
+            if let Some(stop) = active.advance(content, &self.players, seconds)? {
                 stops.push(stop);
             }
         }
@@ -289,4 +311,4 @@ pub(super) fn is_completion(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

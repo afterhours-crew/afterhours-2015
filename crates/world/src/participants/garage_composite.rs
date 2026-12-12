@@ -20,25 +20,45 @@ impl Lifecycle {
     /// The owner's committed-state gate for `participant` (build01: the
     /// FMV invitation read and `BuildFMV02` active). Read at the next
     /// BeginGarageState Enter; a load already selected keeps its selection.
+    /// `true` is the owner's first chapter ([`Self::set_composite_chapter`]).
     pub fn set_composite_enabled(&mut self, participant: u16, enabled: bool) {
-        if enabled {
-            self.composite_enabled.insert(participant);
-        } else {
-            self.composite_enabled.remove(&participant);
+        self.set_composite_chapter(participant, enabled.then_some(0));
+    }
+    /// The owner's committed-state gate for `participant` with the index of
+    /// the chapter whose composite is enabled (build01 field 150, build02
+    /// field 169 of the installed build; #409 round 37). Read at the next
+    /// BeginGarageState Enter; a load already selected keeps its chapter.
+    pub fn set_composite_chapter(&mut self, participant: u16, chapter: Option<usize>) {
+        match chapter {
+            Some(chapter) => {
+                self.composite_enabled.insert(participant, chapter);
+            }
+            None => {
+                self.composite_enabled.remove(&participant);
+            }
         }
     }
-    /// At an ordinary BeginGarageState Enter the composite is selected
-    /// exactly when it is enabled; any other garage load selects nothing.
+    /// At an ordinary BeginGarageState Enter the enabled chapter's composite
+    /// is selected exactly when one is enabled; any other garage load
+    /// selects nothing.
     pub(super) fn select_composite(&mut self, participant: u16, ordinary: bool) {
-        if ordinary && self.composite_enabled.contains(&participant) {
-            self.composite_selected.insert(participant);
-        } else {
-            self.composite_selected.remove(&participant);
+        match self.composite_enabled.get(&participant) {
+            Some(&chapter) if ordinary => {
+                self.composite_selected.insert(participant, chapter);
+            }
+            _ => {
+                self.composite_selected.remove(&participant);
+            }
         }
     }
     /// Whether the participant's current garage load selected the composite.
     pub fn composite_selected(&self, participant: u16) -> bool {
-        self.composite_selected.contains(&participant)
+        self.composite_selected.contains_key(&participant)
+    }
+    /// The chapter index the participant's current garage load selected at
+    /// its BeginGarageState Enter, kept until the composite completes.
+    pub fn selected_composite(&self, participant: u16) -> Option<usize> {
+        self.composite_selected.get(&participant).copied()
     }
     /// The owner completed the garage waiting sequence of a selected load and
     /// starts the composite sequence on `composite` (Composite State): leave
@@ -52,7 +72,7 @@ impl Lifecycle {
         }
         match self.stages.get_mut(&participant) {
             Some(stage @ Stage::LoadingGarage)
-                if self.composite_selected.contains(&participant) =>
+                if self.composite_selected.contains_key(&participant) =>
             {
                 let entry = self.entries.get(&participant).copied().unwrap_or_default();
                 if entry.pending_videos != 0 || entry.pending_item_updates {

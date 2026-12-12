@@ -974,13 +974,21 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                             .map(|name| (*name).to_owned())
                             .collect(),
                     )?;
-                    let composite = nfs_server::prologue::composite::Content::prepare_in(
-                        &mut index,
-                        parent,
-                        nfs_server::messages::OUT_DRIVING_COMPOSITE,
-                        nfs_content::prologue::composite::Root::Main,
-                    )?;
-                    Ok::<_, nfs_content::Error>((senders, composite))
+                    // Each chapter's composite is prepared on its own: one
+                    // that does not prepare withholds only its chapter.
+                    let composites = nfs_server::messages::OUT_DRIVING_COMPOSITES
+                        .iter()
+                        .map(|capability| {
+                            nfs_server::prologue::composite::Content::prepare_in(
+                                &mut index,
+                                parent,
+                                capability,
+                                nfs_content::prologue::composite::Root::Main,
+                            )
+                            .map_err(|error| (*capability, error.to_string()))
+                        })
+                        .collect::<Vec<_>>();
+                    Ok::<_, nfs_content::Error>((senders, composites))
                 })();
                 // The narrative-location video missions (StyleFMV01 and the
                 // other fmvmission instances), prepared with the main
@@ -1284,29 +1292,83 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                                 // value when it leaves Composite State before
                                 // it sends the completion EventSync (research
                                 // round 4, synced bools 3.4).
-                                let attached = garage_composite
-                                    .map_err(|error| error.to_string())
-                                    .and_then(|(senders, composite)| {
-                                        (*current)
-                                            .clone()
-                                            .with_messages(
-                                                messages
-                                                    .clone()
-                                                    .with_out_driving(senders)
-                                                    .map_err(|e| e.to_string())?,
-                                            )
-                                            .with_garage_composite(composite)
-                                            .map_err(|e| format!("{e:?}"))
-                                    });
-                                progression = Some(Arc::new(match attached {
-                                    Ok(next) => {
-                                        tracing::info!(
+                                // Each chapter (build01, then build02) is
+                                // attached with its own invitation and kept
+                                // only if it attaches together with those
+                                // before it; one never replaces another
+                                // (#409 round 37, per-participant chapter).
+                                let (senders, composites) = match garage_composite {
+                                    Ok(prepared) => prepared,
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            producer = "out-driving invitation",
+                                            reason = "no composite mission",
+                                            %error,
                                             messages = ?nfs_server::messages::OUT_DRIVING,
-                                            composite = nfs_server::messages::OUT_DRIVING_COMPOSITE,
-                                            "fmv invitation and its garage composite prepared"
+                                            "fmv invites withheld: no composite mission"
                                         );
-                                        next
+                                        (vec![], vec![])
                                     }
+                                };
+                                let attach =
+                                    |kept: &[nfs_server::prologue::composite::Content]| {
+                                        let objectives =
+                                            kept.iter()
+                                                .map(|c| c.data.objective)
+                                                .collect::<std::collections::BTreeSet<_>>();
+                                        let mut next = (*current).clone().with_messages(
+                                            messages
+                                                .clone()
+                                                .with_out_driving(
+                                                    senders
+                                                        .iter()
+                                                        .filter(|s| {
+                                                            objectives.contains(&s.objective)
+                                                        })
+                                                        .cloned()
+                                                        .collect(),
+                                                )
+                                                .map_err(|e| e.to_string())?,
+                                        );
+                                        for composite in kept {
+                                            next = next
+                                                .with_garage_composite(composite.clone())
+                                                .map_err(|e| format!("{e:?}"))?;
+                                        }
+                                        Ok::<_, String>(next)
+                                    };
+                                let mut kept = Vec::new();
+                                for (capability, composite) in
+                                    nfs_server::messages::OUT_DRIVING_COMPOSITES
+                                        .iter()
+                                        .zip(composites)
+                                {
+                                    let tried = composite.map_err(|(_, error)| error).and_then(
+                                        |composite| {
+                                            let mut with = kept.clone();
+                                            with.push(composite);
+                                            attach(&with).map(|_| with)
+                                        },
+                                    );
+                                    match tried {
+                                        Ok(with) => {
+                                            tracing::info!(
+                                                composite = capability,
+                                                "fmv invitation and its garage composite prepared"
+                                            );
+                                            kept = with;
+                                        }
+                                        Err(error) => tracing::warn!(
+                                            producer = "out-driving invitation",
+                                            reason = "no composite mission",
+                                            %error,
+                                            composite = capability,
+                                            "fmv invite withheld: no composite mission"
+                                        ),
+                                    }
+                                }
+                                progression = Some(Arc::new(match attach(&kept) {
+                                    Ok(next) => next,
                                     Err(error) => {
                                         tracing::warn!(
                                             producer = "out-driving invitation",

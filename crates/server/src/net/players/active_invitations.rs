@@ -39,9 +39,9 @@ pub(super) struct State {
     reminders: BTreeMap<(Manager, u32), reminders::Timer>,
     /// Reminders whose gate could not be evaluated (warned once).
     reminder_warned: BTreeSet<(Manager, u32)>,
-    /// The garage composite mission's `Enabled` in the committed generation:
-    /// its synced field's value (`garage_composite::enabled`).
-    composite_enabled: bool,
+    /// The chapter whose garage composite mission is `Enabled` in the
+    /// committed generation, by its synced field (`garage_composite::enabled`).
+    composite_enabled: Option<usize>,
     /// Restrictor groups (`chapters.restricted`) whose objective is active
     /// with none of its members held.
     restricted: BTreeMap<(Manager, u64), Restricting>,
@@ -742,7 +742,7 @@ impl PlayerListener {
         // The garage composite gate, read at the participant's next
         // BeginGarageState Enter.
         self.participants
-            .set_composite_enabled(participant, next.composite_enabled);
+            .set_composite_chapter(participant, next.composite_enabled);
         self.active_invitations = next;
         self.story_pending.extend(jobs);
         Ok(())
