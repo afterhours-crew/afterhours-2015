@@ -579,14 +579,21 @@ fn executes_col_tot_001() {
         || {
             let mut spots = content();
             let scenes = [FAMILY_DONUTS, FAMILY_VISTAS];
-            let profile =
-                Profile::new(false, &[SceneKind::I32Property, SceneKind::I32Property]).unwrap();
+            let profile = Profile::new(
+                false,
+                &[
+                    SceneKind::Noop,
+                    SceneKind::I32Property,
+                    SceneKind::I32Property,
+                ],
+            )
+            .unwrap();
             let codec =
                 sublevel::Content::new(scenes.map(|s| (s, profile.clone())).to_vec()).unwrap();
             for counter in &mut spots.content.counters {
                 counter.total = Some(Endpoint {
                     scene_key: counter.endpoint.scene_key,
-                    serializer: 1,
+                    serializer: 2,
                 });
             }
             let mut trees = scenes.map(|key| sublevel::genesis::Scene {
@@ -619,6 +626,7 @@ fn executes_col_tot_001() {
                 assert_eq!(
                     actual.creation.body.initial.unwrap(),
                     [
+                        sublevel::Initial::Empty,
                         sublevel::Initial::I32Property(None),
                         sublevel::Initial::I32Property(Some(total)),
                     ]
