@@ -485,7 +485,9 @@ pub(crate) mod tests {
             .unwrap();
         let values = progression.synced_bools(&loaded).unwrap();
         assert!(values.unavailable.is_empty(), "{:?}", values.unavailable);
-        assert_eq!(values.values.len(), 108);
+        // The 108 `gameplay/syncedand` gates and, since builder revision 50,
+        // the 18 race-leg Bools (nine pairs reading a saved integer).
+        assert_eq!(values.values.len(), 108 + 18);
         assert!(values.values.values().all(|value| !value));
     }
     /// Both installed chapter-end garage composites attach to one startup
