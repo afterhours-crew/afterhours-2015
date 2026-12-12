@@ -110,6 +110,14 @@ pub const OBJ02_INVITATION: &str = "gameplay/progression/messages/build_02_obj02
 pub const OBJ02_EVENT: &str = "gameplay/gamemodes/time_trial_041_nar";
 /// `Obj03 Time Trial` (#133)'s normal invitation (official flat 907).
 pub const OBJ03_INVITATION: &str = "gameplay/progression/messages/build_02_obj03_pho_invite_01";
+/// `Obj03 Time Trial` (#133, the TT042 objective): completed by first
+/// place in its story event (installed reporter with the position == 1
+/// filter, read by `nfs_content::progression::results`).
+pub const OBJ03_TIME_TRIAL: u64 = 2_872_098_137_033_055_154;
+/// `Obj03 Time Trial`'s story event (official flow 21:
+/// `time_trial_042_nar`, root 4197, record 3877085906; 34 checkpoints,
+/// 223 s target, official finish 160.738 s).
+pub const OBJ03_EVENT: &str = "gameplay/gamemodes/time_trial_042_nar";
 /// `Obj03 Delay` (#144): the 10 s timer after the time trial.
 pub const OBJ03_DELAY: u64 = 2_555_981_524_632_919_904;
 
@@ -144,6 +152,10 @@ pub const CHAPTER: Chapter = Chapter {
         OBJ03_DELAY,
     ],
     invitations: &[OBJ02_INVITATION, OBJ03_INVITATION],
-    story_events: &[(OBJ01B_EVENT, OBJ01B_RACE), (OBJ02_EVENT, OBJ02_TIME_TRIAL)],
+    story_events: &[
+        (OBJ01B_EVENT, OBJ01B_RACE),
+        (OBJ02_EVENT, OBJ02_TIME_TRIAL),
+        (OBJ03_EVENT, OBJ03_TIME_TRIAL),
+    ],
     ..Chapter::named(NAME)
 };

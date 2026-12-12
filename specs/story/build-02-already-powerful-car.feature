@@ -91,3 +91,15 @@ Feature: Start Build 02 with a car that already has the power Amy asks for
     When 10 more seconds of world time have passed
     Then the server activates the Obj03 time trial objective
     And Amy's invitation build_02_obj03_pho_invite_01 arrives in the phone, once, with the activation, and is saved
+
+  # Evidence [TRACED]: the installed `Obj03 Time Trial` (#133) completes through its result reporter and a position == 1 filter, enabled while the objective is active and build_02_obj03_pho_invite_01 or its recommended sibling was read (server reader `nfs_content::progression::results`); a trial reports position 1 when its target is met (proposal trial-position-in-result-filters). Evidence [OBSERVED]: official Amy Medium flow 21, narrative TT042 (root 4197, record 3877085906) finishes at 160.738 s against the 223 s target, after 907 was read at row 29599.
+  @STY-B02-011
+  Scenario Outline: Amy's second time trial completes when the narrative "Tanel's Leap" meets its target
+    Given the Obj03 time trial objective is active and Amy's invitation 907 was read
+    When the driver finishes the narrative "Tanel's Leap" time trial <result> its target time
+    Then the server <outcome> the Obj03 time trial objective
+
+    Examples:
+      | result | outcome           |
+      | within | completes         |
+      | after  | does not complete |

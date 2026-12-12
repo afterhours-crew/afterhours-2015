@@ -238,7 +238,8 @@ const EXPECTED: &[Chapter] = &[
     // row 17269). The time trial (lane trials, DRAFT STY-B02-008..010):
     // `Obj02 Time Trial + target speed`'s time_trial_041_nar (official flow
     // 21 root 1815), `Obj03 Delay` (10 s, Delay #96) and `Obj03 Time
-    // Trial`'s invitation (flat 907, flow 21 row 28505).
+    // Trial`'s invitation (flat 907, flow 21 row 28505) and its story event
+    // time_trial_042_nar (official root 4197).
     Chapter {
         delays: &[
             2_630_848_869_652_559_346,
@@ -259,6 +260,10 @@ const EXPECTED: &[Chapter] = &[
             (
                 "gameplay/gamemodes/time_trial_041_nar",
                 2_790_938_272_479_611_464,
+            ),
+            (
+                "gameplay/gamemodes/time_trial_042_nar",
+                2_872_098_137_033_055_154,
             ),
         ],
         ..Chapter::named("gameplay/progression/missionchapters/build02")

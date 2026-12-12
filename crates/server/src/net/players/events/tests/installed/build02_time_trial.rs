@@ -253,3 +253,57 @@ fn the_ordinary_time_trial_at_speed_leaves_the_story_objective_active() {
     assert!(run.race_ms.is_some(), "the ordinary trial finished");
     assert!(completed(&run.story).is_empty(), "{:?}", run.story);
 }
+
+// Spec: STY-B02-011
+/// Tanel's Leap (`time_trial_042_nar`), `Obj03 Time Trial`'s story event:
+/// the installed rule (position == 1, the trial's met target) re-homed on
+/// objective 30. Within the 223 s target the trial completes it; after the
+/// target it does not (READ installed reporter and filter; OBSERVED
+/// official finish 160.738 s, research `r37/build02-next`).
+#[test]
+fn the_second_time_trial_completes_on_its_met_target_only() {
+    const OBJ03_TIME_TRIAL: u64 = crate::messages::chapters::build02::OBJ03_TIME_TRIAL;
+    const TT042: &str = "gameplay/gamemodes/time_trial_042_nar";
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    assert!(
+        crate::messages::chapters::build02::CHAPTER
+            .story_events
+            .contains(&(TT042, OBJ03_TIME_TRIAL))
+    );
+    let prepared = installed.prepare(&[TT042]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let content = prepared.contents().next().unwrap().clone();
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let rule = installed
+        .index
+        .objective_results(&BTreeSet::from([OBJ03_TIME_TRIAL]))
+        .unwrap()
+        .remove(0);
+    assert!(rule.speed.is_none(), "no speed gate on the second trial");
+    let requirement = rule.requirement.as_ref().expect("a position filter");
+    assert!(requirement.accepts(1) && !requirement.accepts(0));
+    let target = f64::from(content.event().game_mode.target_time.unwrap()) * 1000.;
+    for (pace, completes) in [(WINNING_PACE, true), (15., false)] {
+        let (progression, loaded) = progression(&rule);
+        let (mut h, run, now, frame, _) = drive_to_intro_end(&world, Arc::new(content.clone()));
+        h.listener.progression = Some(progression);
+        h.listener.persistent = Some(loaded);
+        let run =
+            drive_from_countdown_at(h, run, now, frame, &mut |_: &mut Harness, _: u64| {}, pace);
+        let race_ms = f64::from(run.race_ms.unwrap());
+        assert_eq!(
+            race_ms <= target,
+            completes,
+            "{race_ms} ms against {target}"
+        );
+        assert_eq!(
+            completed(&run.story),
+            if completes { vec![30] } else { Vec::new() },
+            "{race_ms} ms: {:?}",
+            run.story
+        );
+    }
+}
