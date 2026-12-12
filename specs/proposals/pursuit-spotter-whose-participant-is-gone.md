@@ -49,6 +49,13 @@ racer=1060` at 08:46:51.283, then `cop stowed: outside every participant view co
 08:47:54.328, with no soft-chase release in between. That is 28 s before the disconnect at
 08:48:22.631. The log has no method 4 rows, so whether 1041 was the client's spotter at that
 moment is unknown. In any case this path cannot account for the 230 s of hold before 08:47:54.
+The same log (OBSERVED, review) has only two other soft chases in the pursuit: cop 658 on racer
+706 (granted 08:44:06.976, released 08:45:54.733, car and actor deleted 08:45:54.984) and cop
+762 on racer 736 (08:44:12.429 to 08:45:09.424, car deleted 08:45:10.025), both with the
+participant held. So from 08:45:54.984 to 08:46:51.283 no other chase had a cop with a car, and
+(INFERRED from the candidate set above) the client could name no spotter. The hold in those
+56 s cannot be step 3; it needs step 4 (a chasing cop with a car within 250 m) or step 2 (a
+roadblock within 40 m), or the escape update did not run at all (the log cannot tell).
 
 ## What the client does (TRACED, this lane)
 
@@ -62,8 +69,17 @@ sit in the net sub-object at +0x30 (init 0x144270f40): visibleFromParticipant (+
 hiddenFromParticipant (+0x188) and updateExternalSpotted (+0x1a0). These are selector 46 methods
 2, 3 and 4.
 
+The type info 0x143031060 is zero in the flat image (filled at run time), so the class is
+named by two other facts (TRACED, review): the constructor stores the net sub-object vtable
+0x1421bd078, whose slot 3 is the invoker init 0x144270f40 with the
+`ClientTargetVisibilityEntity::...Invoker` names, and the manager vtable 0x1421bd788 (slot 2 =
+0x1442707c0) is installed by the factory at 0x144266f00, which registers the name
+"ClientTargetVisibilityEntity".
+
 The update runs once per frame for each entity (0x1442707c0) whose target participant (+0x1c0)
-and that participant's vehicle exist.
+exists and passes the check 0x14411c680 on the entity's +0x48 (not read). If the target has no
+vehicle, steps 1 and 2 are skipped and the result is "nobody", so step 3 clears a cached
+spotter (0x144270853 -> 0x14427092c with the result 0).
 
 1. Each tracked cop (list +0x1d8). If the cop's participant is gone, the entry is erased and
    nothing is sent (0x1442708bf-0x144270908). Otherwise 0x144271e70 sets state 2 when the cop's
@@ -72,7 +88,8 @@ and that participant's vehicle exist.
    when the car is gone. A change to 2 sends method 2 and a change to 1 sends method 3. After one
    method 2 in a frame, the rest of the list waits for the next frame.
 2. The spotter, 0x144271b20. It walks the participants of a linked object (+0x1b8, map +0x2a8 via
-   0x14426cc60), skips the target itself, and goes through each one's list (+0x88..+0x90,
+   0x14426cc60), skips every object whose participant (+0x80) is the target itself, i.e. the
+   target's own chase (0x144271c2d-0x144271c6e), and goes through each other one's list (+0x88..+0x90,
    24-byte records with a participant token at +8). It keeps the nearest participant that is
    alive, has a vehicle, is within 200 m (squared distance <= 40000.0, 0x141fa2310) and passes
    0x1442624b0.
