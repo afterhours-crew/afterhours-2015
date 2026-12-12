@@ -483,14 +483,24 @@ impl Population {
         siren: bool,
         search_light: bool,
     ) -> Result<Option<(ai::Ids, [f32; 3], Changes)>, Error> {
-        let Some(selected) = content.personas.iter().find(|p| {
-            content.vehicles.get(&p.vehicle).is_some_and(|def| {
-                def.profile
-                    .kinds()
-                    .iter()
-                    .any(|k| matches!(k, vehicle::Kind::Siren))
+        let selected = content
+            .personas
+            .iter()
+            .find(|p| {
+                content.vehicles.get(&p.vehicle).is_some_and(|def| {
+                    def.profile
+                        .kinds()
+                        .iter()
+                        .any(|k| matches!(k, vehicle::Kind::Siren))
+                })
             })
-        }) else {
+            .or_else(|| {
+                content.personas.iter().find(|p| {
+                    let v = p.vehicle.to_ascii_lowercase();
+                    v.contains("crownvictoriapoliceinterceptor") || v.contains("police")
+                })
+            });
+        let Some(selected) = selected else {
             return Ok(None);
         };
         let definition = content

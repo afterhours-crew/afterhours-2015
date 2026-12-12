@@ -528,7 +528,7 @@ impl PlayerListener {
                     && combined.deleted.is_empty()
                 {
                     let key = police.next_key;
-                    if let Ok(Some((ids, pos, spawned))) = population.spawn_police_car(
+                    match population.spawn_police_car(
                         &mut players,
                         connection,
                         self.persona,
@@ -540,32 +540,38 @@ impl PlayerListener {
                         target_siren,
                         target_light,
                     ) {
-                        police.next_key = key.saturating_add(1);
-                        police.units.insert(
-                            key,
-                            CopUnit {
-                                ids,
-                                goal: target_goal,
-                                siren: target_siren,
-                                search_light: target_light,
-                                born_ms: now_ms,
-                                position: pos,
-                            },
-                        );
-                        police.cops.insert(ids.participant, pos);
-                        police.cops.insert(ids.vehicle, pos);
-                        combined.records.extend(spawned.records);
-                        combined.calls.extend(spawned.calls);
-                        combined.deleted.extend(spawned.deleted);
-                        tracing::info!(
-                            participant = ids.participant,
-                            actor = ids.actor,
-                            vehicle = ids.vehicle,
-                            ?target_goal,
-                            siren = target_siren,
-                            count = police.units.len(),
-                            "owned police vehicle spawned"
-                        );
+                        Ok(Some((ids, pos, spawned))) => {
+                            police.next_key = key.saturating_add(1);
+                            police.units.insert(
+                                key,
+                                CopUnit {
+                                    ids,
+                                    goal: target_goal,
+                                    siren: target_siren,
+                                    search_light: target_light,
+                                    born_ms: now_ms,
+                                    position: pos,
+                                },
+                            );
+                            police.cops.insert(ids.participant, pos);
+                            police.cops.insert(ids.vehicle, pos);
+                            combined.records.extend(spawned.records);
+                            combined.calls.extend(spawned.calls);
+                            combined.deleted.extend(spawned.deleted);
+                            tracing::info!(
+                                participant = ids.participant,
+                                actor = ids.actor,
+                                vehicle = ids.vehicle,
+                                ?target_goal,
+                                siren = target_siren,
+                                count = police.units.len(),
+                                "owned police vehicle spawned"
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            tracing::warn!(key, ?error, "owned police vehicle spawn failed");
+                        }
                     }
                 }
             }
