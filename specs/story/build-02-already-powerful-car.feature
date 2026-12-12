@@ -92,7 +92,7 @@ Feature: Start Build 02 with a car that already has the power Amy asks for
     Then the server activates the Obj03 time trial objective
     And Amy's invitation build_02_obj03_pho_invite_01 arrives in the phone, once, with the activation, and is saved
 
-  # Evidence [TRACED]: the installed `Obj03 Time Trial` (#133) completes through its result reporter and a position == 1 filter, enabled while the objective is active and build_02_obj03_pho_invite_01 or its recommended sibling was read (server reader `nfs_content::progression::results`); a trial reports position 1 when its target is met (proposal trial-position-in-result-filters). Evidence [OBSERVED]: official Amy Medium flow 21, narrative TT042 (root 4197, record 3877085906) finishes at 160.738 s against the 223 s target, after 907 was read at row 29599.
+  # Evidence [TRACED]: the installed `Obj03 Time Trial` (#133) completes through its result reporter and a position == 1 filter, enabled while the objective is active and build_02_obj03_pho_invite_01 or its recommended sibling was read (server reader `nfs_content::progression::results`); a trial reports position 1 when its target is met (proposal trial-position-in-result-filters). Evidence [OBSERVED]: official Amy Medium flow 21, narrative TT042 (root 4197, record 3877085906) finishes at 160.738 s against the 223 s target, after 907 was read at row 29599. Evidence [OBSERVED]: in the client update that enters TT042's start volume 150 (row 39180) the owned car 307 reports zero velocity at [1442.796875, 102.34375, -954.9921875], 0.008 m from the installed restart[0], 34 ms after resting at [-486.7734, 95.5156, 94.7578] (row 39178); the trial's AI route starts from that pose (research r37/build02-next/check_tt042_road: navigation start succeeds there and fails off the road).
   @STY-B02-011
   Scenario Outline: Amy's second time trial completes when the narrative "Tanel's Leap" meets its target
     Given the Obj03 time trial objective is active and Amy's invitation 907 was read
@@ -103,3 +103,11 @@ Feature: Start Build 02 with a car that already has the power Amy asks for
       | result | outcome           |
       | within | completes         |
       | after  | does not complete |
+
+  # Evidence [OBSERVED]: official Amy Medium flow 21 (research r37/build03-lane/check_story_parts.py --part tt042, rows 49632, 49656 and 49975): 399 ms after the narrative TT042 result the host offers IntakeManifoldItemData 918f58f9a6b08c585faf8041195743ed unowned in the shop for 1,520 (sell 988, Items notification, state 4); 6,301 ms after the offer it adds the part message (flat 368, attachment 0024e30277, unread). Evidence [READ]: the installed item document's story unlock for objective 2872098137033055154 (Obj03 Time Trial) names that part. Evidence [TRACED]: the client sends a part message only when the player holds exactly one copy of the part after the grant (the build01 manifold gate of the story rewards specs), so a driver who already holds it gets no message.
+  @STY-B02-012
+  Scenario: Winning Tanel's Leap offers the intake manifold and sends its part message
+    Given the Obj03 time trial objective is active and Amy's invitation 907 was read
+    When the driver wins the narrative "Tanel's Leap" time trial within its target time
+    Then the server offers the intake manifold in the shop for 1,520, owned by nobody, and saves the offer
+    And unless the driver already holds that part, its part message arrives in the phone once, after the offer, and is saved
