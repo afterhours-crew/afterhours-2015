@@ -65,9 +65,13 @@ mesh consumer was not traced.
 ## Not proposed
 
 The siren. Official outlaw-drag (RAN `scan_siren.py`): flag 0 of the Siren component goes true
-on 10 of the 119 police cars created in the capture: car 2259 at 832.571 s, 12 ms before drag ep2's activation row at
-832.583 s; car 3576 at 995.184 s, 3.2 s after its creation; eight cars created with
+on 10 of the 119 police cars created in the capture: car 2259 (initiating cop 2257) in the SAME datagram as drag ep2's
+activation, row 41887 at 832.583 s (corrected 2026-12-12: the first scan stamped it with the previous row's clock, 832.571 s); car 3576 at 995.184 s, 3.2 s after its creation; eight cars created with
 `[Some(true), Some(false)]` (1233.786 to 2523.898 s). The other cars of the same chases keep it
 false, so flag 0 is not "a chasing officer's siren". What sets it, and what the client plays or
 lights from it, is not traced. Our server never sets it. No rule is proposed until the setter is
 traced.
+
+Siren follow-up (2026-12-12): the replay's corresponding cop 336 / car 338 never sent any later siren field across the whole
+verified in-race escape. Trace the switch from the official initiating cop 2257 / car 2259 at its activation (row 41887) and
+its client effect before proposing a rule.
