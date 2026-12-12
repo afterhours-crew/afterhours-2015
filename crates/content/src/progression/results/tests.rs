@@ -552,3 +552,48 @@ fn installed_direct_result_filters_resolve() {
     let categories: BTreeSet<_> = rules.iter().map(|r| r.categories.clone()).collect();
     assert_eq!(categories.len(), 4, "each objective has its own category");
 }
+
+/// Build02 `Obj02 Time Trial + target speed` (#137) completes through
+/// EventAndGate #103: the narrative event's reported result (any result,
+/// no position filter) AND CompareFloat #84 `A>=B` on the car's speed
+/// inside the narrative event's context, B = 67.05599975585938 m/s. The
+/// gate resets 5 s after the participant leaves the context. On the wire
+/// (research `r37/build02-next/speed_wire.log`): the chassis codec reads
+/// 67.056 back as 67.03125, which fails; 67.0625 and the recorded
+/// narrative vector [-15.59375, 5.25, -65.09375] pass.
+// Spec: STY-B02-008
+#[test]
+fn installed_build02_time_trial_needs_its_result_and_the_target_speed() {
+    use crate::Options;
+    const OBJ02_TIME_TRIAL: u64 = 2_790_938_272_479_611_464;
+    let Some(dir) = crate::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index = AssetIndex::open(std::path::Path::new(&dir), &Options::default()).unwrap();
+    let rules = index
+        .objective_results(&BTreeSet::from([OBJ02_TIME_TRIAL]))
+        .unwrap();
+    let [rule] = rules.as_slice() else {
+        panic!("one rule: {rules:?}")
+    };
+    assert_eq!(rule.objective, OBJ02_TIME_TRIAL);
+    assert!(rule.requirement.is_none(), "any reported result");
+    assert!(rule.feedback.is_empty());
+    assert!(!rule.categories.is_empty());
+    assert!(
+        rule.enabled
+            .facts()
+            .any(|f| f == Fact::Active(OBJ02_TIME_TRIAL))
+    );
+    let gate = rule.speed.as_ref().expect("the speed gate #103");
+    assert_eq!(gate.threshold_bits, 67.056_f32.to_bits());
+    assert_eq!(f64::from(gate.threshold()), 67.055_999_755_859_38);
+    assert_eq!(gate.leave_reset, std::time::Duration::from_secs(5));
+    assert!(!gate.context.is_empty());
+    let length = |v: [f32; 3]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    assert!(!gate.reached(67.031_25), "codec-rounded 67.056");
+    assert!(!gate.reached(0.));
+    assert!(gate.reached(gate.threshold()), "A>=B: equal passes");
+    assert!(gate.reached(67.0625));
+    assert!(gate.reached(length([-15.593_75, 5.25, -65.093_75])));
+}

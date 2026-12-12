@@ -60,3 +60,54 @@ Feature: Start Build 02 with a car that already has the power Amy asks for
     When the driver joins a new session with the REP lull still active
     Then the server notes the driver's REP at that moment and counts the 180 and 1,200 seconds from then
     And REP earned before the new session does not count toward the 25,000
+
+  # Evidence [TRACED]: the installed build02 chapter (research r37/build02-next/README.md and check_next.py): EventAndGate #103 (two events) completes `Obj02 Time Trial + target speed` (#137). Its inputs are ParticipantResultReporter #131's Reported (details #100, no score filter, enabled with the objective) and `gatebyproperty` #18, which passes CompareFloat #84 `A>=B` while ParticipantContextReporter #127 (the narrative event's category) reports the participant in context. A is the length (VectorMathOp #177) of RaceVehiclePhysicsQuery #145's velocity behind PropertyGate #38, opened on entering the context; B is the description prefab's Float, 67.05599975585938 m/s (241.4 km/h, 150 mph). Delay #94 resets the gate 5 s after the participant leaves the context. Evidence [OBSERVED]: official Amy Medium flow 21: narrative TT041 tracking from row 20606, the local car's first chassis sample above the threshold at row 21073 (67.1411 m/s, vector [-15.59375, 5.25, -65.09375]), the finish at 129.076 s against the 193 s target; the chassis codec reads an input of 67.056 back as 67.03125 and keeps 67.0625 (r37/build02-next/speed_wire.log). Evidence [INFERRED]: the server counts the speed in the racing phase only (after the countdown, before the finish); the official crossing was 8.516 s after tracking began.
+  @STY-B02-008
+  Scenario Outline: Amy's time trial completes when the narrative trial finishes after the car reached the target speed in it
+    Given the Build 02 time trial objective is active and Amy's invitation was read
+    And the driver races the narrative "Red Makes It Faster" time trial
+    When the car's reported speed, as the server decodes it, reaches <speed> m/s during the race
+    And the driver finishes the trial
+    Then the server <outcome> the time trial objective
+
+    Examples:
+      | speed                                   | outcome                  |
+      | 67.03125 (an input of 67.056 on the wire) | does not complete        |
+      | 67.0625                                 | completes                |
+      | 67.1411 (the recorded narrative vector) | completes                |
+      | 25, finishing after the target time     | does not complete        |
+
+  # Evidence [TRACED]: the context reporter #127 holds the narrative event's category, which the ordinary `time_trial_041` does not carry (asserted by the server test). Evidence [OBSERVED]: official flow 21 ordinary TT041 (root 2968, record 1156712115) also exceeded the threshold, after the objective had completed.
+  @STY-B02-009
+  Scenario: The ordinary trial at the same speed leaves Amy's objective active
+    Given the Build 02 time trial objective is active and Amy's invitation was read
+    When the driver finishes the ordinary "Red Makes It Faster" time trial after reaching 67.1411 m/s in it
+    Then the server does not complete the time trial objective
+
+  # Evidence [TRACED]: completing #137 activates `Obj03 Delay` (#144, Delay #96, 10 s world time), whose completion activates `Obj03 Time Trial` (#133, the TT042 objective). Evidence [OBSERVED]: official flow 21 adds build_02_obj03_pho_invite_01 (flat 907) at row 28505, about 10 s after the TT041 objective completed, and the client reads it at row 29599. The invitation goes through a picker prefab (#19) between two messages; the installed reader resolves the normal member build_02_obj03_pho_invite_01 to `Obj03 Time Trial` on the normal manager and refuses the recommended member, which no official recording shows.
+  @STY-B02-010
+  Scenario: Ten seconds after the time trial, Amy invites the driver to the next time trial
+    Given the server has completed the Build 02 time trial objective
+    When 10 more seconds of world time have passed
+    Then the server activates the Obj03 time trial objective
+    And Amy's invitation build_02_obj03_pho_invite_01 arrives in the phone, once, with the activation, and is saved
+
+  # Evidence [TRACED]: the installed `Obj03 Time Trial` (#133) completes through its result reporter and a position == 1 filter, enabled while the objective is active and build_02_obj03_pho_invite_01 or its recommended sibling was read (server reader `nfs_content::progression::results`); a trial reports position 1 when its target is met (proposal trial-position-in-result-filters). Evidence [OBSERVED]: official Amy Medium flow 21, narrative TT042 (root 4197, record 3877085906) finishes at 160.738 s against the 223 s target, after 907 was read at row 29599. Evidence [OBSERVED]: in the client update that enters TT042's start volume 150 (row 39180) the owned car 307 reports zero velocity at [1442.796875, 102.34375, -954.9921875], 0.008 m from the installed restart[0], 34 ms after resting at [-486.7734, 95.5156, 94.7578] (row 39178); the trial's AI route starts from that pose (research r37/build02-next/check_tt042_road: navigation start succeeds there and fails off the road).
+  @STY-B02-011
+  Scenario Outline: Amy's second time trial completes when the narrative "Tanel's Leap" meets its target
+    Given the Obj03 time trial objective is active and Amy's invitation 907 was read
+    When the driver finishes the narrative "Tanel's Leap" time trial <result> its target time
+    Then the server <outcome> the Obj03 time trial objective
+
+    Examples:
+      | result | outcome           |
+      | within | completes         |
+      | after  | does not complete |
+
+  # Evidence [OBSERVED]: official Amy Medium flow 21 (research r37/build03-lane/check_story_parts.py --part tt042, rows 49632, 49656 and 49975): 399 ms after the narrative TT042 result the host offers IntakeManifoldItemData 918f58f9a6b08c585faf8041195743ed unowned in the shop for 1,520 (sell 988, Items notification, state 4); 6,301 ms after the offer it adds the part message (flat 368, attachment 0024e30277, unread). Evidence [READ]: the installed item document's story unlock for objective 2872098137033055154 (Obj03 Time Trial) names that part. Evidence [TRACED]: the client sends a part message only when the player holds exactly one copy of the part after the grant (the build01 manifold gate of the story rewards specs), so a driver who already holds it gets no message.
+  @STY-B02-012
+  Scenario: Winning Tanel's Leap offers the intake manifold and sends its part message
+    Given the Obj03 time trial objective is active and Amy's invitation 907 was read
+    When the driver wins the narrative "Tanel's Leap" time trial within its target time
+    Then the server offers the intake manifold in the shop for 1,520, owned by nobody, and saves the offer
+    And unless the driver already holds that part, its part message arrives in the phone once, after the offer, and is saved

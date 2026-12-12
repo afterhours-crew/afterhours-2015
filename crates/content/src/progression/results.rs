@@ -10,6 +10,9 @@ use crate::{Error, assets::AssetIndex, graph::*};
 use nfs_frostbite::ebx::{Pointer, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod speed_gate;
+pub use speed_gate::SpeedGate;
+
 const COMPLETE: u32 = 448_895_852;
 const REPORTED: u32 = 89_858_563;
 const ENABLED: u32 = 2_662_400;
@@ -44,6 +47,10 @@ pub struct Completion {
     /// 2 sends `build_01_obj03_pho_feedback02_goodresult_01`, 3 or worse
     /// `build_02_obj06_pho_feedback03_badresult_01`).
     pub feedback: Vec<Feedback>,
+    /// None: the result alone completes. Some: the result completes only
+    /// when the car's speed reached the gate's threshold inside the event
+    /// context (installed build02 EventAndGate #103, [`speed_gate`]).
+    pub speed: Option<SpeedGate>,
 }
 
 /// One result message: its persisted hash, its manager serializer and the
@@ -550,7 +557,15 @@ fn read<S: Source>(
         }
         let (source, port) = super::delays::server_source(graph, &node.site, COMPLETE)?;
         let mut feedback = Vec::new();
-        let (reporter, port, requirement) = if graph
+        let mut speed = None;
+        let (reporter, port, requirement) = if port == speed_gate::OUT
+            && graph.object(&source)?.class == "EventAndGateEntityData"
+        {
+            // Build02 #103: the result AND the speed inside the event.
+            let (reporter, gate) = speed_gate::read(graph, &source)?;
+            speed = Some(gate);
+            (reporter, REPORTED, None)
+        } else if graph
             .object(&source)?
             .class
             .ends_with("ReferenceObjectData")
@@ -593,6 +608,7 @@ fn read<S: Source>(
             enabled,
             requirement,
             feedback,
+            speed,
         });
     }
     if &found != objectives {

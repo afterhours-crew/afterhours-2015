@@ -374,3 +374,49 @@ fn installed_story_parts_each_have_a_part_message() {
     assert_eq!(part(2_320_741_721_389_474_841), Some(0x401c_0c8e));
     assert_eq!(part(2_879_990_053_341_782_397), Some(0x24e3_0274));
 }
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): build02's `Obj03 Time
+/// Trial` (Tanel's Leap) grants the intake manifold 918f58f9..., which the
+/// item document offers for 1,520 (sell 988): the official flow 21 offer of
+/// row 49656.
+// Spec: STY-B02-012
+#[test]
+fn installed_tanels_leap_grants_the_intake_manifold_for_1520() {
+    let Some(dir) = crate::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index =
+        crate::assets::AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default())
+            .unwrap();
+    let stable = index.identity.progression.ports["stable_id"];
+    let rows = story_unlocks(&mut index.assets, &super::super::STORY_CHAPTERS, stable).unwrap();
+    let tt042: Vec<_> = rows
+        .iter()
+        .filter(|r| r.objective == 2_872_098_137_033_055_154)
+        .collect();
+    assert_eq!(tt042.len(), 1, "{rows:?}");
+    assert!(
+        tt042[0].chapter.ends_with("/build02"),
+        "{}",
+        tt042[0].chapter
+    );
+    let guid = "918f58f9a6b08c585faf8041195743ed";
+    assert_eq!(nfs_frostbite::hex(&tt042[0].definition), guid);
+    let document: serde_json::Value =
+        serde_json::from_slice(&super::super::build(&mut index.assets, stable).unwrap()).unwrap();
+    let definition = document["definitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["guid"] == guid)
+        .unwrap();
+    assert_eq!(definition["class"], "IntakeManifoldItemData");
+    assert_eq!(definition["buy_price"], 1520);
+    assert_eq!(definition["sell_price"], 988);
+    assert!(
+        document["purchase_offers"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(guid))
+    );
+}

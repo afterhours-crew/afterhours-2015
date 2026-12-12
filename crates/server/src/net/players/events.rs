@@ -418,6 +418,11 @@ struct Race {
     /// This start's token, unique in the session (`State::starts`); steps
     /// scheduled for this race carry it.
     start_token: u64,
+    /// The highest speed (m/s, the length of the decoded chassis velocity
+    /// of the newest report received by each world tick) while racing: past
+    /// the countdown, before the finish. A story objective's speed gate
+    /// reads it at the finish (installed build02 #103, `STY-B02-008`).
+    top_speed: Option<f32>,
 }
 #[derive(Clone, Debug, Default)]
 struct Entry {
@@ -1301,7 +1306,37 @@ impl PlayerListener {
     /// Advance owned events: free-roam membership, queued client inputs, due host
     /// steps, cooldowns and DNF deadlines. Runs between frames on the committed world.
     pub(in crate::net) fn advance_events(&mut self, now_ms: u64) -> Result<(), replication::Error> {
+        self.sample_event_speeds(now_ms);
         self.event_pass(now_ms, Pass::Full)
+    }
+
+    /// Note each racing car's speed this tick: the host's rule for a vehicle
+    /// query (E914 host scan rows: velocity from the newest report received
+    /// by the tick), read on the decoded wire value, so the chassis codec's
+    /// rounding applies (an input of 67.056 m/s reads back 67.03125).
+    /// INFERRED window: the build02 speed gate opens when the participant
+    /// enters the event's context and the official first crossing was 8.516
+    /// s after tracking began; the server counts the racing phase only.
+    fn sample_event_speeds(&mut self, now_ms: u64) {
+        for entry in self.event_state.entries.values_mut() {
+            let Some(race) = entry.race.as_mut() else {
+                continue;
+            };
+            if race.phase != Phase::Racing || race.finish.is_some() || race.exit.is_some() {
+                continue;
+            }
+            let Some(motion) = self
+                .players
+                .physics_at(race.car, now_ms as f64)
+                .and_then(|physics| physics.decode([0.; 3]).ok())
+            else {
+                continue;
+            };
+            let speed = motion.velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if speed.is_finite() {
+                race.top_speed = Some(race.top_speed.map_or(speed, |top| top.max(speed)));
+            }
+        }
     }
 
     /// The world loop's second event pass in a tick, after the pursuit pass
@@ -3203,6 +3238,7 @@ impl PlayerListener {
             drag: None,
             held_fires: Vec::new(),
             start_token,
+            top_speed: None,
         });
         records.push(intro);
         event_flags(content, players, state, participant, 0, now_ms, out)?;
@@ -4656,13 +4692,14 @@ impl PlayerListener {
             .checked_add(1)
             .filter(|n| *n < 1 << 19)
             .ok_or(replication::Error::Bound)?;
-        match self.event_completion(
+        match self.event_completion_at_speed(
             content,
             participant,
             state.completed,
             finish,
             award_rep,
             race.speedwall.as_ref(),
+            race.top_speed,
         )? {
             Some(request) => {
                 race.credit_batch = Some(request.batch_id);
@@ -4688,6 +4725,7 @@ impl PlayerListener {
     /// The completion's durable rewards as one credit. Its batch ID takes the
     /// session's credit base with bit 19 set and the session's completion ordinal,
     /// apart from the driving credits' sequence.
+    #[cfg(test)]
     pub(super) fn event_completion(
         &self,
         content: &event_logic::Content,
@@ -4696,6 +4734,30 @@ impl PlayerListener {
         finish: Finish,
         award_rep: i32,
         progress: Option<&nfs_world::speedwall::Progress>,
+    ) -> Result<Option<AwardRequest>, replication::Error> {
+        self.event_completion_at_speed(
+            content,
+            participant,
+            ordinal,
+            finish,
+            award_rep,
+            progress,
+            None,
+        )
+    }
+
+    /// [`Self::event_completion`] with the race's highest sampled speed
+    /// (`Race::top_speed`), which a speed-gated story objective requires.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn event_completion_at_speed(
+        &self,
+        content: &event_logic::Content,
+        participant: u16,
+        ordinal: u64,
+        finish: Finish,
+        award_rep: i32,
+        progress: Option<&nfs_world::speedwall::Progress>,
+        top_speed: Option<f32>,
     ) -> Result<Option<AwardRequest>, replication::Error> {
         let rewards = content.rewards_for_finish(finish)?;
         let rep = rewards
@@ -4727,10 +4789,11 @@ impl PlayerListener {
                     .as_deref()
                     .ok_or(replication::Error::Shape)?;
                 progression
-                    .played_result_objective(
+                    .played_result_objective_at_speed(
                         content.played(),
                         &content.event().categories,
                         content.result_position(finish)?,
+                        top_speed,
                         loaded,
                     )
                     .map_err(|_| replication::Error::Shape)?

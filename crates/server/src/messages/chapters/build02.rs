@@ -59,9 +59,24 @@
 //! #168, no restrictor). OBSERVED, official Amy Medium (telemetry seconds):
 //! the Time Attack objective at 1717 s, `Rep lull Delay` at 1727 s, `Rep
 //! lull` at 2664 s, `Obj02 Delay` at 2674 s; flow 21 row 17269 adds flat
-//! 396 (2674.249 s) and row 17523 reads it. Not built: the trial's own
-//! completion (the speed gate #103, `nfs_content` reports "unsupported
-//! objective result reporter policy").
+//! 396 (2674.249 s) and row 17523 reads it.
+//!
+//! The trial (DRAFT `STY-B02-008`, `STY-B02-009`): EventAndGate #103
+//! completes `Obj02 Time Trial + target speed` on a reported result of
+//! the narrative `time_trial_041_nar` ([`OBJ02_EVENT`]) once the car's
+//! speed reached 67.05599975585938 m/s inside that event's context
+//! (`nfs_content::progression::results::SpeedGate`; the server samples the
+//! decoded chassis velocity of each tick while racing). OBSERVED, official
+//! flow 21: tracking from row 20606, the first chassis sample above the
+//! threshold at row 21073 (67.1411 m/s), the finish at 129.076 s.
+//! Its completion activates `Obj03 Delay` (#144, Delay #96 10 s,
+//! [`OBJ03_DELAY`]), whose completion activates `Obj03 Time Trial` (#133).
+//! #133's activation sends `build_02_obj03_pho_invite_01` ([`OBJ03_INVITATION`],
+//! flat 907; OBSERVED official flow 21 row 28505, about 10 s after the
+//! trial's completion, read at row 29599), the normal member of picker
+//! prefab #19 (READ: the production active-objective reader resolves it to
+//! objective #133 on the normal manager). Not built: the
+//! `..._invite_autolog_recommended_01` member (the reader refuses it).
 use super::Chapter;
 
 const NAME: &str = "gameplay/progression/missionchapters/build02";
@@ -99,6 +114,23 @@ pub const FMV_DELAY: u64 = 2_877_808_324_770_427_796;
 /// UniqueMessageSender #168 (official flat 396, flow 21 row 17269).
 pub const OBJ02_INVITATION: &str = "gameplay/progression/messages/build_02_obj02_pho_invite_01";
 
+/// `Obj02 Time Trial + target speed`'s story event (installed category of
+/// details #100; official flow 21: `time_trial_041_nar`, root 1815, record
+/// 3880430225; 32 checkpoints, 193 s target).
+pub const OBJ02_EVENT: &str = "gameplay/gamemodes/time_trial_041_nar";
+/// `Obj03 Time Trial` (#133)'s normal invitation (official flat 907).
+pub const OBJ03_INVITATION: &str = "gameplay/progression/messages/build_02_obj03_pho_invite_01";
+/// `Obj03 Time Trial` (#133, the TT042 objective): completed by first
+/// place in its story event (installed reporter with the position == 1
+/// filter, read by `nfs_content::progression::results`).
+pub const OBJ03_TIME_TRIAL: u64 = 2_872_098_137_033_055_154;
+/// `Obj03 Time Trial`'s story event (official flow 21:
+/// `time_trial_042_nar`, root 4197, record 3877085906; 34 checkpoints,
+/// 223 s target, official finish 160.738 s).
+pub const OBJ03_EVENT: &str = "gameplay/gamemodes/time_trial_042_nar";
+/// `Obj03 Delay` (#144): the 10 s timer after the time trial.
+pub const OBJ03_DELAY: u64 = 2_555_981_524_632_919_904;
+
 /// The objectives a REP lull completes
 /// (`nfs_content::progression::delays::rep_lull`).
 pub const REP_LULLS: &[u64] = &[REP_LULL];
@@ -127,9 +159,10 @@ pub const CHAPTER: Chapter = Chapter {
         OBJ01B_DELAY,
         REP_LULL_DELAY,
         OBJ02_DELAY,
+        OBJ03_DELAY,
         FMV_DELAY,
     ],
-    invitations: &[OBJ02_INVITATION],
+    invitations: &[OBJ02_INVITATION, OBJ03_INVITATION],
     // The garage FMV invitation, registered only with build02's composite
     // video mission (`messages::OUT_DRIVING_COMPOSITES`; installed sequence
     // `build03statedemogaragecompositestatesequence`, `Enabled` field 169,
@@ -139,6 +172,10 @@ pub const CHAPTER: Chapter = Chapter {
     // host stop + 80.996 s, Completed 43 ms later, leave, then the
     // completion EventSync (#409 round 37, `garage-21.json`).
     out_driving: &["gameplay/progression/messages/build_02_pho_invitefmv_01"],
-    story_events: &[(OBJ01B_EVENT, OBJ01B_RACE)],
+    story_events: &[
+        (OBJ01B_EVENT, OBJ01B_RACE),
+        (OBJ02_EVENT, OBJ02_TIME_TRIAL),
+        (OBJ03_EVENT, OBJ03_TIME_TRIAL),
+    ],
     ..Chapter::named(NAME)
 };

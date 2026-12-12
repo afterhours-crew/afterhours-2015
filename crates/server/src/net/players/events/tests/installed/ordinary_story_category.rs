@@ -237,6 +237,7 @@ fn an_ordinary_finish_sends_no_message_of_an_inactive_story_rule() {
             details: ("constructed".into(), 0),
             enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
             requirement: None,
+            speed: None,
             feedback: vec![Feedback {
                 hash: 0x135,
                 manager: 4,

@@ -62,6 +62,7 @@ fn story_with(
                 details: ("constructed".into(), 0),
                 enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
                 requirement,
+                speed: None,
                 feedback: Vec::new(),
             }])
             .unwrap();

@@ -237,22 +237,41 @@ const EXPECTED: &[Chapter] = &[
     // and `Obj02 Time Trial + target speed`'s invitation (flat 396, flow 21
     // row 17269). `FMV Delay` (30 s; official telemetry 3293 s -> 3323 s,
     // flat 804 at +30,001 ms, flow 21 row 53974) before BuildFMV03.
+    // The time trial (lane trials, DRAFT STY-B02-008..010):
+    // `Obj02 Time Trial + target speed`'s time_trial_041_nar (official flow
+    // 21 root 1815), `Obj03 Delay` (10 s, Delay #96) and `Obj03 Time
+    // Trial`'s invitation (flat 907, flow 21 row 28505) and its story event
+    // time_trial_042_nar (official root 4197).
     Chapter {
         delays: &[
             2_630_848_869_652_559_346,
             2_789_926_376_615_505_061,
             2_749_273_244_013_949_143,
             2_391_498_941_278_400_520,
+            2_555_981_524_632_919_904,
             2_877_808_324_770_427_796,
         ],
-        invitations: &["gameplay/progression/messages/build_02_obj02_pho_invite_01"],
+        invitations: &[
+            "gameplay/progression/messages/build_02_obj02_pho_invite_01",
+            "gameplay/progression/messages/build_02_obj03_pho_invite_01",
+        ],
         // Its garage FMV invitation (#409 round 37, lane garage: official
         // Amy Medium flow 21 flat 804, row 53974), with its composite.
         out_driving: &["gameplay/progression/messages/build_02_pho_invitefmv_01"],
-        story_events: &[(
-            "gameplay/gamemodes/timeattack_014_nar",
-            2_646_352_708_348_953_195,
-        )],
+        story_events: &[
+            (
+                "gameplay/gamemodes/timeattack_014_nar",
+                2_646_352_708_348_953_195,
+            ),
+            (
+                "gameplay/gamemodes/time_trial_041_nar",
+                2_790_938_272_479_611_464,
+            ),
+            (
+                "gameplay/gamemodes/time_trial_042_nar",
+                2_872_098_137_033_055_154,
+            ),
+        ],
         ..Chapter::named("gameplay/progression/missionchapters/build02")
     },
     // dragrace01 (#409 gap 22, lane travis): `TravisIntroDelay` (120 s).

@@ -344,6 +344,7 @@ mod tests {
             details: ("chapter".into(), referer),
             enabled: Condition::all(&[Fact::Active(objective)]).unwrap(),
             requirement: None,
+            speed: None,
             feedback: vec![],
         }
     }
