@@ -402,8 +402,16 @@ fn check_body_meshes(fields: &[Option<vehicle::Update>]) {
         .filter(|(_, m)| m.index != 0)
         .map(|(i, _)| i)
         .collect();
-    assert!(unselected.is_empty(), "slots without variant 0: {unselected:?}");
-    assert_eq!(meshes.assets.len(), 1, "one shared parts asset: {:?}", meshes.assets);
+    assert!(
+        unselected.is_empty(),
+        "slots without variant 0: {unselected:?}"
+    );
+    assert_eq!(
+        meshes.assets.len(),
+        1,
+        "one shared parts asset: {:?}",
+        meshes.assets
+    );
 }
 
 // Proposal: police-car-body-meshes.md PUR-CAR-MESH-001
