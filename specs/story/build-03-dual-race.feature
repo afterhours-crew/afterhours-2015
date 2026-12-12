@@ -42,4 +42,11 @@ Feature: Build 03's combined Sprint 037 and Touge 010 objective and the Build 03
     Then the 120 second FMV Delay runs, its completion activates Build 03's garage-movie objective, and Amy's garage invitation 200 is sent after 30 seconds of driving
     And reading it enables Build 03's garage movie, which ends on the game's native end and completes on entity 79's completion signal
 
-  # Not covered yet (lane dualrace, awaiting a later lane): the session writing each leg's saved value with the race's result, the 1 s completion timer at run time, feedback 116 after Sprint 037, feedback 936 after the combined objective, the 830-credit ignition offer and its part message, and invitation 681 (build_04_obj01_pho_invite_01) 10.088 s after the movie's completion (official flow 21 row 138631).
+  # Evidence [OBSERVED]: official flow 21 (r37 build03-lane third-capture.json): the client's movie completion (entity 79) at 2,686,616 ms, then flat 681 (build_04_obj01_pho_invite_01) added at row 138631, 10,088 ms later. Installed game content, missionchapters/build04: BuildFMV04's completion activates a 10 s world-time delay (0x270a5704593396bd), whose completion activates the objective (0x228dbcc9dd2ddd6c) whose activation sends 681.
+  @STY-B3D-006
+  Scenario: Amy's first Build 04 invitation follows Build 03's garage movie
+    Given the server has prepared the installed story content
+    When Build 03's garage movie is completed
+    Then ten seconds later Amy's Build 04 invitation 681 is sent
+
+  # Not covered yet (lane dualrace, awaiting a later lane): the session writing each leg's saved value with the race's result, the 1 s completion timer at run time, feedback 116 after Sprint 037, feedback 936 after the combined objective, the 830-credit ignition offer and its part message.

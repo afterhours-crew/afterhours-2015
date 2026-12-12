@@ -15,7 +15,7 @@
 //! score 103,910), the combined objective one telemetry second later
 //! (4432 s -> 4433 s), FMV Delay 4553 s, invitation 200.
 //!
-//! Spec: DRAFT specs/story/build-03-dual-race.feature (STY-B3D-001..005).
+//! Spec: DRAFT specs/story/build-03-dual-race.feature (STY-B3D-001..006).
 use super::*;
 use chapters::build03::{BUILD_FMV04, FMV_DELAY, FMV_INVITATION, OBJ03};
 use nfs_content::{Options, assets::AssetIndex, progression::conditions::Fact};
@@ -310,5 +310,84 @@ fn executes_sty_b3d_005() {
             installed_build03_garage_movie_follows_the_combined_objective();
             crate::prologue::composite::tests::installed_build01_and_build02_garage_composites_attach_together();
         },
+    );
+}
+
+// Spec: STY-B3D-006
+#[test]
+pub(crate) fn installed_build04_invitation_681_follows_the_build03_movie() {
+    use chapters::build04::{OBJ01, OBJ01_DELAY, OBJ01_INVITATION};
+    // The session runs build04's 10 s delay and sends 681 with its objective.
+    assert!(
+        runtime_story_delays()
+            .flat_map(|(_, ids)| ids.iter())
+            .any(|id| *id == OBJ01_DELAY)
+    );
+    assert!(ACTIVE_INVITATIONS.contains(&OBJ01_INVITATION));
+    let Some(mut index) = open() else {
+        return;
+    };
+    let delays = index
+        .objective_delays(
+            chapters::build04::CHAPTER.name,
+            &BTreeSet::from([OBJ01_DELAY]),
+        )
+        .unwrap();
+    assert_eq!(
+        delays
+            .iter()
+            .map(|d| (d.objective, d.duration))
+            .collect::<Vec<_>>(),
+        [(OBJ01_DELAY, Duration::from_secs(10))]
+    );
+    let invitations = index
+        .active_objective_messages(&BTreeSet::from([OBJ01_INVITATION.to_owned()]))
+        .unwrap();
+    let [invite] = invitations.as_slice() else {
+        panic!("{invitations:?}");
+    };
+    // Official flat 681, hash 284735212, on the normal manager.
+    assert_eq!(
+        (invite.objective, invite.manager, invite.hash),
+        (OBJ01, 113, 284_735_212)
+    );
+    let catalog: serde_json::Value = serde_json::from_slice(
+        &nfs_content::progression::build(&mut index, &"00".repeat(32)).unwrap(),
+    )
+    .unwrap();
+    let activation = |id: u64| {
+        catalog["restoration"]["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|b| b["objectives"].as_array().unwrap())
+            .find(|o| o["id"] == id)
+            .map(|o| o["active"].clone())
+            .unwrap()
+    };
+    // BuildFMV04 (Build 03's movie) -> the 10 s delay -> 681's objective.
+    assert_eq!(
+        activation(OBJ01_DELAY),
+        serde_json::json!({ "completed": BUILD_FMV04 })
+    );
+    assert_eq!(
+        activation(OBJ01),
+        serde_json::json!({ "completed": OBJ01_DELAY })
+    );
+}
+
+// Executes: STY-B3D-006
+// Spec: STY-B3D-006 (partly: the installed chain and the session's lists; not a connected replay)
+#[test]
+fn executes_sty_b3d_006() {
+    crate::feature_steps::example(
+        build03_dual_race(),
+        "STY-B3D-006",
+        &[
+            "Given the server has prepared the installed story content",
+            "When Build 03's garage movie is completed",
+            "Then ten seconds later Amy's Build 04 invitation 681 is sent",
+        ],
+        installed_build04_invitation_681_follows_the_build03_movie,
     );
 }

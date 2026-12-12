@@ -310,6 +310,14 @@ const EXPECTED: &[Chapter] = &[
         )],
         ..Chapter::named("gameplay/progression/missionchapters/build03")
     },
+    // build04 (lane dualrace; DRAFT STY-B3D-006): the 10 s `Obj01` delay
+    // after Build 03's garage movie (0x270a5704593396bd) and invitation 681
+    // (official flow 21 row 138631, 10,088 ms after the movie's completion).
+    Chapter {
+        delays: &[0x270a_5704_5933_96bd],
+        invitations: &["gameplay/progression/messages/build_04_obj01_pho_invite_01"],
+        ..Chapter::named("gameplay/progression/missionchapters/build04")
+    },
 ];
 
 /// One list over every chapter, in order.
