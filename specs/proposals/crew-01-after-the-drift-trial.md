@@ -33,7 +33,9 @@ seconds since boot and run about 2 to 3 s later), RAN (server tests and story ca
     #   bad-result member is in no recording.
     #   RAN - server tests `net::players::active_invitations::counter_fork::tests` and
     #   `net::players::events::tests::installed::crew01`; story cases `won-drift-trial-023-nar-met`
-    #   (flat 394 stored) and `won-drift-trial-023-nar` (target missed, flat 556 stored).
+    #   (flat 394 stored), `won-drift-trial-023-nar` (the replayed official MRO drive, target met,
+    #   flat 394 stored) and `won-drift-trial-023-nar-missed` (target missed, flat 556 stored);
+    #   see "Amendment 2026-12-12".
     @CRW-THR-001
     Scenario Outline: Ten seconds after the Crew drift trial the time trial invitation follows the trial's result
       Given the Crew drift trial objective is active and its invitation is read
@@ -275,3 +277,21 @@ case fixup):
   round 23 review's probe found that neither carries the story rules' categories).
 - crew02's `Delay` 2642045307665760833 after the video: active and held in ours (case
   `won-crew-01-fmv`), completed 120 s after Crew02FMV officially (telemetry 1890 to 2010 s).
+
+## Amendment 2026-12-12 (lane gymscore3, #409 round 37): the fixtures of CRW-THR-001
+
+The scenario text is unchanged; only the RAN evidence of CRW-THR-001 names other story cases.
+
+- `won-drift-trial-023-nar` replays the official MRO drive (recorded-client-drive `mro-drift023`,
+  window 362.151 to 487.746 s of capture ref-mro-3f39bf73). That drive MET the trial (OBSERVED:
+  mro-easy result row 23948, telemetry `rslt=1&plce=1`; flat 394 in row 24478, 487.849 s). The case
+  stored flat 556 only because the server read the human's drift score as 0 (the zero-score
+  defect, fixed in server dc85f07b: the human's score is read under its session key). Its
+  expectation was restated to the good-result member 1249044559 (integrator decision 2026-12-12;
+  research commit "Restated expectation"), as was `won-drift-trial-023-nar-mro-account`'s.
+- The `misses` example is now covered by the new case `won-drift-trial-023-nar-missed`
+  (RAN, 2026-12-12, server 75dfa687): from `won-crew-01-stage`, `drifttrial_023_nar` driven with the
+  harness's plain run, whose car reports no drift (score 0, below the target; no pass slide, by
+  its phase counts), with a 30 s dwell: Obj01 Drift trial completes, Obj02 Delay completes 10 s
+  later and Obj02 Time trial becomes active with the bad-result member 1605950781 (flat 556,
+  installed only: still in no recording).
