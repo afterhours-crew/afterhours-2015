@@ -44,6 +44,7 @@ fn rule() -> Completion {
         ])
         .unwrap(),
         requirement: None,
+        speed: None,
         feedback: Vec::new(),
     }
 }

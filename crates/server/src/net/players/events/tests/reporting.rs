@@ -77,6 +77,7 @@ fn story_finish_with(
                     tag: crate::progression::results::POSITION_TAG.into(),
                     any: vec![(nfs_content::progression::results::Compare::Equal, 1)],
                 }),
+                speed: None,
                 feedback: Vec::new(),
             }])
             .unwrap(),

@@ -1237,6 +1237,7 @@ fn the_029_nar_contest_story_paths_follow_the_score_rank() {
                 details: ("constructed".into(), 0),
                 enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
                 requirement: obj04.requirement.clone(),
+                speed: None,
                 feedback: obj04.feedback.clone(),
             }])
             .unwrap();
@@ -1410,6 +1411,7 @@ fn latched_result_messages_leave_with_the_reported_result() {
                     tag: crate::progression::results::POSITION_TAG.into(),
                     any: vec![(Compare::Equal, 1)],
                 }),
+                speed: None,
                 feedback: Vec::new(),
             }])
             .unwrap();
@@ -2984,6 +2986,7 @@ fn executes_evt_drf_002() {
 mod build02_lull;
 mod build02_session;
 mod build02_time_attack;
+mod build02_time_trial;
 mod busted_in_event;
 mod completion_fires;
 mod crew01;

@@ -47,6 +47,12 @@ impl Content {
                         .chain(r.feedback.iter().map(|f| &f.requirement))
                         .any(|q| q.tag != POSITION_TAG || q.any.is_empty() || q.any.len() > 8)
                     || r.feedback.len() > 8
+                    || r.speed.as_ref().is_some_and(|gate| {
+                        gate.context.is_empty()
+                            || gate.context.len() > 128
+                            || !gate.threshold().is_finite()
+                            || gate.threshold() <= 0.
+                    })
                     || !r.enabled.facts().any(|f| f == Fact::Active(r.objective))
                     || r.enabled.facts().any(|f| self.unknown_fact(&all, f))
             })
@@ -126,6 +132,23 @@ impl Content {
         position: i32,
         loaded: &Loaded,
     ) -> Result<Option<u64>, Failure> {
+        self.played_result_objective_at_speed(played, categories, position, None, loaded)
+    }
+
+    /// [`Self::played_result_objective`] with the race's highest sampled
+    /// speed. A speed-gated rule (installed build02 EventAndGate #103,
+    /// `STY-B02-008`) completes only when the finished event holds the
+    /// gate's context categories (the narrative event, not the ordinary
+    /// one) and that speed passes the gate's `A>=B`; otherwise the result
+    /// is an ordinary attempt and the objective stays active.
+    pub fn played_result_objective_at_speed(
+        &self,
+        played: Played,
+        categories: &BTreeSet<u32>,
+        position: i32,
+        top_speed: Option<f32>,
+        loaded: &Loaded,
+    ) -> Result<Option<u64>, Failure> {
         let Some(rule) = self.active_result_rule(played, categories, loaded)? else {
             return Ok(None);
         };
@@ -133,6 +156,11 @@ impl Content {
             .requirement
             .as_ref()
             .is_some_and(|requirement| !requirement.accepts(position))
+        {
+            return Ok(None);
+        }
+        if let Some(gate) = &rule.speed
+            && !(gate.context.is_subset(categories) && top_speed.is_some_and(|s| gate.reached(s)))
         {
             return Ok(None);
         }
@@ -263,6 +291,7 @@ mod tests {
                     details: ("constructed".into(), 0),
                     enabled: Condition::all(&[Fact::Active(30), Fact::PositiveInt(id)]).unwrap(),
                     requirement: None,
+                    speed: None,
                     feedback: Vec::new(),
                 }])
         };
@@ -317,6 +346,7 @@ mod tests {
                         any,
                     }),
                     // Obj04's two result messages: good for 1st or 2nd.
+                    speed: None,
                     feedback: vec![
                         Feedback {
                             hash: 0x135,
@@ -406,6 +436,7 @@ mod tests {
                         tag: "gameplay/scoring/scoretags/driftscoretag".into(),
                         any: vec![(Compare::Greater, 1)],
                     }),
+                    speed: None,
                     feedback: Vec::new(),
                 }])
                 .is_err()

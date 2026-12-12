@@ -59,9 +59,21 @@
 //! #168, no restrictor). OBSERVED, official Amy Medium (telemetry seconds):
 //! the Time Attack objective at 1717 s, `Rep lull Delay` at 1727 s, `Rep
 //! lull` at 2664 s, `Obj02 Delay` at 2674 s; flow 21 row 17269 adds flat
-//! 396 (2674.249 s) and row 17523 reads it. Not built: the trial's own
-//! completion (the speed gate #103, `nfs_content` reports "unsupported
-//! objective result reporter policy").
+//! 396 (2674.249 s) and row 17523 reads it.
+//!
+//! The trial (DRAFT `STY-B02-008`, `STY-B02-009`): EventAndGate #103
+//! completes `Obj02 Time Trial + target speed` on a reported result of
+//! the narrative `time_trial_041_nar` ([`OBJ02_EVENT`]) once the car's
+//! speed reached 67.05599975585938 m/s inside that event's context
+//! (`nfs_content::progression::results::SpeedGate`; the server samples the
+//! decoded chassis velocity of each tick while racing). OBSERVED, official
+//! flow 21: tracking from row 20606, the first chassis sample above the
+//! threshold at row 21073 (67.1411 m/s), the finish at 129.076 s.
+//! Its completion activates `Obj03 Delay` (#144, Delay #96 10 s,
+//! [`OBJ03_DELAY`]), whose completion activates `Obj03 Time Trial` (#133).
+//! Not built: #133's invitation, sent through the picker prefab #19 as
+//! `build_02_obj03_pho_invite_01` (flat 907, OBSERVED row 28505, read
+//! 29599) or `..._invite_autolog_recommended_01`.
 use super::Chapter;
 
 const NAME: &str = "gameplay/progression/missionchapters/build02";
@@ -89,6 +101,13 @@ pub const OBJ02_TIME_TRIAL: u64 = 2_790_938_272_479_611_464;
 /// UniqueMessageSender #168 (official flat 396, flow 21 row 17269).
 pub const OBJ02_INVITATION: &str = "gameplay/progression/messages/build_02_obj02_pho_invite_01";
 
+/// `Obj02 Time Trial + target speed`'s story event (installed category of
+/// details #100; official flow 21: `time_trial_041_nar`, root 1815, record
+/// 3880430225; 32 checkpoints, 193 s target).
+pub const OBJ02_EVENT: &str = "gameplay/gamemodes/time_trial_041_nar";
+/// `Obj03 Delay` (#144): the 10 s timer after the time trial.
+pub const OBJ03_DELAY: u64 = 2_555_981_524_632_919_904;
+
 /// The objectives a REP lull completes
 /// (`nfs_content::progression::delays::rep_lull`).
 pub const REP_LULLS: &[u64] = &[REP_LULL];
@@ -112,8 +131,14 @@ pub const POWER_LATCHED_MEMBER: usize = 1;
 pub const OBJ01B_EVENT: &str = "gameplay/gamemodes/timeattack_014_nar";
 
 pub const CHAPTER: Chapter = Chapter {
-    delays: &[OBJ01_DELAY, OBJ01B_DELAY, REP_LULL_DELAY, OBJ02_DELAY],
+    delays: &[
+        OBJ01_DELAY,
+        OBJ01B_DELAY,
+        REP_LULL_DELAY,
+        OBJ02_DELAY,
+        OBJ03_DELAY,
+    ],
     invitations: &[OBJ02_INVITATION],
-    story_events: &[(OBJ01B_EVENT, OBJ01B_RACE)],
+    story_events: &[(OBJ01B_EVENT, OBJ01B_RACE), (OBJ02_EVENT, OBJ02_TIME_TRIAL)],
     ..Chapter::named(NAME)
 };
