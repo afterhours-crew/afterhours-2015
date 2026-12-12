@@ -61,13 +61,16 @@ official host too, even after its cop has left the chase or lost its car. This
 is the server's behaviour. Test `a_spotter_never_cleared_holds_the_chase_after_its_cop_left`
 records it.
 
-On the client, the sender is `ClientTargetVisibilityEntity::updateExternalSpotted`. Its event
-handler 0x14426c770, on event 0x72f6cc1d, sends the participant the entity holds at that moment
-(TRACED). The trigger for that event is in the client's blueprint and is NOT TRACED. Six method 4
-calls appear in the official decodes (OBSERVED). Each name is cleared 0.07-0.37 s later: drag ep4
+On the client, the sender is `ClientTargetVisibilityEntity::updateExternalSpotted`. Correction
+(lane escape2): the event handler 0x14426c770 on event 0x72f6cc1d, named here before, belongs to
+ClientDebugEnableAiOnLocalPlayerEntity and not to the visibility entity. The visibility entity's
+per-frame manager update 0x1442707c0 sends method 4 whenever its chosen spotter changes (TRACED;
+see `pursuit-spotter-whose-participant-is-gone.md`). Six method 4 calls appear in the official
+decodes (OBSERVED). Each name is cleared 0.07-0.37 s later: drag ep4
 cop 33 at +425.604 and +425.971, then +426.004 and +426.070; E1026 mode 985 cop 9 at 175.748 and
 176.081. In drag ep4, cop 33's method 1 is at +424.697, and its car lives until +480.700
 (`pursuit-cop-identities-drag-ep4-escape.json`, vehicle 797). In the owner's session, the server
-deleted a dropped cop's car 0.15 s after the drop (1141) and 1.6 s after it (799). Whether an
-early deletion can stop the client from sending its clear is INFERRED and untested. The session
-has no wire capture.
+deleted a dropped cop's car 0.15 s after the drop (1141) and 1.6 s after it (799). Lane escape2
+traced the client: a car deletion that leaves the participant in place makes the client clear the
+spotter on its next frame, and does not stop the clear. Official drops in drag ep4 lose their
+cars 0.0-1.501 s after the drop in 7 of 12 cases. The session has no wire capture.
