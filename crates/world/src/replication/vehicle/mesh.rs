@@ -204,6 +204,42 @@ impl State {
         }
         Ok(Self(MeshCustomization { meshes, assets }))
     }
+    /// Every slot that no installed part selected (index -1) takes its first
+    /// variant, and that variant's bundle joins the assets. A police car's
+    /// items name only its wheels, while its body meshes (doors, lights,
+    /// bumpers) are the model's single fixed variants: the official host
+    /// selects variant 0 in every slot of every police car it creates
+    /// (OBSERVED: 253 of 253 Crown Victoria and Charger creations in the
+    /// outlaw-drag, outlaw-medium-long and outlaw-medium-short decodes; proposal
+    /// `police-car-body-meshes.md`). A slot with no variant stays unselected.
+    pub fn select_first_variants(
+        &mut self,
+        components: &[Component],
+        mut resolve: impl FnMut(&str) -> Option<u16>,
+    ) -> Result<(), Error> {
+        validate_components(components)?;
+        if components.len() != self.0.meshes.len() {
+            return Err(Error::Shape);
+        }
+        for (mesh, component) in self.0.meshes.iter_mut().zip(components) {
+            let Some(first) = component.variants.first() else {
+                continue;
+            };
+            if mesh.index != -1 {
+                continue;
+            }
+            mesh.index = 0;
+            if let Some(bundle) = first.bundle.as_deref() {
+                let id = resolve(bundle)
+                    .filter(|v| *v != 0)
+                    .ok_or(Error::UnknownObject)?;
+                if !self.0.assets.contains(&id) {
+                    self.0.assets.push(id);
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn update(&self, changed: bool) -> Update {
         Update::Mesh(changed.then(|| self.0.clone()))
     }
@@ -423,6 +459,55 @@ mod tests {
         assert_eq!(
             State::from_vehicle(&c, &d, 1, &components, [0, 0], |_| Some(0)),
             Err(Error::UnknownObject)
+        );
+    }
+    // Proposal: police-car-body-meshes.md PUR-CAR-MESH-001
+    #[test]
+    fn a_police_car_selects_the_first_variant_of_every_slot_its_parts_leave_open() {
+        let (c, d) = fixture();
+        // Slot 0: the installed rim (variant 1); slots 1 and 2: fixed body
+        // meshes no item names (one with its own bundle); slot 3: no variant.
+        let components = [
+            component(MeshExtra::Rim, &[(40, None), (11, Some("rims"))]),
+            component(MeshExtra::None, &[(30, None)]),
+            component(MeshExtra::None, &[(31, Some("body")), (32, None)]),
+            Component {
+                kind: MeshKind {
+                    index_bits: 2,
+                    extra: MeshExtra::None,
+                },
+                variants: vec![],
+            },
+        ];
+        let ids = |n: &str| Some(if n == "rims" { 5 } else { 6 });
+        let mut state = State::from_vehicle(&c, &d, 1, &components, [0, 0], ids).unwrap();
+        assert_eq!(
+            state.0.meshes.iter().map(|m| m.index).collect::<Vec<_>>(),
+            [1, -1, -1, -1]
+        );
+        state.select_first_variants(&components, ids).unwrap();
+        assert_eq!(
+            state.0.meshes.iter().map(|m| m.index).collect::<Vec<_>>(),
+            [1, 0, 0, -1]
+        );
+        assert_eq!(state.0.assets, [5, 6]);
+        // The installed rim keeps its selection and its extra.
+        assert_eq!(
+            state.0.meshes[0].extra,
+            MeshValue::Rim {
+                first: 20,
+                middle: 230,
+                last: -30
+            }
+        );
+        let mut unresolved = State::from_vehicle(&c, &d, 1, &components, [0, 0], ids).unwrap();
+        assert_eq!(
+            unresolved.select_first_variants(&components, |n| (n == "rims").then_some(5)),
+            Err(Error::UnknownObject)
+        );
+        assert_eq!(
+            state.select_first_variants(&components[..2], ids),
+            Err(Error::Shape)
         );
     }
     #[test]

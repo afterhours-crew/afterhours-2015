@@ -96,6 +96,10 @@ fn district_world(
 }
 
 fn check_models() {
+    check_models_with(|_| ());
+}
+
+fn check_models_with(extra: impl Fn(&[Option<vehicle::Update>])) {
     let mut installed = crate::event_logic::installed_tests::installed()
         .expect("installed police vehicles are required");
     let original = installed.index.cop_slots().unwrap();
@@ -209,6 +213,7 @@ fn check_models() {
             panic!("police components")
         };
         check_equipment(&creation, &fields, light_selector);
+        extra(&fields);
         let Update::Vehicle { fields, .. } =
             &listener.players.objects().get(car_id).unwrap().current
         else {
@@ -372,6 +377,48 @@ fn executes_pur_car_model_001() {
         ],
         check_models,
     );
+}
+
+/// Every mesh slot of an officer's car selects its first variant, so the
+/// body (doors, lights, bumpers) the model fixes is shown: OBSERVED, 253 of
+/// 253 official police car creations (outlaw-drag, outlaw-medium-long,
+/// outlaw-medium-short decodes) carry index 0 in every slot. Before, the
+/// slots no installed part named stayed at -1 (r37 livechase wire check:
+/// 30 of 38 Crown Victoria slots in won-outlaw-01-stage).
+fn check_body_meshes(fields: &[Option<vehicle::Update>]) {
+    let meshes = fields
+        .iter()
+        .flatten()
+        .find_map(|f| match f {
+            vehicle::Update::Mesh(Some(mesh)) => Some(mesh),
+            _ => None,
+        })
+        .expect("the officer car's meshes");
+    assert!(!meshes.meshes.is_empty());
+    let unselected: Vec<usize> = meshes
+        .meshes
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.index != 0)
+        .map(|(i, _)| i)
+        .collect();
+    assert!(
+        unselected.is_empty(),
+        "slots without variant 0: {unselected:?}"
+    );
+    assert_eq!(
+        meshes.assets.len(),
+        1,
+        "one shared parts asset: {:?}",
+        meshes.assets
+    );
+}
+
+// Proposal: police-car-body-meshes.md PUR-CAR-MESH-001
+#[test]
+#[ignore = "requires installed vehicle profiles and dispatchers"]
+fn an_officers_car_shows_every_body_mesh_of_its_model() {
+    check_models_with(check_body_meshes);
 }
 
 // Executes: PUR-CAR-MODEL-003
