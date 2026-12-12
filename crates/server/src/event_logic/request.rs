@@ -36,6 +36,22 @@ pub const AMY_OPENING_SPRINTS: [(&str, u64); 2] = [
 pub const OPENING_STORY_EVENTS: [(&str, u64); crate::messages::chapters::count!(story_events)] =
     crate::messages::chapters::join!(story_events, ("", 0));
 
+/// Narrative events whose result saves one leg of a two-result rule
+/// (`messages::DUAL_RESULTS`: Build 03's narrative Sprint 037 and Touge 010)
+/// instead of completing an objective of its own, so no direct result rule
+/// (`objective_results`) is read for them. Startup prepares them together
+/// with [`OPENING_STORY_EVENTS`] ([`prepared_story_events`]).
+pub const DUAL_STORY_EVENTS: [&str; 2] = crate::messages::chapters::build03::DUAL_EVENTS;
+
+/// Every narrative event startup prepares (`cli`'s roster): the opening
+/// story events, then the two-result legs.
+pub fn prepared_story_events() -> impl Iterator<Item = &'static str> {
+    OPENING_STORY_EVENTS
+        .into_iter()
+        .map(|(event, _)| event)
+        .chain(DUAL_STORY_EVENTS)
+}
+
 /// Whether an installed event ID names a story variant (`_nar`) or a
 /// presentation variant (`_pres`). Preparation admits such an event only
 /// from the server's story list (`catalog::prepare::sprints_gated_cached`);

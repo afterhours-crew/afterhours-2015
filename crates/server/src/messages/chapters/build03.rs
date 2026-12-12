@@ -42,9 +42,10 @@
 //! 125 ms later, owner ACK 42 ms later, entity 79's completion 14 ms after
 //! leave (`r37/build03-lane/third-capture.json`).
 //!
-//! Not built here: the combined objective's completion through
-//! `persisterdualevent` at run time (the session does not write the two race
-//! legs' saved integers yet; see the DRAFT spec).
+//! The two legs ([`DUAL_EVENTS`]) are prepared at startup with the story
+//! roster; each narrative result saves its leg, and the session completes
+//! the combined objective 1 s after both are saved (`persisterdualevent`,
+//! `progression::dual`; DRAFT spec STY-B3D-007, STY-B3D-008).
 use super::Chapter;
 
 const NAME: &str = "gameplay/progression/missionchapters/build03";
@@ -59,7 +60,7 @@ pub const OBJ01_GYMKHANA: u64 = 0x269a_78e1_1293_6974;
 /// (official telemetry 4057 s -> 4067 s).
 pub const OBJ03_DELAY: u64 = 0x2036_7405_ec8c_8aa6;
 /// The combined Sprint 037 / Touge 010 objective (0x210e26a2a291ba6b) whose
-/// activation sends [`OBJ03_INVITATION`]; its completion is not built.
+/// activation sends [`OBJ03_INVITATION`]; completed through [`DUAL_RESULTS`].
 pub const OBJ03: u64 = 0x210e_26a2_a291_ba6b;
 /// `Obj01_Gymkhana`'s invitation (official flat 444, flow 21 row 73949).
 pub const OBJ01_INVITATION: &str = "gameplay/progression/messages/build_03_obj01_pho_invite_01";
@@ -80,6 +81,19 @@ pub const BUILD_FMV04: u64 = 0x27fe_ee8e_500b_3981;
 /// The out-driving garage invitation (official flat 200, hash 663126669;
 /// flow 21 row 115534, read at 117020).
 pub const FMV_INVITATION: &str = "gameplay/progression/messages/build_03_pho_invitefmv_01";
+
+/// The combined objective's first leg: the narrative Sprint 037 (official
+/// event 0xc120f490, flow 21; start volume scene key 983249241, serializer
+/// 215). Its result saves a leg of [`OBJ03`]'s two-result rule and
+/// completes no objective by itself, so it is in [`DUAL_EVENTS`], not
+/// `story_events`.
+pub const OBJ03_SPRINT_EVENT: &str = "gameplay/gamemodes/sprint_race_037_nar";
+/// The combined objective's second leg: the narrative Touge 010 (official
+/// event 0xeaa7edb1; start volume scene key 393745777, serializer 7).
+pub const OBJ03_TOUGE_EVENT: &str = "gameplay/gamemodes/touge_010_nar";
+/// The story events startup prepares for [`DUAL_RESULTS`], in leg order
+/// (`event_logic::request::DUAL_STORY_EVENTS`).
+pub const DUAL_EVENTS: [&str; 2] = [OBJ03_SPRINT_EVENT, OBJ03_TOUGE_EVENT];
 
 /// The objectives completed by two separately saved race results
 /// (`nfs_content::progression::results::DualCompletion`, read at startup and

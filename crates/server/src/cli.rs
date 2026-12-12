@@ -1020,11 +1020,16 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 // timers and the context-guarded advice message; build02:
                 // the objectives the car's power completes.
                 let travis = nfs_server::progression::story_timers::reads(&mut index);
-                let (narrative_events, result_objectives) =
-                    nfs_server::event_logic::request::OPENING_STORY_EVENTS
-                        .into_iter()
-                        .map(|(event, objective)| (event.to_owned(), objective))
-                        .unzip();
+                // The prepared story roster: the opening story events and the
+                // two-result legs (Build 03's narrative Sprint 037 / Touge 010),
+                // which save a leg instead of completing an objective.
+                let narrative_events = nfs_server::event_logic::request::prepared_story_events()
+                    .map(str::to_owned)
+                    .collect::<std::collections::BTreeSet<_>>();
+                let result_objectives = nfs_server::event_logic::request::OPENING_STORY_EVENTS
+                    .into_iter()
+                    .map(|(_, objective)| objective)
+                    .collect::<std::collections::BTreeSet<_>>();
                 // The direct result rules, then the two-result rules (Build 03's
                 // combined objective, `progression::dual`).
                 let objective_results =
