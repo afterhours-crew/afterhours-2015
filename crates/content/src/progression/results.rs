@@ -10,7 +10,7 @@ use crate::{Error, assets::AssetIndex, graph::*};
 use nfs_frostbite::ebx::{Pointer, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod dual;
+pub(crate) mod dual;
 mod speed_gate;
 pub use dual::{DualCompletion, DualLeg};
 pub use speed_gate::SpeedGate;

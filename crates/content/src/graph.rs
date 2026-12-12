@@ -336,12 +336,53 @@ impl<'a, S: Source> Graph<'a, S> {
                 port: e.source_port,
             })
             .collect();
-        let [mut source] = <[Endpoint; 1]>::try_from(rows).map_err(|_| {
+        let [source] = <[Endpoint; 1]>::try_from(rows).map_err(|_| {
             bad(&format!(
                 "incoming link count {}:{} field {port}",
                 site.key.0, site.key.1
             ))
         })?;
+        self.descend_link(source, active)
+    }
+    /// Every incoming object link of `site`'s `port`, each followed through
+    /// prefab interfaces as [`Self::linked_source`] follows its one link
+    /// (in the bus's row order). Refused past `max` links.
+    pub fn linked_sources(
+        &mut self,
+        site: &Site,
+        port: u32,
+        max: usize,
+    ) -> Result<Vec<Endpoint>, Error> {
+        let rows: Vec<_> = self
+            .edges(&site.bus, Connections::Link)?
+            .iter()
+            .filter(|e| e.target == site.key && e.target_port == port)
+            .map(|e| Endpoint {
+                site: Site {
+                    key: e.source.clone(),
+                    ..site.clone()
+                },
+                port: e.source_port,
+            })
+            .collect();
+        if rows.is_empty() || rows.len() > max {
+            return Err(bad("incoming link count bound"));
+        }
+        let mut out = Vec::new();
+        for source in rows {
+            let mut active = BTreeSet::from([Endpoint {
+                site: site.clone(),
+                port,
+            }]);
+            out.push(self.descend_link(source, &mut active)?);
+        }
+        Ok(out)
+    }
+    fn descend_link(
+        &mut self,
+        mut source: Endpoint,
+        active: &mut BTreeSet<Endpoint>,
+    ) -> Result<Endpoint, Error> {
         let class = self.object(&source.site)?.class;
         if class == "InterfaceDescriptorData" {
             let frame = source

@@ -39,11 +39,11 @@
 use super::*;
 use std::time::Duration;
 
-const PREFAB: &str = "gameplay/progression/missionprefabs/persisterdualevent";
+pub(crate) const PREFAB: &str = "gameplay/progression/missionprefabs/persisterdualevent";
 /// The instance's `Enabled` input property.
 const INSTANCE_ENABLED: u32 = 1_010_522_579;
 /// The instance's output event: both legs saved (CompareBool #12 true).
-const BOTH: u32 = 1_858_468_960;
+pub(crate) const BOTH: u32 = 1_858_468_960;
 /// Delay `In` and `Out`.
 const DELAY_IN: u32 = 5_862_146;
 const DELAY_OUT: u32 = 193_453_899;
@@ -64,7 +64,7 @@ const LEGS: [(u32, u32, u32, u32); 2] = [
     ),
 ];
 /// The instance's property output: `Enabled` AND either leg saved.
-const ANY_SAVED: u32 = (-766_449_792i32) as u32;
+pub(crate) const ANY_SAVED: u32 = (-766_449_792i32) as u32;
 /// A unique sender's `SendMessage` input.
 const SEND: u32 = 1_037_321_618;
 /// The completion delay's bound: the installed one is 1 s.

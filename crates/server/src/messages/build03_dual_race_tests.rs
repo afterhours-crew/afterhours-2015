@@ -411,3 +411,180 @@ fn executes_sty_b3d_006() {
         installed_build04_invitation_681_follows_the_build03_movie,
     );
 }
+
+/// Flat 936's hash (`build_03_obj03_pho_feedback02_01`, chapter sender #67).
+const FEEDBACK_936: u32 = 869_824_799;
+
+/// The startup's chapter selection reads build03 fork #9 as a counter fork
+/// on the combined objective's `Completed` edge: Int #41 (0, +1) on
+/// ScoreResultFilter #54 (position == 1) of both race-leg reporters,
+/// reset 1 s after the first leg is saved, against the interface default
+/// 1; below the Build 01 badresult asset #61, at or above flat 936 (#67);
+/// same manager as 116 (normal). The session's message content accepts it,
+/// and the two members form one restrictor group.
+// Spec: STY-B3D-009
+#[test]
+pub(crate) fn installed_build03_completion_fork_reads_936_and_its_badresult() {
+    use nfs_content::{
+        messages::chapters::{Counted, Edge},
+        progression::results::Compare,
+    };
+    let Some(mut index) = open() else {
+        return;
+    };
+    let chapters = index.chapter_messages(&CHAPTER_SELECTION).unwrap();
+    let forks: Vec<_> = chapters
+        .counters
+        .iter()
+        .filter(|f| f.objective == OBJ03)
+        .collect();
+    let [fork] = forks.as_slice() else {
+        panic!("{:?}", chapters.counters)
+    };
+    let normal = index.message_managers().unwrap().normal;
+    assert_eq!(
+        (fork.edge, fork.manager, fork.threshold),
+        (Edge::Completed, normal, 1)
+    );
+    assert_eq!(fork.counter.objective, OBJ03);
+    assert_eq!(
+        fork.counter.counted,
+        Counted::DualLegs {
+            reset_after_first_leg: Some(Duration::from_secs(1))
+        }
+    );
+    assert_eq!((fork.counter.initial, fork.counter.step), (0, 1), "Int #41");
+    assert_eq!(
+        fork.counter.requirement.tag,
+        "gameplay/scoring/scoretags/positionscoretag"
+    );
+    assert_eq!(fork.counter.requirement.any, [(Compare::Equal, 1)]);
+    assert_eq!(fork.at_or_above, FEEDBACK_936);
+    assert_ne!(fork.below, FEEDBACK_116);
+    assert_eq!(
+        (fork.choose(0), fork.choose(1), fork.choose(2)),
+        (fork.below, FEEDBACK_936, FEEDBACK_936)
+    );
+    let content = Content::prepare(&mut index)
+        .unwrap()
+        .with_chapters(chapters.clone())
+        .unwrap();
+    let flat = |hash: u32| {
+        let m = content.catalog.by_hash(hash).unwrap();
+        assert!(m.persisted);
+        m.flat
+    };
+    assert_eq!(flat(FEEDBACK_936), 936);
+    assert_eq!(
+        content.conditional_hashes(OBJ03, Manager::Normal),
+        Some(vec![fork.below, FEEDBACK_936])
+    );
+    // The fork counts the same two legs the dual rule saves (instance #4).
+    let rules = index
+        .dual_results(&DUAL_RESULTS.iter().copied().collect())
+        .unwrap();
+    assert_eq!(rules[0].objective, fork.counter.objective);
+}
+
+/// Does a player who already holds the below member still get 936 for a
+/// first place? The completion fork sends nothing once a member of its
+/// restrictor group (#46: #61 below, #67 936) is stored
+/// (`counter_fork::at_completion`, `held`). The below member is the
+/// Build 01 asset `build_01_obj03_pho_feedback02_badresult_01` (flat 446),
+/// so a Build 01 delivery of it would suppress 936. READ (lane post309b,
+/// every installed EBX partition's import table, 87,884 assets,
+/// `r37/post309b-lane/senders-446-936.json`): only
+/// `missionchapters/build03` imports 446 or 936 besides the message
+/// catalogs (`gameplay/messages/genesismessages`,
+/// `gameplay_networkregistry_win32`); no Build 01 graph sends 446. The
+/// start's assembled content (`installed`; the out-driving senders are
+/// added later and are not scanned) agrees: 446 is a member of this fork's
+/// group and of no other sender, threshold, restrictor, counter, reminder,
+/// latch, won-feedback or result fork. So 446 can only be held because
+/// this fork already chose it (restrictor: one member, never two), and a
+/// first place always gets 936. Decision: keep the held check.
+// Spec: STY-B3D-009
+#[test]
+pub(crate) fn installed_badresult_446_is_sent_only_by_the_build03_completion_fork() {
+    let Some(mut index) = open() else {
+        return;
+    };
+    let chapters = index.chapter_messages(&CHAPTER_SELECTION).unwrap();
+    let [fork] = chapters
+        .counters
+        .iter()
+        .filter(|f| f.objective == OBJ03)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("{:?}", chapters.counters)
+    };
+    let below = fork.below;
+    // The content the server's start assembles (`assembly::installed`), so
+    // every sender plan the scan below reads is filled in (review post309b:
+    // `Content::prepare` alone leaves all of them empty and the scan vacuous).
+    // The out-driving senders are added later by the start and stay empty here.
+    let content = installed(&mut index).unwrap();
+    assert_eq!(content.chapters, chapters);
+    assert!(
+        !content.active.is_empty()
+            && !content.power.is_empty()
+            && !content.result.is_empty()
+            && content.unlocks.is_some()
+            && !content.reminders.is_empty()
+            && !content.result_latches.is_empty()
+            && !content.won_feedback.is_empty()
+            && !content.result_forks.is_empty()
+    );
+    assert_eq!(content.catalog.by_hash(below).unwrap().flat, 446);
+    // Every decimal number in a Debug rendering, as whole tokens.
+    let names = |text: String| -> Vec<u32> {
+        text.split(|c: char| !c.is_ascii_digit())
+            .filter_map(|t| t.parse().ok())
+            .collect()
+    };
+    let others = format!(
+        "{:?}",
+        (
+            &content.licensed,
+            &content.active,
+            &content.power,
+            &content.result,
+            &content.unlocks,
+            &content.reminders,
+            &content.out_driving,
+            &content.result_latches,
+            &content.won_feedback,
+            &content.result_forks,
+        )
+    );
+    let others = names(others);
+    // Control: the scan reads the hashes of the other plans (an active
+    // invitation and a won-feedback member are found by the same scan).
+    assert!(others.contains(&content.active[0].hash));
+    assert!(
+        format!("{:?}", content.won_feedback[0])
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|t| t.parse::<u32>().ok())
+            .any(|n| content.catalog.by_hash(n).is_some() && others.contains(&n))
+    );
+    assert!(!others.contains(&below), "446 has another sender");
+    let mut chapter_lists = content.chapters.clone();
+    let own = chapter_lists
+        .counters
+        .iter()
+        .position(|f| f.objective == OBJ03)
+        .unwrap();
+    chapter_lists.counters.remove(own);
+    assert!(
+        !names(format!("{chapter_lists:?}")).contains(&below),
+        "446 is in another chapter group"
+    );
+    // Its only group is the fork's own pair with 936.
+    assert_eq!(
+        content.conditional_hashes(OBJ03, Manager::Normal),
+        Some(vec![below, FEEDBACK_936])
+    );
+    // Control: the same scan finds 446 in the chapter lists that still hold
+    // the fork.
+    assert!(names(format!("{:?}", content.chapters)).contains(&below));
+}

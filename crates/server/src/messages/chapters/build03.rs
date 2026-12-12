@@ -101,12 +101,25 @@ pub const DUAL_EVENTS: [&str; 2] = [OBJ03_SPRINT_EVENT, OBJ03_TOUGE_EVENT];
 /// objective, narrative Sprint 037 (leg 1) and narrative Touge 010 (leg 2).
 pub const DUAL_RESULTS: &[u64] = &[OBJ03];
 
+/// The combined objective's completion-edge counter fork #9 (below, at or
+/// above): Int #41 counts first places of the two race legs (reset 1 s
+/// after the first leg is saved) against the chapter interface -141474860
+/// (default 1). Below: `build_01_obj03_pho_feedback02_badresult_01` (#61,
+/// a Build 01 message asset reused here); at or above: flat 936
+/// (`build_03_obj03_pho_feedback02_01`, #67, hash 869824799; official flow
+/// 21 1,301 ms after the Touge 010 result frame, before the 830 offer).
+pub const OBJ03_FEEDBACK: [&str; 2] = [
+    "gameplay/progression/messages/build_01_obj03_pho_feedback02_badresult_01",
+    "gameplay/progression/messages/build_03_obj03_pho_feedback02_01",
+];
+
 pub const CHAPTER: Chapter = Chapter {
     delays: &[OBJ01_DELAY, OBJ03_DELAY, FMV_DELAY],
     invitations: &[OBJ01_INVITATION, OBJ03_INVITATION],
     // The garage FMV invitation, registered only with build03's composite
     // video mission (`messages::OUT_DRIVING_COMPOSITES`).
     out_driving: &[FMV_INVITATION],
+    counters: &[OBJ03_FEEDBACK],
     story_events: &[(OBJ01_EVENT, OBJ01_GYMKHANA)],
     ..Chapter::named(NAME)
 };

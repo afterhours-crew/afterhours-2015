@@ -120,6 +120,27 @@ impl Content {
         }))
     }
 
+    /// How many of `objective`'s two legs the saved state holds (positive
+    /// integers); refused for an objective without a two-result rule.
+    pub fn saved_legs(&self, objective: u64, loaded: &Loaded) -> Result<usize, Failure> {
+        let rule = self
+            .dual_results
+            .iter()
+            .find(|r| r.objective == objective)
+            .ok_or(Failure::ProfileConfig)?;
+        let restored = self.catalog.restore(loaded, self.settings)?;
+        Ok(rule
+            .legs
+            .iter()
+            .filter(|leg| {
+                [Branch::Main, Branch::Intro]
+                    .into_iter()
+                    .find_map(|b| restored.branch(b).ints().get(&leg.integer))
+                    .is_some_and(|&v| v > 0)
+            })
+            .count())
+    }
+
     /// The two-result objectives whose completion is due from the saved
     /// state, with their delay: active, not completed, and both legs'
     /// integers positive.

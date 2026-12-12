@@ -56,6 +56,8 @@ const INCREMENT: u32 = 1_736_970_756;
 const REPORTED: u32 = 89_858_563;
 const RESULT: u32 = 1_108_556_351;
 const PASSED: u32 = 519_031_723;
+/// IntEntityData's reset event (`nfs_world::scoring::nodes::RESET`).
+const RESET: u32 = 229_946_160;
 
 /// A participant integer the server owns, identified by the schematic
 /// channel link the accessor is bound to (never by its debug name).
@@ -213,21 +215,56 @@ impl Restricted {
 }
 
 /// A server Int owned by the chapter graph (not persisted): `initial`, plus
-/// `step` for every result `objective`'s reporter reports whose score passes
+/// `step` for every counted result (`counted`) whose score passes
 /// `requirement` (the ScoreResultFilter that increments it).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResultCounter {
+    /// The objective the counted results report to: the one the reporter
+    /// completes ([`Counted::Completing`]) or the two-result objective whose
+    /// race legs are counted ([`Counted::DualLegs`]).
     pub objective: u64,
+    pub counted: Counted,
     pub requirement: Requirement,
     pub initial: i32,
     pub step: i32,
 }
 
+/// Which reported results increment a [`ResultCounter`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Counted {
+    /// The result of the one reporter that completes the objective alone
+    /// (crew01 #59 -> `Obj01 Drift trial`).
+    Completing,
+    /// Either race leg of the objective's two-result rule
+    /// (`missionprefabs/persisterdualevent`, both leg reporters' result
+    /// links; installed Build 03 #4 links 332056643/332056640 -> #54).
+    /// `reset_after_first_leg`: the counter returns to its default this long
+    /// after the rule's "either leg saved" output turns true (installed
+    /// build03 CompareBool #26 on #4's -766449792 -> Delay #29 1 s -> Int
+    /// #41 Reset), so a leg saved first never counts at the fork.
+    DualLegs {
+        reset_after_first_leg: Option<Duration>,
+    },
+}
+
+/// The objective edge that decides a [`CounterFork`] (the fork prefab's
+/// CompareBool input, through its instance input 1010522579).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Edge {
+    /// `IsActive` turning true (crew01 Obj02 fork #9); the members are
+    /// attached to the objective.
+    Activated,
+    /// `Completed` turning true (build03 fork #9 on the combined
+    /// objective #48); the members carry no objective attachment.
+    Completed,
+}
+
 /// `MessageFork_AboveOrBelow` whose Current is a [`ResultCounter`] and whose
-/// Target is a constant: decided once, on `objective`'s activation edge.
+/// Target is a constant: decided once, on `objective`'s `edge`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CounterFork {
     pub objective: u64,
+    pub edge: Edge,
     pub manager: usize,
     pub counter: ResultCounter,
     pub threshold: i32,
@@ -555,6 +592,39 @@ fn count_gate<S: Source>(
 /// Less (first sender) or AtLeast (second) output, and the comparison runs
 /// once on `objective`'s activation edge. Returns the CompareInt.
 fn fork<S: Source>(g: &mut Graph<S>, senders: &[Site], objective: &Site) -> Result<Site, Error> {
+    let (compare, activation_edge) = fork_body(g, senders)?;
+    check(
+        activation(g, &activation_edge)? == *objective,
+        "threshold message activation objective",
+    )?;
+    Ok(compare)
+}
+
+/// The fork body behind two restricted senders (as [`fork`]) decided on an
+/// objective's `Completed` edge instead: the shared CompareInt's `In` is
+/// the true edge of a CompareBool on the objective's `Completed`, with the
+/// activation edge's flags. Returns the CompareInt and the objective.
+fn completion_fork<S: Source>(g: &mut Graph<S>, senders: &[Site]) -> Result<(Site, Site), Error> {
+    let (compare, edge) = fork_body(g, senders)?;
+    let o = class(g, &edge, "CompareBoolEntityData")?;
+    for (name, value) in [
+        ("Bool", false),
+        ("TriggerOnPropertyChange", true),
+        ("TriggerOnStart", false),
+        ("AlwaysSend", false),
+    ] {
+        flag(&o, name, value)?;
+    }
+    ports(g, &edge, &[BOOL])?;
+    events(g, &edge, &[])?;
+    let objective = property(g, &edge, BOOL, COMPLETED)?;
+    class(g, &objective, "RaceObjectiveEntityData")?;
+    Ok((compare, objective))
+}
+
+/// The two latches and the CompareInt they share; returns the CompareInt
+/// and the event source of its `In` (the CompareBool true edge).
+fn fork_body<S: Source>(g: &mut Graph<S>, senders: &[Site]) -> Result<(Site, Site), Error> {
     let [first, second] = senders else {
         return Err(bad("threshold message sender count"));
     };
@@ -584,12 +654,8 @@ fn fork<S: Source>(g: &mut Graph<S>, senders: &[Site], objective: &Site) -> Resu
     flag(&o, "TriggerOnStart", false)?;
     ports(g, &compare, &[A, B])?;
     events(g, &compare, &[IN])?;
-    let activation_edge = event(g, &compare, IN, TRUE)?;
-    check(
-        activation(g, &activation_edge)? == *objective,
-        "threshold message activation objective",
-    )?;
-    Ok(compare)
+    let edge = event(g, &compare, IN, TRUE)?;
+    Ok((compare, edge))
 }
 
 /// Whether `gate` can only be open while `objective` is active: a direct
@@ -737,17 +803,31 @@ fn interface_int<S: Source>(g: &mut Graph<S>, field: &Endpoint) -> Result<i32, E
 
 /// The server Int a fork reads as Current: default `initial`, `step` per
 /// Increment, incremented only by one ScoreResultFilter pass whose result
-/// comes from the reporter that completes one objective.
+/// comes either from the reporter that completes one objective alone, or
+/// from both leg reporters of the two-result instance that completes the
+/// fork's own `objective` (the completion-edge fork). Only the leg counter
+/// may also be Reset, and only by the instance's "either leg saved" edge
+/// after a world-time delay.
 fn result_counter<S: Source>(
     g: &mut Graph<S>,
     nodes: &[Node],
     stable: u32,
     counter: &Endpoint,
+    objective: &Site,
 ) -> Result<ResultCounter, Error> {
     check(counter.port == VALUE, "result counter output")?;
     let o = class(g, &counter.site, "IntEntityData")?;
     ports(g, &counter.site, &[])?;
-    events(g, &counter.site, &[INCREMENT])?;
+    let resets = !g.event_sources(&counter.site, RESET)?.is_empty();
+    events(
+        g,
+        &counter.site,
+        if resets {
+            &[INCREMENT, RESET]
+        } else {
+            &[INCREMENT]
+        },
+    )?;
     let (Some(Value::Int32(initial)), Some(Value::Int32(step))) =
         (o.fields.get("DefaultValue"), o.fields.get("IncDecValue"))
     else {
@@ -773,34 +853,74 @@ fn result_counter<S: Source>(
         _ => return Err(bad("result counter filter score")),
     };
     let tag = g.target_field(&filter, "ScoreId")?.0;
-    let reporter = g.linked_source(&filter, 0)?;
-    check(
-        reporter.port == RESULT
-            && g.object(&reporter.site)?.class == "ParticipantResultReporterEntityData",
-        "result counter reporter",
-    )?;
-    // The objective that reporter completes, directly and alone.
-    let mut completed = Vec::new();
-    for node in nodes
-        .iter()
-        .filter(|n| n.object.class == "RaceObjectiveEntityData")
-    {
-        let sources = g.event_sources(&node.site, COMPLETE)?;
-        if sources
-            .iter()
-            .any(|(s, p)| *s == reporter.site && *p == REPORTED)
-        {
-            check(sources.len() == 1, "result counter objective completion")?;
-            completed.push(node.site.clone());
-        }
+    let reporters = g.linked_sources(&filter, 0, 2)?;
+    for reporter in &reporters {
+        check(
+            reporter.port == RESULT
+                && g.object(&reporter.site)?.class == "ParticipantResultReporterEntityData",
+            "result counter reporter",
+        )?;
     }
-    let [objective] = completed.as_slice() else {
-        return Err(bad("result counter objective"));
+    let (id, counted) = match reporters.as_slice() {
+        [reporter] => {
+            check(!resets, "result counter reset")?;
+            // The objective that reporter completes, directly and alone.
+            let mut completed = Vec::new();
+            for node in nodes
+                .iter()
+                .filter(|n| n.object.class == "RaceObjectiveEntityData")
+            {
+                let sources = g.event_sources(&node.site, COMPLETE)?;
+                if sources
+                    .iter()
+                    .any(|(s, p)| *s == reporter.site && *p == REPORTED)
+                {
+                    check(sources.len() == 1, "result counter objective completion")?;
+                    completed.push(node.site.clone());
+                }
+            }
+            let [objective] = completed.as_slice() else {
+                return Err(bad("result counter objective"));
+            };
+            // The completion is a server event connection.
+            crate::progression::delays::server_source(g, objective, COMPLETE)?;
+            (
+                crate::chapter_notifications::stable(g, stable, objective)?,
+                Counted::Completing,
+            )
+        }
+        [first, second] => {
+            let instance = dual_instance(g, objective)?;
+            // Two distinct reporters, each directly inside that instance.
+            for reporter in [first, second] {
+                check(
+                    reporter.site.parents.len() == instance.parents.len() + 1
+                        && reporter.site.parents.last()
+                            == Some(&crate::graph::Frame {
+                                bus: instance.bus.clone(),
+                                reference: instance.key.clone(),
+                            }),
+                    "result counter leg reporter outside its two-result instance",
+                )?;
+            }
+            check(first.site != second.site, "result counter leg reporters")?;
+            let reset_after_first_leg = if resets {
+                Some(leg_reset(g, &counter.site, &instance)?)
+            } else {
+                None
+            };
+            (
+                crate::chapter_notifications::stable(g, stable, objective)?,
+                Counted::DualLegs {
+                    reset_after_first_leg,
+                },
+            )
+        }
+        _ => return Err(bad("result counter reporter count")),
     };
-    // The completion is a server event connection.
-    crate::progression::delays::server_source(g, objective, COMPLETE)?;
     Ok(ResultCounter {
-        objective: crate::chapter_notifications::stable(g, stable, objective)?,
+        objective: id,
+        counted,
         requirement: Requirement {
             tag,
             any: vec![(op, score)],
@@ -810,6 +930,82 @@ fn result_counter<S: Source>(
     })
 }
 
+/// The `persisterdualevent` instance whose both-saved edge completes
+/// `objective` through one server Delay (as `progression::results::dual`
+/// reads it).
+fn dual_instance<S: Source>(g: &mut Graph<S>, objective: &Site) -> Result<Site, Error> {
+    use crate::progression::results::dual;
+    let (delay, port) = crate::progression::delays::server_source(g, objective, COMPLETE)?;
+    check(
+        port == OUT && g.object(&delay)?.class == "DelayEntityData",
+        "result counter two-result completion",
+    )?;
+    let (instance, event) = crate::progression::delays::server_source(g, &delay, IN)?;
+    check(
+        event == dual::BOTH
+            && g.object(&instance)?.class.ends_with("ReferenceObjectData")
+            && g.target_field(&instance, "Blueprint")?.0 == dual::PREFAB,
+        "result counter two-result instance",
+    )?;
+    Ok(instance)
+}
+
+/// The leg counter's Reset: a world-time server Delay started by the true
+/// edge of a CompareBool reading only `instance`'s "either leg saved"
+/// output. Returns the delay.
+fn leg_reset<S: Source>(
+    g: &mut Graph<S>,
+    counter: &Site,
+    instance: &Site,
+) -> Result<Duration, Error> {
+    let delay = event(g, counter, RESET, OUT)?;
+    let o = class(g, &delay, "DelayEntityData")?;
+    for (name, value) in [
+        ("AutoStart", false),
+        ("RunOnce", false),
+        ("RemoveDuplicateEvents", true),
+    ] {
+        flag(&o, name, value)?;
+    }
+    check(
+        o.fields.get("Realm").and_then(Value::as_enum_name) == Some("Realm_Server")
+            && o.fields.get("TimeDeltaType").and_then(Value::as_enum_name)
+                == Some("TimeDeltaType_World"),
+        "result counter reset clock",
+    )?;
+    ports(g, &delay, &[])?;
+    events(g, &delay, &[IN])?;
+    let edge = event(g, &delay, IN, TRUE)?;
+    let c = class(g, &edge, "CompareBoolEntityData")?;
+    for (name, value) in [
+        ("Bool", false),
+        ("TriggerOnPropertyChange", true),
+        ("TriggerOnStart", false),
+        ("AlwaysSend", false),
+    ] {
+        flag(&c, name, value)?;
+    }
+    ports(g, &edge, &[BOOL])?;
+    events(g, &edge, &[])?;
+    check(
+        g.property_sources(&edge, BOOL)?
+            == [Endpoint {
+                site: instance.clone(),
+                port: crate::progression::results::dual::ANY_SAVED,
+            }],
+        "result counter reset source",
+    )?;
+    match o.fields.get("Delay") {
+        Some(Value::Float32(v)) if v.is_finite() && *v > 0. && *v <= 10. => {
+            Ok(Duration::from_secs_f32(*v))
+        }
+        _ => Err(bad("result counter reset delay bound")),
+    }
+}
+
+/// A counter fork: decided on its members' attached objective's activation
+/// edge, or (members with no attachment) on the `Completed` edge of the
+/// objective its CompareBool reads.
 fn counter_fork<S: Source>(
     g: &mut Graph<S>,
     nodes: &[Node],
@@ -818,19 +1014,47 @@ fn counter_fork<S: Source>(
     stable: u32,
     selected: [&str; 2],
 ) -> Result<CounterFork, Error> {
-    let Group {
-        senders,
-        objective,
-        manager,
-        hashes,
-        ..
-    } = group(g, nodes, world, bindings, selected)?;
-    let compare = fork(g, &senders, &objective)?;
+    let (compare, objective, edge, manager, hashes) =
+        match group(g, nodes, world, bindings, selected) {
+            Ok(Group {
+                senders,
+                objective,
+                manager,
+                hashes,
+                ..
+            }) => {
+                let compare = fork(g, &senders, &objective)?;
+                (compare, objective, Edge::Activated, manager, hashes)
+            }
+            Err(attached) => {
+                let Ok(super::conditional::Members {
+                    senders,
+                    manager,
+                    hashes,
+                    ..
+                }) = detached_group(g, nodes, world, bindings, selected)
+                else {
+                    return Err(attached);
+                };
+                let (compare, objective) = completion_fork(g, &senders)?;
+                (compare, objective, Edge::Completed, manager, hashes)
+            }
+        };
     let current = g.input(&compare, A)?;
-    let counter = result_counter(g, nodes, stable, &current)?;
+    let counter = result_counter(g, nodes, stable, &current, &objective)?;
+    // A completion-edge fork counts its own objective's legs; an
+    // activation-edge fork counts another objective's completing result.
+    check(
+        matches!(
+            (edge, counter.counted),
+            (Edge::Activated, Counted::Completing) | (Edge::Completed, Counted::DualLegs { .. })
+        ),
+        "counter fork edge and counted results",
+    )?;
     let threshold = constant(g, &compare, B)?;
     Ok(CounterFork {
         objective: crate::chapter_notifications::stable(g, stable, &objective)?,
+        edge,
         manager,
         counter,
         threshold,

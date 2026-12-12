@@ -33,8 +33,25 @@
 //! load, `objective_timers`) reads 0 and sends the bad-result member.
 //! INFERRED from the content; neither the reset nor a session change
 //! inside this delay is in any recording.
+//!
+//! Build 03 (#409 lane post309conn, DRAFT STY-B3D-009): fork #9 of
+//! `missionchapters/build03` decides on the combined Sprint 037 / Touge 010
+//! objective's `Completed` edge ([`Edge::Completed`]). Its Current is Int
+//! #41 (default 0, +1), incremented by ScoreResultFilter #54 (position == 1)
+//! on BOTH race-leg reporters of the two-result instance #4, and reset 1 s
+//! after #4's "either leg saved" output turns true (CompareBool #26 ->
+//! Delay #29 -> Reset): the first saved leg's result is wiped before the
+//! second can be reported, so at the completion the counter holds the
+//! completing leg's first place. Target: the chapter interface
+//! -141474860 (default 1). Below: `build_01_obj03_pho_feedback02_badresult_01`
+//! (#61), at or above: `build_03_obj03_pho_feedback02_01` (#67, flat 936).
+//! OBSERVED official Amy Medium flow 21 (`r37/build03-lane/dual-drive.json`,
+//! `check_third_capture.py`): Touge 010 P1 wall result 2,101,199 ms, 936
+//! added 2,102,500 ms (+1,301 ms), the 830 ignition offer 2,102,602 ms.
+//! The session commits the chosen member with the combined objective's
+//! timer completion (`Action::CompleteWithFeedback`).
 use super::*;
-use nfs_content::messages::chapters::CounterFork;
+use nfs_content::messages::chapters::{Counted, CounterFork, Edge};
 use std::sync::Arc;
 
 /// The counters this session changed and the forks it decided.
@@ -50,13 +67,15 @@ pub(in crate::net::players) struct State {
     generation: Option<u64>,
 }
 
-/// One increment of a counter by a reported result, committed with the
-/// event pass that reported it (`events::Out::counted`).
+/// One increment (or reset) of a counter by a reported result, committed
+/// with the event pass that reported it (`events::Out::counted`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::net::players) struct Step {
     objective: u64,
     initial: i32,
     step: i32,
+    /// Back to `initial` (applied after the increments before it).
+    reset: bool,
 }
 
 /// The increments a result reported for `objective` (the objective the
@@ -73,8 +92,10 @@ pub(in crate::net::players) fn steps(
     let mut out: Vec<Step> = Vec::new();
     for fork in forks {
         let counter = &fork.counter;
-        // Two forks may read one counter: it is incremented once.
-        if counter.objective != objective
+        // Two forks may read one counter: it is incremented once. A race-leg
+        // counter counts only legs (`leg_steps`).
+        if counter.counted != Counted::Completing
+            || counter.objective != objective
             || !counter.requirement.accepts(position)
             || out.iter().any(|s| s.objective == objective)
         {
@@ -84,9 +105,93 @@ pub(in crate::net::players) fn steps(
             objective,
             initial: counter.initial,
             step: counter.step,
+            reset: false,
         });
     }
     out
+}
+
+/// The counter changes a two-result objective's race leg makes when its
+/// reported result at `position` saves that leg (`progression::dual`):
+/// an increment per leg counter of `objective` whose filter passes, then,
+/// when this is the first leg saved (`first_leg`: the rule's "either leg
+/// saved" output turns true with this save) and the counter resets on that
+/// edge, its reset. The authored reset follows the edge by its delay (1 s);
+/// no leg result can be reported inside it, and only a completion (both
+/// legs) reads the counter, so it is applied with the pass.
+pub(in crate::net::players) fn leg_steps(
+    forks: &[CounterFork],
+    objective: u64,
+    position: i32,
+    first_leg: bool,
+) -> Vec<Step> {
+    let mut out: Vec<Step> = Vec::new();
+    for fork in forks {
+        let counter = &fork.counter;
+        let Counted::DualLegs {
+            reset_after_first_leg,
+        } = counter.counted
+        else {
+            continue;
+        };
+        if counter.objective != objective || out.iter().any(|s| s.objective == objective) {
+            continue;
+        }
+        if counter.requirement.accepts(position) {
+            out.push(Step {
+                objective,
+                initial: counter.initial,
+                step: counter.step,
+                reset: false,
+            });
+        }
+        if first_leg && reset_after_first_leg.is_some() {
+            out.push(Step {
+                objective,
+                initial: counter.initial,
+                step: 0,
+                reset: true,
+            });
+        }
+    }
+    out
+}
+
+/// The member a completion-edge fork commits with `completed`'s completion
+/// (`objective_timers`): the fork on that objective's `Completed` edge,
+/// chosen from the counter's value now, unless a member is already held
+/// (`held(manager, hashes)`). At most one fork per objective (the
+/// selection refuses a second, `messages::Content::with_chapters`).
+pub(in crate::net::players) fn at_completion(
+    state: &State,
+    content: &crate::messages::Content,
+    completed: u64,
+    mut held: impl FnMut(Manager, &[u32]) -> Result<bool, replication::Error>,
+) -> Result<Option<(u32, Manager)>, replication::Error> {
+    let Some(fork) = content
+        .chapters
+        .counters
+        .iter()
+        .find(|f| f.edge == Edge::Completed && f.objective == completed)
+    else {
+        return Ok(None);
+    };
+    let manager = content
+        .manager(fork.manager)
+        .ok_or(replication::Error::Shape)?;
+    if held(manager, &fork.hashes())? {
+        return Ok(None);
+    }
+    let value = state.value(fork);
+    let hash = fork.choose(value);
+    tracing::info!(
+        objective = fork.objective,
+        value,
+        threshold = fork.threshold,
+        hash,
+        "chapter counter message chosen on the completion edge"
+    );
+    Ok(Some((hash, manager)))
 }
 
 impl State {
@@ -103,6 +208,7 @@ impl State {
             objective,
             initial,
             step,
+            reset,
         } in steps
         {
             if self.values.len() >= 16 && !self.values.contains_key(&objective) {
@@ -113,6 +219,15 @@ impl State {
                 continue;
             }
             let value = self.values.entry(objective).or_insert(initial);
+            if reset {
+                *value = initial;
+                tracing::info!(
+                    objective,
+                    value = *value,
+                    "chapter counter reset after the first race leg"
+                );
+                continue;
+            }
             *value = value.saturating_add(step);
             tracing::info!(
                 objective,
@@ -156,7 +271,9 @@ pub(super) fn advance(
                 held.insert((manager, row.hash));
             }
         }
-        for fork in forks {
+        // A completion-edge fork is decided with its objective's completion
+        // (`at_completion`), never here.
+        for fork in forks.iter().filter(|f| f.edge == Edge::Activated) {
             let manager = content
                 .manager(fork.manager)
                 .ok_or(replication::Error::Shape)?;
@@ -224,7 +341,9 @@ pub(super) fn at_expiry(
 ) -> Result<Vec<crate::net::items::story::Invitation>, replication::Error> {
     let mut chosen = Vec::new();
     for fork in &content.chapters.counters {
-        if !catalog.directly_activated_by(fork.objective, predecessor) {
+        if fork.edge != Edge::Activated
+            || !catalog.directly_activated_by(fork.objective, predecessor)
+        {
             continue;
         }
         let manager = content
@@ -243,6 +362,10 @@ pub(super) fn at_expiry(
 }
 
 impl super::State {
+    /// The session's counters and activation-edge choices.
+    pub(in crate::net::players) fn counter_forks(&self) -> &State {
+        &self.counter_forks
+    }
     /// Apply the counter increments a committed event pass carries
     /// (`events::Out::counted`).
     pub(in crate::net::players) fn count_results(&mut self, steps: Vec<Step>) {

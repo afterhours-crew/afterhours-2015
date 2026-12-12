@@ -266,25 +266,81 @@ impl PlayerListener {
                         );
                         vec![]
                     });
-                let action = if invitations.is_empty() {
-                    Action::Complete { objective }
-                } else {
-                    Action::CompleteAndInvite {
+                // A fork decided on this objective's `Completed` edge commits
+                // its member with the completion (`counter_fork::at_completion`;
+                // Build 03 flat 936, officially 1,301 ms after the second
+                // leg's result frame, before the completion's 830 offer).
+                let feedback = self.completion_feedback(objective).unwrap_or_else(|error| {
+                    tracing::warn!(
+                        participant,
                         objective,
-                        invitations,
-                    }
-                };
-                jobs.push(Request {
-                    participant,
-                    player_index: u32::from(player_index),
-                    progression: progression.clone(),
-                    action,
+                        ?error,
+                        "completion-edge message not chosen; completion sent alone"
+                    );
+                    None
                 });
+                let (action, after) = match (invitations.is_empty(), feedback) {
+                    (true, None) => (Action::Complete { objective }, None),
+                    (true, Some((hash, manager))) => (
+                        Action::CompleteWithFeedback {
+                            objective,
+                            hash,
+                            manager,
+                        },
+                        None,
+                    ),
+                    (false, feedback) => (
+                        Action::CompleteAndInvite {
+                            objective,
+                            invitations,
+                        },
+                        // No installed objective has both; the member then
+                        // follows as its own message job.
+                        feedback.map(|(hash, manager)| Action::Message { hash, manager }),
+                    ),
+                };
+                for action in std::iter::once(action).chain(after) {
+                    jobs.push(Request {
+                        participant,
+                        player_index: u32::from(player_index),
+                        progression: progression.clone(),
+                        action,
+                    });
+                }
             }
         }
         self.objective_timers = timers;
         self.story_pending.extend(jobs);
         Ok(())
+    }
+}
+
+impl PlayerListener {
+    /// The member a counter fork on `objective`'s `Completed` edge sends
+    /// with that completion, unless a member is already stored.
+    fn completion_feedback(
+        &self,
+        objective: u64,
+    ) -> Result<Option<(u32, crate::messages::Manager)>, replication::Error> {
+        let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
+            return Ok(None);
+        };
+        let Some(content) = &progression.messages else {
+            return Ok(None);
+        };
+        super::active_invitations::counter_fork::at_completion(
+            self.active_invitations.counter_forks(),
+            content,
+            objective,
+            |manager, hashes| {
+                Ok(
+                    nfs_services::messages::rows(loaded.tables(), manager.table())
+                        .map_err(|_| replication::Error::Shape)?
+                        .iter()
+                        .any(|r| hashes.contains(&r.hash)),
+                )
+            },
+        )
     }
 }
 

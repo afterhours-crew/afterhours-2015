@@ -161,7 +161,11 @@ impl Request {
     /// the level call, with five files still to start.
     pub(in crate::net) fn timer_completion(&self) -> bool {
         match self.action {
-            Action::Complete { objective } | Action::CompleteAndInvite { objective, .. } => self
+            Action::Complete { objective }
+            | Action::CompleteAndInvite { objective, .. }
+            // A timer completion with the member of a fork decided on its
+            // `Completed` edge (`counter_fork::at_completion`).
+            | Action::CompleteWithFeedback { objective, .. } => self
                 .progression
                 .timer_definitions()
                 .iter()
