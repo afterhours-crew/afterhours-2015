@@ -89,6 +89,7 @@ fn new_session_id() -> String {
 /// Windows `serve` session from hosting the game.
 pub fn launch(
     context: &Context,
+    build: Build,
     action: Action,
     args: &SessionArgs,
     hosting: Hosting,
@@ -101,7 +102,15 @@ pub fn launch(
     };
     let game_support = action == Action::Start
         || (action == Action::Serve && platform::supports_game_launch() && !hosting.server_only);
-    let started = start_session(context, action, args, game_support, hosting, &mut emitter);
+    let started = start_session(
+        context,
+        build,
+        action,
+        args,
+        game_support,
+        hosting,
+        &mut emitter,
+    );
     let (record, result) = match started {
         Ok((run, exit)) => match completed_status(&run) {
             Ok(record) => {
@@ -144,6 +153,7 @@ pub struct Hosting {
 /// `game_support` the game checks run and the server starts as for `start`.
 fn start_session(
     context: &Context,
+    build: Build,
     action: Action,
     args: &SessionArgs,
     game_support: bool,
@@ -155,8 +165,22 @@ fn start_session(
             "Starting the game is supported on Windows only. Use `nfs-afterhours serve` here.",
         ));
     }
-    let server = server_path(context, &args.game)?;
-    let report = preflight::run(
+    let report_refusal = |refusal| {
+        crate::startup_diagnostics::report(
+            refusal,
+            action,
+            build,
+            &args.game.game_dir,
+            &context.data_dir,
+        )
+    };
+    let server = server_path(context, &args.game)
+        .map_err(
+            crate::startup_diagnostics::Check::ServerExecutable
+                .failed(crate::startup_diagnostics::Reason::Unavailable),
+        )
+        .map_err(report_refusal)?;
+    let report = preflight::checked(
         &platform::native(),
         preflight::Input {
             game_directory: Some(&args.game.game_dir),
@@ -164,7 +188,8 @@ fn start_session(
             server_path: &server,
             for_game: game_support,
         },
-    )?;
+    )
+    .map_err(report_refusal)?;
     let data = report.data_directory.clone();
     std::fs::create_dir_all(&data)?;
     let id = new_session_id();

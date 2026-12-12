@@ -203,10 +203,16 @@ fn windows_local_root(canonical: PathBuf) -> Result<PathBuf, Error> {
 
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
+        use crate::model::DatabaseFault;
+        use rusqlite::ErrorCode as Code;
         match e.sqlite_error_code() {
-            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
-                Self::Busy
-            }
+            Some(Code::DatabaseBusy | Code::DatabaseLocked) => Self::Busy,
+            Some(Code::NotADatabase) => Self::Database(DatabaseFault::InvalidFile),
+            Some(Code::DatabaseCorrupt) => Self::Database(DatabaseFault::Corrupt),
+            Some(Code::DiskFull) => Self::Database(DatabaseFault::Full),
+            Some(Code::ReadOnly) => Self::Database(DatabaseFault::ReadOnly),
+            Some(Code::CannotOpen) => Self::Database(DatabaseFault::CannotOpen),
+            Some(Code::SystemIoFailure) => Self::Database(DatabaseFault::Io),
             _ => Self::Storage,
         }
     }

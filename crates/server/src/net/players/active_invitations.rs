@@ -744,6 +744,9 @@ impl PlayerListener {
         self.participants
             .set_composite_chapter(participant, next.composite_enabled);
         self.active_invitations = next;
+        for job in &jobs {
+            job.trace_phone(crate::net::items::story::PhoneStage::Eligible, None, None);
+        }
         self.story_pending.extend(jobs);
         Ok(())
     }

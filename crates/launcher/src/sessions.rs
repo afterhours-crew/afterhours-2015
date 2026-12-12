@@ -608,6 +608,13 @@ impl Context<'_> {
         warnings: &mut Vec<String>,
     ) -> Option<ServerLog> {
         let path = directory.join(SERVER_LOG);
+        if directory
+            .join("server.stderr.segments")
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_dir() && !paths::is_link(&meta))
+        {
+            warnings.push("Counts cover only the active server.stderr.log. Earlier output is in server.stderr.segments. Retained warnings are in server.stderr.warn.log and its segments when present.".into());
+        }
         let bytes = regular_file(&path)?.len();
         if bytes > MAX_SCAN_BYTES || !self.take(bytes) {
             warnings.push(format!(

@@ -63,6 +63,18 @@ Replacing `Afterhours.exe` does not replace that directory. Back it up while the
 game and server are stopped before trying a new preview. Read each release's
 save compatibility notes before downgrading. Startup does not check for updates.
 
+If startup stops before a session opens, check
+`%LOCALAPPDATA%\Afterhours2015-Diagnostics\last-startup-failure.json`. This
+holds the most recent preflight refusal with its UTC time, build, action,
+failed check and reason. If the launcher could not safely write it, use the
+error shown in the launcher and check the timestamp on any earlier receipt.
+
+Session history counts warnings and errors in the active server log. For a
+long drive, keep the numbered segments and the warnings file as well.
+Search server output for `race.finished`, `race.retired`, `reward.committed`,
+`leaderboard.queued` or `story.phone` to follow an incident from gameplay to
+storage. Include the approximate time of the incident.
+
 The terminal prints the session log directory. For a report, include the release
 name, `build-info.json`, the last named step, what you did, and expected/actual
 results. Review logs for personal paths and identifiers before sharing. Avoid

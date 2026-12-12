@@ -120,7 +120,10 @@ fn transient(error: Error) -> bool {
     matches!(
         error,
         Error::Inventory(inventory::Error::Store(
-            nfs_storage::Error::Busy | nfs_storage::Error::Storage | nfs_storage::Error::Conflict
+            nfs_storage::Error::Busy
+                | nfs_storage::Error::Storage
+                | nfs_storage::Error::Database(_)
+                | nfs_storage::Error::Conflict
         ))
     )
 }
@@ -132,6 +135,8 @@ pub(in crate::net) struct Request {
     pub progression: Arc<crate::progression::Content>,
     pub action: Action,
 }
+mod diagnostics;
+pub(in crate::net) use diagnostics::PhoneStage;
 impl Request {
     /// A timer Delay objective's expiry completion (`advance_objective_timers`
     /// queues `Complete` or `CompleteAndInvite` for a timed objective of the
@@ -1100,8 +1105,9 @@ mod tests {
         assert!(retry.notifications.is_empty());
         assert_eq!(repository.snapshot(account).unwrap(), saved);
     }
+    // Spec: LCH-DIA-007
     #[tokio::test]
-    async fn a_message_is_stored_once_and_its_read_is_durable() {
+    async fn executes_lch_dia_007() {
         let repository = Arc::new(nfs_storage::MemoryRepository::default());
         let account = nfs_storage::AccountId::from_owned_config([43; 16]).unwrap();
         let catalog = Arc::new(InventoryCatalog::new([], vec![]).unwrap());
@@ -1176,6 +1182,24 @@ mod tests {
         };
         let marked = profile.story(&read, Timestamp(11)).await.unwrap();
         assert!(rows(&marked.loaded)[0].read);
+        let output = crate::diagnostics::testing::capture(|| {
+            request.trace_phone(PhoneStage::Eligible, None, None);
+            request.trace_phone(PhoneStage::Queued, Some(1), None);
+            request.trace_phone(PhoneStage::Persisted, Some(1), Some(&committed.loaded));
+            read.trace_phone(PhoneStage::Persisted, Some(1), Some(&marked.loaded));
+        });
+        let events = crate::diagnostics::testing::records(&output, "story.phone");
+        assert_eq!(events.len(), 4);
+        for (rec, stage) in events
+            .iter()
+            .zip(["eligible", "queued", "persisted", "persisted"])
+        {
+            assert_eq!(rec["fields"]["stage"], stage);
+            assert_eq!(rec["fields"]["message_hash"], 1_422_063_331);
+        }
+        assert_eq!(events[2]["fields"]["stored_after"], "unread");
+        assert_eq!(events[3]["fields"]["stored_after"], "read");
+        assert_eq!(events[3]["fields"]["requested_read"], true);
         let saved = repository.snapshot(account).unwrap();
         profile.story(&read, Timestamp(12)).await.unwrap();
         assert_eq!(repository.snapshot(account).unwrap(), saved);

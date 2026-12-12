@@ -23,6 +23,30 @@ pub const MAX_OPS: usize = 1024;
 /// Applied batch ids retained for replay detection.
 pub const MAX_BATCH_HISTORY: usize = 1024;
 
+/// Bounded SQLite causes that can be reported without SQL, paths or account data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatabaseFault {
+    InvalidFile,
+    Corrupt,
+    Full,
+    ReadOnly,
+    CannotOpen,
+    Io,
+}
+
+impl fmt::Display for DatabaseFault {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::InvalidFile => "the file is not a SQLite database",
+            Self::Corrupt => "SQLite detected database corruption",
+            Self::Full => "storage is full",
+            Self::ReadOnly => "the database is read-only",
+            Self::CannotOpen => "SQLite could not open the database",
+            Self::Io => "SQLite encountered a disk I/O error",
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     /// Local configuration or stored layout is unusable. Never a wire value.
@@ -44,6 +68,7 @@ pub enum Error {
     /// The store belongs to another account.
     Identity,
     Storage,
+    Database(DatabaseFault),
     Busy,
 }
 impl fmt::Display for Error {

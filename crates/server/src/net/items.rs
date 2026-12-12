@@ -813,7 +813,7 @@ impl Profile {
         {
             return Err(Error::Inventory(nfs_storage::Error::Invalid.into()));
         }
-        patient(async move {
+        let credited = patient(async move {
             let permit = service
                 .workers
                 .acquire_owned()
@@ -939,7 +939,21 @@ impl Profile {
             .map_err(|_| Error::Worker)?
         })
         .await
-        .map_err(|_| Error::Deadline)?
+        .map_err(|_| Error::Deadline)??;
+        if let Some(event) = &request.event {
+            use nfs_diagnostics::Diagnostic as _;
+            crate::diagnostics::gameplay::RewardCommitted {
+                participant: request.participant,
+                batch_id,
+                event_id: event.event_id,
+                rep: event.rep.total,
+                cash: event.cash,
+                replayed: credited.replayed,
+                total_rep_after: credited.total,
+            }
+            .emit();
+        }
+        Ok(credited)
     }
     #[cfg(test)]
     pub(in crate::net) async fn credit_for_test(
@@ -1218,11 +1232,13 @@ impl Exchanges {
     }
     fn spawn_story(&mut self, request: story::Request, utc: Timestamp) {
         if let Some(profile) = self.profile.clone() {
+            request.trace_phone(story::PhoneStage::Queued, Some(self.connection), None);
             self.story.spawn(async move {
                 let result = profile.story(&request, utc).await;
                 (request, result)
             });
         } else {
+            request.trace_phone(story::PhoneStage::Failed, Some(self.connection), None);
             warn!(
                 connection = self.connection,
                 "story persistence service not configured"
@@ -1556,6 +1572,11 @@ impl Exchanges {
             };
             return match result {
                 Ok(mut committed) => {
+                    request.trace_phone(
+                        story::PhoneStage::Persisted,
+                        Some(self.connection),
+                        Some(&committed.loaded),
+                    );
                     // A story award (the starter car) delivers its item tree
                     // before the world applies the commit; a main objective
                     // completion's offers follow its announced world state
@@ -1576,6 +1597,7 @@ impl Exchanges {
                     true
                 }
                 Err(error) => {
+                    request.trace_phone(story::PhoneStage::Failed, Some(self.connection), None);
                     warn!(
                         connection = self.connection,
                         ?error,
@@ -1635,6 +1657,7 @@ impl Exchanges {
                         connection = self.connection,
                         ?error,
                         batch_id = request.batch_id,
+                        event_id = ?request.event.as_ref().map(|event| event.event_id),
                         "reputation credit failed"
                     );
                     listener.release_award(request.batch_id);

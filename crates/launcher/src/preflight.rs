@@ -11,6 +11,7 @@
 //! launcher process or port conflict is in the way. It changes nothing, so
 //! `check` can run it on its own.
 
+use crate::startup_diagnostics::{Check, Reason, Refusal};
 use crate::{
     compat, digest,
     exit::{Failure, Result},
@@ -19,6 +20,7 @@ use crate::{
     records::{self, Preflight},
 };
 use std::path::Path;
+type Checked<T> = std::result::Result<T, Refusal>;
 
 /// What to check.
 #[derive(Debug, Clone, Copy)]
@@ -37,17 +39,17 @@ pub const GAME_SHA256: &str = "92aa6ff4b5f8d0f033ca7e88cb86cc64b42b1d2412c429490
 pub const ACTIVATION_SHA256: &str =
     "5901b0ad269e12deecc2bcd2eaa56f8964538a8d6b1a265651d56dbd636daefd";
 
-fn require_hash(game: &Path, relative: &str, expected: &str) -> Result<()> {
+fn require_hash(game: &Path, relative: &str, expected: &str, check: Check) -> Checked<()> {
     let path = game.join(relative);
     if !path.is_file() {
-        return Err(Failure::refused(format!(
+        return Err(check.failed(Reason::Missing)(Failure::refused(format!(
             "Installed file missing: {relative}. Pass the directory containing {}.",
             platform::GAME_EXECUTABLE
-        )));
+        ))));
     }
-    if digest::sha256_file(&path)? != expected {
-        return Err(Failure::refused(format!(
-            "Unsupported installed file: {relative}. Nothing was changed."
+    if digest::sha256_file(&path).map_err(check.failed(Reason::ReadFailed))? != expected {
+        return Err(check.failed(Reason::Unsupported)(Failure::refused(
+            format!("Unsupported installed file: {relative}. Nothing was changed."),
         )));
     }
     Ok(())
@@ -55,34 +57,55 @@ fn require_hash(game: &Path, relative: &str, expected: &str) -> Result<()> {
 
 /// Run every check and describe the result.
 pub fn run(platform: &dyn Platform, input: Input<'_>) -> Result<Preflight> {
+    checked(platform, input).map_err(|refusal| refusal.failure)
+}
+
+pub(crate) fn checked(platform: &dyn Platform, input: Input<'_>) -> Checked<Preflight> {
     crate::terminal::heading("Checking your game");
     crate::terminal::step("Checking permissions and your game and save folders...");
-    platform.refuse_privileged()?;
+    platform
+        .refuse_privileged()
+        .map_err(Check::Privileges.failed(Reason::Refused))?;
     let game = match input.game_directory {
-        Some(game) => Some(platform::existing_absolute(game, "Game directory")?),
+        Some(game) => Some(
+            platform::existing_absolute(game, "Game directory")
+                .map_err(Check::GameDirectory.failed(Reason::Unavailable))?,
+        ),
         None => None,
     };
-    let data = paths::checked_data_tree(input.data_directory, game.as_deref())?;
-    let server = platform::existing_absolute(input.server_path, "Server executable")?;
+    let data = paths::checked_data_tree(input.data_directory, game.as_deref())
+        .map_err(Check::SaveDirectory.failed(Reason::Refused))?;
+    let server = platform::existing_absolute(input.server_path, "Server executable")
+        .map_err(Check::ServerExecutable.failed(Reason::Unavailable))?;
     if cfg!(windows)
         && server
             .extension()
             .is_none_or(|e| !e.eq_ignore_ascii_case("exe"))
     {
-        return Err(Failure::refused(
-            "Select the built Afterhours server executable.",
+        return Err(Check::ServerExecutable.failed(Reason::Unsupported)(
+            Failure::refused("Select the built Afterhours server executable."),
         ));
     }
     let mut game_sha256 = None;
     let mut activation_sha256 = None;
     if let Some(game) = &game {
         crate::terminal::step("Checking that your game version is supported...");
-        require_hash(game, platform::GAME_EXECUTABLE, GAME_SHA256)?;
+        require_hash(
+            game,
+            platform::GAME_EXECUTABLE,
+            GAME_SHA256,
+            Check::GameExecutable,
+        )?;
         crate::terminal::success("Game version supported.");
         game_sha256 = Some(GAME_SHA256.to_owned());
         if input.for_game {
             crate::terminal::step("Checking the installed EA activation helper...");
-            require_hash(game, platform::ACTIVATION_HELPER, ACTIVATION_SHA256)?;
+            require_hash(
+                game,
+                platform::ACTIVATION_HELPER,
+                ACTIVATION_SHA256,
+                Check::ActivationHelper,
+            )?;
             activation_sha256 = Some(ACTIVATION_SHA256.to_owned());
         }
     }
@@ -92,28 +115,39 @@ pub fn run(platform: &dyn Platform, input: Input<'_>) -> Result<Preflight> {
         crate::terminal::step(
             "Checking EA installation settings and looking for running game or EA apps...",
         );
-        let registration = platform.registered_client_path()?.ok_or_else(|| {
+        let registration = platform.registered_client_path().map_err(Check::Registration.failed(Reason::ReadFailed))?.ok_or_else(|| {
             Failure::refused(
                 "Existing game launcher registration is missing or unsupported. Afterhours does not install or modify it.",
             )
-        })?;
-        compatibility_name = Some(compat::compatibility_name(&registration)?.to_owned());
+        }).map_err(Check::Registration.failed(Reason::Missing))?;
+        compatibility_name = Some(
+            compat::compatibility_name(&registration)
+                .map_err(Check::Registration.failed(Reason::Unsupported))?
+                .to_owned(),
+        );
         registered_client_path = Some(registration);
-        let running = platform.running_processes(platform::CONFLICTING_PROCESSES)?;
+        let running = platform
+            .running_processes(platform::CONFLICTING_PROCESSES)
+            .map_err(Check::RunningProcesses.failed(Reason::ReadFailed))?;
         if let Some(name) = running.first() {
-            return Err(Failure::refused(format!(
-                "Close the existing {name} process before starting Afterhours."
-            )));
+            return Err(Check::RunningProcesses.failed(Reason::InUse)(
+                Failure::refused(format!(
+                    "Close the existing {name} process before starting Afterhours."
+                )),
+            ));
         }
         if !platform::loopback_port_is_free(platform::LSX_PORT) {
-            return Err(Failure::refused(format!(
-                "Local port {} is occupied; close the application using it and retry.",
-                platform::LSX_PORT
+            return Err(Check::LocalPort.failed(Reason::InUse)(Failure::refused(
+                format!(
+                    "Local port {} is occupied; close the application using it and retry.",
+                    platform::LSX_PORT
+                ),
             )));
         }
     }
     crate::terminal::step("Checking the local server...");
-    let server_sha256 = digest::sha256_file(&server)?;
+    let server_sha256 =
+        digest::sha256_file(&server).map_err(Check::ServerExecutable.failed(Reason::ReadFailed))?;
     crate::terminal::success("Startup checks passed.");
     if input.for_game {
         crate::terminal::note("The game will check its activation when it opens.");

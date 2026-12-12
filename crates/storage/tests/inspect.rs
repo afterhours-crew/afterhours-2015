@@ -195,7 +195,12 @@ fn other_accounts_schema_versions_damage_and_oversized_files_are_refused() {
     assert_eq!(reader.inspect(newer), Err(Error::Version));
     // Garbage and oversized files fail closed.
     std::fs::write(repo.path(account(4)), vec![0x5a; 8192]).unwrap();
-    assert_eq!(reader.inspect(account(4)), Err(Error::Storage));
+    assert_eq!(
+        reader.inspect(account(4)),
+        Err(Error::Database(
+            nfs_storage::model::DatabaseFault::InvalidFile
+        ))
+    );
     let large = std::fs::File::create(repo.path(account(5))).unwrap();
     large.set_len(128 * 1024 * 1024 + 1).unwrap();
     drop(large);

@@ -220,6 +220,16 @@ pub(crate) mod testing {
         KEEPER.get_or_init(|| Dispatch::new(Keeper));
     }
 
+    pub(crate) fn records(output: &str, name: &str) -> Vec<serde_json::Value> {
+        output
+            .lines()
+            .filter_map(|line| {
+                let (_, json) = line.split_once("diagnostic=")?;
+                let record: serde_json::Value = serde_json::from_str(json).unwrap();
+                (record["event"] == name).then_some(record)
+            })
+            .collect()
+    }
     pub(crate) fn capture(f: impl FnOnce()) -> String {
         share_callsite_interest();
         let buffer = Buffer::default();
@@ -364,3 +374,5 @@ mod tests {
         );
     }
 }
+
+pub(crate) mod gameplay;

@@ -103,6 +103,7 @@ fn dispatch(cli: Cli, bundled_server: Option<PathBuf>, build: Build) -> Result<(
         Command::Check(args) => launch::check(&context, &args),
         Command::Setup(args) => launch::launch(
             &context,
+            build,
             crate::records::Action::Setup,
             &args,
             launch::Hosting {
@@ -112,6 +113,7 @@ fn dispatch(cli: Cli, bundled_server: Option<PathBuf>, build: Build) -> Result<(
         ),
         Command::Serve(args) => launch::launch(
             &context,
+            build,
             crate::records::Action::Serve,
             &args.session,
             launch::Hosting {
@@ -129,6 +131,7 @@ fn dispatch(cli: Cli, bundled_server: Option<PathBuf>, build: Build) -> Result<(
             };
             launch::launch(
                 &context,
+                build,
                 crate::records::Action::Start,
                 &args.session,
                 launch::Hosting {
