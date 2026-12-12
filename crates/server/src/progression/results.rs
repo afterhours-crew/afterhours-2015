@@ -325,6 +325,70 @@ mod tests {
             }
         }
     }
+    /// CONSTRUCTED categories (the installed reader's shape, build02 #103):
+    /// a speed-gated rule completes only when the finished event holds the
+    /// gate's context categories AND the sampled speed passes `A>=B`. An
+    /// event carrying the result reporter's category but not the context's
+    /// (the narrative context reporter #127) is an ordinary attempt even
+    /// at speed; no speed sample is never enough.
+    // Spec: STY-B02-009
+    #[test]
+    fn a_speed_gated_result_needs_the_context_category_and_the_speed() {
+        use nfs_content::progression::results::SpeedGate;
+        let content = Content::from_json(&combined())
+            .unwrap()
+            .with_objective_results(vec![Completion {
+                objective: 30,
+                categories: BTreeSet::from([71]),
+                details: ("constructed".into(), 0),
+                enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
+                requirement: None,
+                speed: Some(SpeedGate {
+                    threshold_bits: 67.056_f32.to_bits(),
+                    context: BTreeSet::from([72]),
+                    leave_reset: std::time::Duration::from_secs(5),
+                }),
+                feedback: Vec::new(),
+            }])
+            .unwrap();
+        let (_, _, mut snapshot) = local();
+        for id in [10, 20, 30] {
+            snapshot.tables.get_mut(&OBJECTIVES).unwrap().rows.insert(
+                id,
+                BTreeMap::from([
+                    (ACTIVE, Value::Int(i32::from(id == 30))),
+                    (COMPLETED, Value::Int(i32::from(id != 30))),
+                ]),
+            );
+        }
+        let loaded = tables().view(&snapshot).unwrap();
+        let outcome = |categories: &[u32], speed: Option<f32>| {
+            content
+                .played_result_objective_at_speed(
+                    Played::Story,
+                    &categories.iter().copied().collect(),
+                    1,
+                    speed,
+                    &loaded,
+                )
+                .unwrap()
+        };
+        assert_eq!(outcome(&[71, 72], Some(67.0625)), Some(30));
+        assert_eq!(outcome(&[71], Some(67.0625)), None, "outside the context");
+        assert_eq!(
+            outcome(&[71, 72], Some(67.031_25)),
+            None,
+            "codec-rounded 67.056"
+        );
+        assert_eq!(outcome(&[71, 72], None), None, "no speed sampled");
+        assert_eq!(
+            content
+                .result_objective(&BTreeSet::from([71, 72]), 1, &loaded)
+                .unwrap(),
+            None,
+            "the speedless form never completes a speed gate"
+        );
+    }
     /// Story attribution per authored result path (installed build01): the
     /// direct sprint reporters complete on any finish (E1026: 034_nar
     /// advanced from a 2nd place), the drift contest's `messagefork_top2ornot`
