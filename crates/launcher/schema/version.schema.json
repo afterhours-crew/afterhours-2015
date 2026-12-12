@@ -68,6 +68,11 @@
           "const": "mod-packs",
           "description": "`--mod-pack` on `serve` and `start`: the game started with a Frosty\nmod pack from the game's ModData folder.",
           "type": "string"
+        },
+        {
+          "const": "save-data",
+          "description": "Copy or delete the selected local career with `save-data`.",
+          "type": "string"
         }
       ]
     }

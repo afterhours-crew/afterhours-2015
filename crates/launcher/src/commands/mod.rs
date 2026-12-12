@@ -12,6 +12,7 @@ pub(crate) mod map;
 pub(crate) mod profile;
 mod recover;
 mod relay;
+pub(crate) mod save_data;
 pub(crate) mod sessions;
 pub(crate) mod settings;
 pub(crate) mod status;
@@ -149,6 +150,11 @@ fn dispatch(cli: Cli, bundled_server: Option<PathBuf>, build: Build) -> Result<(
         Command::MapImages(args) => map::map_images(&context, &args),
         Command::Sessions(args) => sessions::sessions(&context, &args),
         Command::Settings(args) => settings::settings(&context, &args),
+        Command::SaveData {
+            account_id,
+            copy_to,
+            ..
+        } => save_data::run(&context, &account_id, copy_to.as_deref()),
         Command::Recover { account_id } => recover::recover(&context, &account_id),
         Command::Supervise { request } => launch::supervise(&request, build),
         Command::Version | Command::Schema { .. } => unreachable!("handled above"),

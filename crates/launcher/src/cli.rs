@@ -471,6 +471,23 @@ pub enum Command {
         name: String,
     },
 
+    /// Save a standalone copy of the active career, or delete that career.
+    ///
+    /// Select the account shown by profile while the local session is stopped.
+    /// A saved copy can be opened as its own data directory.
+    #[command(group(clap::ArgGroup::new("operation").required(true).args(["copy_to", "delete"])))]
+    SaveData {
+        /// Active storage account shown to the player.
+        #[arg(long)]
+        account_id: String,
+        /// Existing folder for a new, independently readable SQLite save.
+        #[arg(long, value_name = "FOLDER")]
+        copy_to: Option<PathBuf>,
+        /// Permanently delete this account's save.
+        #[arg(long)]
+        delete: bool,
+    },
+
     /// Restore the account pointer for an existing saved database.
     ///
     /// Use after an interrupted setup that committed the database but not

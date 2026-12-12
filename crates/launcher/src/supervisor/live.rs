@@ -272,6 +272,7 @@ impl LiveSession {
     }
 
     fn ensure_account(&mut self, prepared: &Prepared) -> Result<AccountRecord> {
+        crate::commands::save_data::finish_pending(&self.data)?;
         let account_path = self.data.join("account.json");
         let state = self.data.join("artifacts").join("account");
         terminal::heading("Your driver");

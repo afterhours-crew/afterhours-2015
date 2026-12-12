@@ -357,6 +357,25 @@ later starts. A modified published configuration or executable is refused; inspe
 it and preserve your account before deciding what to remove. No automatic data
 pruning or diagnostic upload is performed.
 
+### Manage a local career
+
+In the graphical launcher open **Profile → Games**. For a local NFS driver,
+**Open save folder** opens the account directory. Stop the local session before
+copying or deleting a career. The same operations are available on the command line.
+
+```sh
+Afterhours save-data --account-id <active-id> --copy-to <existing-folder>
+Afterhours save-data --account-id <active-id> --delete
+```
+
+A copy gets a new directory containing its own account pointer and standalone
+SQLite database. Pass that directory to `--data-dir` to open the copy.
+Deletion checks the selected account and the writer and session locks. When several
+drivers share a folder the first remaining account ID in lexical order becomes active.
+After the final career is deleted, the next setup creates a fresh driver. Earlier
+copies remain available. Remote clients can view their driver's details and manage
+files on the PC that holds the save.
+
 ## What changes on the machine
 
 The launcher reads existing EA registration but does not write the registry,
