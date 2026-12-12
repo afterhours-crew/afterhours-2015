@@ -9,8 +9,12 @@
 //!   The modelled ones are the `gameplay/syncedand` gates: And of an
 //!   invitation's read (one UniqueMessageSender, or an Or of several) and an
 //!   objective's IsActive, both committed state (observed content, 108 of
-//!   129 roles). Persisters, inverters and the root's own And read state
-//!   this server does not own; they stay false.
+//!   129 roles). Since builder revision 50 also the 18 race-leg roles (nine
+//!   pairs): a pair's gate AND NOT that leg's saved positive integer, an
+//!   integer the restoration owns (r37 build03-map-official.json: Build 03's
+//!   fields 177/179/180 after invitation 309). Other persisters, inverters
+//!   and the root's own And read state this server does not own; they stay
+//!   false.
 //! - The official host sends every Bool at creation as a present initial
 //!   value (164 of 164 visible, E1023 129 of 129) and a later change as an
 //!   entity update of Bool fields only (41 updates, 49 values, none mixed
@@ -94,10 +98,15 @@ impl Content {
                         .is_some_and(|row| row.read),
                 )
             }
-            Fact::PositiveInt(_) => None,
+            Fact::PositiveInt(id) => [Branch::Main, Branch::Intro]
+                .into_iter()
+                .find_map(|branch| restored.branch(branch).ints().get(&id))
+                .map(|&value| value > 0),
         }
     }
 }
 
+#[cfg(test)]
+mod installed_tests;
 #[cfg(test)]
 pub(crate) mod tests;

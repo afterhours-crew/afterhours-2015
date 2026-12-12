@@ -327,13 +327,14 @@ struct BoolInputs {
     world: Vec<Node>,
     /// Every persisted objective of both branches.
     objectives: BTreeSet<u64>,
+    integers: BTreeSet<u64>,
     stable: u32,
 }
 impl BoolInputs {
     /// The condition of the SyncedBool at `site` when it is modelled: its
     /// input compiles (no event writes, every node a supported logic or
     /// state reader) and reads only message read flags and persisted
-    /// objective states (E1288 research round 4, synced bools: the 108
+    /// objective or integer states (E1288 research round 4, synced bools: the 108
     /// `gameplay/syncedand` gates, And of a MessageRead or an Or of several
     /// and an objective's IsActive). Any other role stays unmodelled.
     fn condition<S: Source>(
@@ -348,7 +349,7 @@ impl BoolInputs {
         let committed = condition.facts().all(|fact| match fact {
             Fact::Active(id) | Fact::Completed(id) => self.objectives.contains(&id),
             Fact::MessageRead { .. } => true,
-            Fact::PositiveInt(_) => false,
+            Fact::PositiveInt(id) => self.integers.contains(&id),
         });
         committed.then_some(condition)
     }
@@ -453,6 +454,11 @@ pub fn build(index: &mut AssetIndex, fingerprint: &str) -> Result<Vec<u8>, Error
             managers: managers?,
             world: graph.read(Site::root(super::conditions::GAMEPLAY))?,
             objectives,
+            integers: restored
+                .iter()
+                .flat_map(|b| b["ints"].as_array().into_iter().flatten())
+                .filter_map(Json::as_u64)
+                .collect(),
             stable: rules.ports["stable_id"],
         })
     } else {

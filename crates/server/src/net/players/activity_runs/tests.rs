@@ -348,14 +348,9 @@ fn still() -> Sample {
 /// and a faster one only improves the wall.
 #[tokio::test]
 async fn a_speed_run_result_is_durable_once_and_restored_after_a_restart() {
-    let root = std::env::temp_dir().join(format!(
-        "afterhours-activities-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    // Also run by executes_act_spd_001 in the same process: each call needs
+    // its own save.
+    let root = crate::progression::tests::fresh_directory("afterhours-activities");
     let (repository, account, empty) = crate::progression::tests::local_sqlite(&root);
     let repository = Arc::new(repository);
     let profile = service(repository.clone(), account);

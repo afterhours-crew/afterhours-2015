@@ -204,7 +204,16 @@ fn fresh_participant(mut listener: PlayerListener) -> (PlayerListener, u16) {
     (listener, participant)
 }
 
-async fn session_with(mut listener: PlayerListener, participant: u16) -> Session {
+async fn session_with(listener: PlayerListener, participant: u16) -> Session {
+    session_on(listener, participant, &fixture::gated()).await
+}
+
+/// [`session_with`] on the constructed progression content `content`.
+async fn session_on(
+    mut listener: PlayerListener,
+    participant: u16,
+    content: &serde_json::Value,
+) -> Session {
     // The constructed account is past the prologue: the boot load is an
     // ordinary garage load, without the garage logic presentation.
     listener.prologue = None;
@@ -212,7 +221,7 @@ async fn session_with(mut listener: PlayerListener, participant: u16) -> Session
     let (repository, account, snapshot) = crate::progression::tests::local();
     let repository = Arc::new(repository);
     let progression = Arc::new(
-        crate::progression::Content::from_json(&fixture::gated())
+        crate::progression::Content::from_json(content)
             .unwrap()
             .with_messages(fixture::messages()),
     );
@@ -1483,5 +1492,259 @@ fn executes_sty_gvd_001() {
             // A saved-state change during the video keeps the held chapter.
             the_held_chapter_video_survives_a_saved_state_change_until_its_own_completion();
         },
+    );
+}
+
+/// Build 03 after invitation 309 (r37 build03-map-official.json, the
+/// official main progression ghost): the constructed account with the
+/// combined objective active and the 309 analogue stored unread; fields
+/// [`GATE`] (177), [`TOUGE`] (179) and [`SPRINT`] (180).
+mod race_legs {
+    use super::*;
+    use crate::progression::synced_bools::tests::{SPRINT, TOUGE};
+
+    pub(super) async fn session() -> (Session, u16) {
+        let (listener, _, _) = crate::net::players::prologue::tests::setup();
+        let (listener, participant) = fresh_participant(listener);
+        let mut s = session_on(listener, participant, &fixture::race_legs()).await;
+        let root = s.create();
+        (s, root)
+    }
+
+    /// The changed fields of each queued update of `root`.
+    pub(super) fn changes(s: &Session, root: u16) -> Vec<Vec<(usize, bool)>> {
+        s.updates(root)
+            .into_iter()
+            .map(|fields| {
+                fields
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, f)| match f {
+                        Some(FieldUpdate::BoolProperty(Some(v))) => Some((i, v)),
+                        None => None,
+                        other => panic!("field {i}: {other:?}"),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The three Build 03 fields of `root`'s current values.
+    pub(super) fn flags(s: &Session, root: u16) -> [Option<bool>; 3] {
+        let bools = s.bools(root);
+        [GATE, TOUGE, SPRINT].map(|f| bools[&f])
+    }
+
+    /// A race result committed elsewhere: the legs' saved integers, adopted
+    /// and passed to the ghost.
+    pub(super) fn save_legs(s: &mut Session, touge: Option<i32>, sprint: Option<i32>) {
+        let mut snapshot = s.repository.snapshot(s.account).unwrap();
+        let op = fixture::save_legs(&mut snapshot, touge, sprint);
+        s.clock += 1;
+        s.repository
+            .apply(
+                s.account,
+                &nfs_storage::Batch {
+                    id: 7_000_000 + s.clock,
+                    expected_generation: snapshot.generation,
+                    ops: vec![op],
+                },
+                Timestamp(s.clock),
+            )
+            .unwrap();
+        s.listener.persistent = Some(Arc::new(
+            s.tables
+                .view(&s.repository.snapshot(s.account).unwrap())
+                .unwrap(),
+        ));
+        s.listener.advance_synced_bools().unwrap();
+    }
+
+    pub(super) async fn read_309(s: &mut Session) {
+        let (request, committed) = s.commit(Session::read(INVITE)).await;
+        s.listener.story_committed(&request, committed).unwrap();
+    }
+
+    /// 164 ms after the 309 read the official host turns on 177, 179 and
+    /// 180 in one Bool-only update.
+    #[tokio::test]
+    pub(super) async fn reading_309_turns_on_the_build03_and_both_race_flags() {
+        let (mut s, root) = session().await;
+        assert_eq!(flags(&s, root), [Some(false); 3]);
+        s.listener.outbound.sections.clear();
+        read_309(&mut s).await;
+        assert_eq!(
+            changes(&s, root),
+            [vec![(GATE, true), (TOUGE, true), (SPRINT, true)]]
+        );
+        s.listener.advance_synced_bools().unwrap();
+        assert_eq!(changes(&s, root).len(), 1);
+    }
+
+    /// A won leg turns off only its own flag (official: Sprint 037 first,
+    /// 180 off in its result packet, then 179 with Touge 010); the
+    /// combined objective's completion then turns off 177.
+    pub(super) async fn winning_each_race_then_completing(sprint_first: bool) {
+        let (mut s, root) = session().await;
+        read_309(&mut s).await;
+        s.listener.outbound.sections.clear();
+        let (first, second) = if sprint_first {
+            ((None, Some(1)), SPRINT)
+        } else {
+            ((Some(1), None), TOUGE)
+        };
+        save_legs(&mut s, first.0, first.1);
+        assert_eq!(changes(&s, root), [vec![(second, false)]]);
+        let other = if sprint_first { TOUGE } else { SPRINT };
+        assert_eq!(s.bools(root)[&other], Some(true));
+        assert_eq!(s.bools(root)[&GATE], Some(true));
+        s.listener.outbound.sections.clear();
+        save_legs(&mut s, Some(1), Some(1));
+        assert_eq!(changes(&s, root), [vec![(other, false)]]);
+        assert_eq!(flags(&s, root), [Some(true), Some(false), Some(false)]);
+        s.listener.outbound.sections.clear();
+        let (request, committed) = s
+            .commit(Action::Complete {
+                objective: OBJECTIVE,
+            })
+            .await;
+        s.listener.story_committed(&request, committed).unwrap();
+        assert_eq!(changes(&s, root), [vec![(GATE, false)]]);
+        assert_eq!(flags(&s, root), [Some(false); 3]);
+    }
+
+    #[tokio::test]
+    async fn winning_sprint_037_then_touge_010_follows_the_official_order() {
+        winning_each_race_then_completing(true).await;
+    }
+
+    #[tokio::test]
+    async fn winning_touge_010_first_turns_off_only_its_flag() {
+        winning_each_race_then_completing(false).await;
+    }
+
+    /// A new session on the saved account (309 read, Sprint 037 won) carries
+    /// the three flags in its creation and announces nothing after it.
+    #[tokio::test]
+    pub(super) async fn a_new_session_restores_the_race_flags_from_the_save() {
+        let (mut s, root) = session().await;
+        read_309(&mut s).await;
+        save_legs(&mut s, Some(0), Some(1));
+        assert_eq!(flags(&s, root), [Some(true), Some(true), Some(false)]);
+        let (listener, _, _) = crate::net::players::prologue::tests::setup();
+        let (mut listener, participant) = fresh_participant(listener);
+        listener.prologue = None;
+        listener.logic = None;
+        listener.progression = Some(s.progression.clone());
+        listener.persistent = Some(Arc::new(
+            s.tables
+                .view(&s.repository.snapshot(s.account).unwrap())
+                .unwrap(),
+        ));
+        let mut restarted = Session {
+            listener,
+            participant,
+            ..s
+        };
+        let root = restarted.create();
+        assert_eq!(
+            flags(&restarted, root),
+            [Some(true), Some(true), Some(false)]
+        );
+        restarted.listener.outbound.sections.clear();
+        restarted.listener.advance_synced_bools().unwrap();
+        assert!(restarted.updates(root).is_empty());
+    }
+}
+
+fn build03_race_markers() -> &'static str {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../specs/story/build-03-race-markers.feature"
+    ))
+}
+
+/// Run an async scenario fixture on its own runtime.
+fn block_on(future: impl std::future::Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future);
+}
+
+// Executes: STY-B3M-001
+// Spec: STY-B3M-001
+#[test]
+fn executes_sty_b3m_001() {
+    crate::feature_steps::example(
+        build03_race_markers(),
+        "STY-B3M-001",
+        &[
+            "Given the driver has Amy's combined Sprint 037 and Touge 010 objective active and has not read her invitation to the two races",
+            "When the driver reads the invitation and the server saves that change",
+            "Then the server tells the game in one update that the Build 03 switch, the Touge 010 switch and the Sprint 037 switch are now true",
+        ],
+        race_legs::reading_309_turns_on_the_build03_and_both_race_flags,
+    );
+}
+
+// Executes: STY-B3M-002
+// Spec: STY-B3M-002 (partly: the race's saved result is committed directly, not by the race's result report)
+#[test]
+fn executes_sty_b3m_002() {
+    crate::feature_steps::example(
+        build03_race_markers(),
+        "STY-B3M-002",
+        &[
+            "Given the driver has read Amy's invitation to the two races and has won neither race",
+            "When the driver wins Sprint 037 and the server saves that race's result",
+            "Then the server tells the game in one update that only the Sprint 037 switch is now false",
+            "Then the Touge 010 switch and the Build 03 switch stay true",
+            "Given the driver has read Amy's invitation to the two races and has won neither race",
+            "When the driver wins Touge 010 and the server saves that race's result",
+            "Then the server tells the game in one update that only the Touge 010 switch is now false",
+            "Then the Sprint 037 switch and the Build 03 switch stay true",
+        ],
+        || {
+            block_on(race_legs::winning_each_race_then_completing(true));
+            block_on(race_legs::winning_each_race_then_completing(false));
+        },
+    );
+}
+
+// Executes: STY-B3M-003
+// Spec: STY-B3M-003
+#[test]
+fn executes_sty_b3m_003() {
+    crate::feature_steps::example(
+        build03_race_markers(),
+        "STY-B3M-003",
+        &[
+            "Given the driver has won both races, so only the Build 03 switch is still true",
+            "When the combined objective is completed and the server saves that change",
+            "Then the server tells the game that the Build 03 switch is now false",
+        ],
+        || {
+            block_on(race_legs::winning_each_race_then_completing(true));
+            block_on(race_legs::winning_each_race_then_completing(false));
+        },
+    );
+}
+
+// Executes: STY-B3M-005
+// Spec: STY-B3M-005
+#[test]
+fn executes_sty_b3m_005() {
+    crate::feature_steps::example(
+        build03_race_markers(),
+        "STY-B3M-005",
+        &[
+            "Given the driver's save records the invitation as read, the combined objective as active and Sprint 037 as won",
+            "When the server starts a new world session for that driver",
+            "Then the initial story state sent to the game shows the Build 03 and Touge 010 switches as true and the Sprint 037 switch as false",
+            "Then the next update does not announce them again",
+        ],
+        race_legs::a_new_session_restores_the_race_flags_from_the_save,
     );
 }

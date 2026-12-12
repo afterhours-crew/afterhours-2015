@@ -147,8 +147,9 @@ fn installed_fmv_invitation_build01_composite_and_catalog_resolve() {
 /// 394-role, 129-Bool profile of all eight official creations. build01's
 /// composite `Enabled` is `#6 syncedand`: field 150, predicted (no capture
 /// reached BuildFMV02; 150 is the one build01 slot no sibling sample took).
-/// The modelled Bools are exactly the 108 `gameplay/syncedand` gates; the
-/// persisters, inverters and the root's own And stay unmodelled.
+/// The modelled Bools are exactly the 108 `gameplay/syncedand` gates and
+/// the 18 roles that read a saved race-leg integer (builder revision 50);
+/// the other persisters, inverters and the root's own And stay unmodelled.
 #[test]
 fn installed_main_synced_bools_pin_the_wire_fields_and_the_build01_gate() {
     use crate::progression::{Branch, Content, conditions::Fact, entities::Identity};
@@ -228,7 +229,30 @@ fn installed_main_synced_bools_pin_the_wire_fields_and_the_build01_gate() {
         .map(|(_, field)| *field)
         .collect();
     assert_eq!(gates.len(), 108);
-    assert_eq!(modelled, gates);
+    // Builder revision 50: the 18 roles that read a saved race-leg integer
+    // (nine pairs, the shared gate AND NOT the leg's positive integer; r37
+    // build03-compiler.json) are modelled too; every other modelled Bool is
+    // a `gameplay/syncedand` gate, all of them.
+    let integer_legs: BTreeSet<usize> = main
+        .bool_conditions()
+        .iter()
+        .filter(|(_, c)| c.facts().any(|f| matches!(f, Fact::PositiveInt(_))))
+        .map(|(&field, _)| field)
+        .collect();
+    assert_eq!(
+        integer_legs,
+        BTreeSet::from([
+            49, 50, 60, 61, 74, 75, 85, 86, 95, 96, 109, 110, 179, 180, 217, 218, 279, 280
+        ])
+    );
+    assert!(integer_legs.is_disjoint(&gates));
+    assert_eq!(
+        modelled
+            .difference(&integer_legs)
+            .copied()
+            .collect::<BTreeSet<_>>(),
+        gates
+    );
     // build01 #6: the FMV invitation's read and BuildFMV02 active.
     let build01 = crate::prologue::composite::extract_in(
         &mut index,

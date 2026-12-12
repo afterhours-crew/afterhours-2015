@@ -61,6 +61,30 @@ pub(crate) fn local() -> (MemoryRepository, AccountId, Snapshot) {
     let snapshot = empty(&repo, who);
     (repo, who, snapshot)
 }
+/// A new, empty directory under the temporary directory that no other
+/// caller in any process shares. Spec executors run a test body again in the
+/// same process (`executes_sty_b3m_004` and `_007` beside the test itself),
+/// and the clock has microsecond resolution on macOS, so a name from the
+/// process id and the clock alone was shared by callers that read the clock
+/// in the same microsecond: they wrote one account and the first to finish
+/// deleted the other's folder. The directory is created here (never reused)
+/// and is left in place when the caller panics, for inspection.
+pub(crate) fn fresh_directory(prefix: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "{prefix}-{}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    // `create_dir`, not `create_dir_all`: an existing directory is an error.
+    std::fs::create_dir(&path).unwrap();
+    path
+}
 /// The same empty save in a real SQLite account directory under `root`, so
 /// store constraints the memory repository does not model are exercised.
 pub(crate) fn local_sqlite(
