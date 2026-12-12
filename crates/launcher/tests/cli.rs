@@ -1171,6 +1171,7 @@ fn a_serve_session_serves_its_api_until_it_stops() {
         json(&run(&["--data-dir", &data_arg, "profile", "--json"]))
     );
     // The event stream, read to its end on its own thread.
+    let (two_frames, frames_received) = std::sync::mpsc::channel();
     let reader = {
         let (address, token) = (address.clone(), token.clone());
         std::thread::spawn(move || {
@@ -1184,6 +1185,7 @@ fn a_serve_session_serves_its_api_until_it_stops() {
             )
             .unwrap();
             let mut events = Vec::new();
+            let mut map_frames = 0;
             let mut kind = String::new();
             for line in std::io::BufReader::new(stream).lines() {
                 let line = line.unwrap();
@@ -1192,14 +1194,20 @@ fn a_serve_session_serves_its_api_until_it_stops() {
                 } else if let Some(value) = line.strip_prefix("data: ") {
                     let event: serde_json::Value = serde_json::from_str(value).unwrap();
                     assert_eq!(event["event"], kind.as_str());
+                    if kind == "map-feed" {
+                        map_frames += 1;
+                        if map_frames == 2 {
+                            let _ = two_frames.send(());
+                        }
+                    }
                     events.push(event);
                 }
             }
             events
         })
     };
-    // Long enough for several of the server's map frames and polls.
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // Stop and join even on timeout so a failed assertion leaves no server behind.
+    let frames_ready = frames_received.recv_timeout(std::time::Duration::from_secs(30));
     let (code, body) = api_request(&address, &token, "POST", "/v1/stop");
     assert_eq!(code, 200, "{body}");
     assert!(body.contains("\"outcome\":\"requested\""), "{body}");
@@ -1228,7 +1236,10 @@ fn a_serve_session_serves_its_api_until_it_stops() {
         .filter(|e| e["event"] == "map-feed")
         .map(|e| e["frame"].as_u64().unwrap())
         .collect();
-    assert!(frames.len() >= 2, "map frames for the API: {events:?}");
+    assert!(
+        frames_ready.is_ok() && frames.len() >= 2,
+        "map frames for the API: {events:?}"
+    );
     assert!(frames.windows(2).all(|w| w[0] < w[1]));
     assert!(
         events
