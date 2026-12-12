@@ -216,16 +216,13 @@ fn identity(v: &Json) -> Result<Identity, ParseError> {
     })
 }
 /// A Bool role's node and, when modelled, its committed-state condition:
-/// message read flags and objective states only.
+/// message read flags, objective states and owned persistent integers.
 type BoolSource = (Identity, Option<Condition>);
 fn bool_source(v: &Json) -> Result<BoolSource, ParseError> {
     let condition = if v.get("condition").is_some() {
         fields(v, &["kind", "node", "condition"])?;
         let condition: Condition =
             serde_json::from_value(v["condition"].clone()).map_err(|_| ParseError::Invalid)?;
-        if condition.facts().any(|f| matches!(f, Fact::PositiveInt(_))) {
-            return Err(ParseError::Invalid);
-        }
         Some(condition)
     } else {
         fields(v, &["kind", "node"])?;
@@ -290,6 +287,13 @@ fn role_of(name: &str, v: &Json) -> Result<Role, ParseError> {
 
 impl Construction {
     pub fn from_json(v: &Json) -> Result<Self, ParseError> {
+        Self::with_integer_owners(v, &BTreeSet::new())
+    }
+
+    pub(super) fn with_integer_owners(
+        v: &Json,
+        integers: &BTreeSet<u64>,
+    ) -> Result<Self, ParseError> {
         fields(v, &["content", "branches"])?;
         let content = content(&v["content"])?;
         let raw = v["branches"]
@@ -323,6 +327,12 @@ impl Construction {
                         return Err(ParseError::Invalid);
                     }
                     if let Some(condition) = condition {
+                        if condition
+                            .facts()
+                            .any(|f| matches!(f, Fact::PositiveInt(id) if !integers.contains(&id)))
+                        {
+                            return Err(ParseError::Invalid);
+                        }
                         conditions.insert(field, condition);
                     }
                 }
@@ -385,7 +395,6 @@ impl Construction {
                         Fact::Active(id) | Fact::Completed(id) if !known.contains(&id) => {
                             return Err(ParseError::Invalid);
                         }
-                        Fact::PositiveInt(_) => return Err(ParseError::Invalid),
                         _ => {}
                     }
                 }

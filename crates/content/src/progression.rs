@@ -16,6 +16,8 @@ mod extract;
 pub mod pursuits;
 pub mod results;
 use crate::graph;
+#[cfg(test)]
+mod integer_condition_tests;
 mod rules;
 #[cfg(test)]
 mod tests;
@@ -99,7 +101,12 @@ impl Content {
             },
         )
         .map_err(|_| ParseError::Invalid)?;
-        let construction = entities::Construction::from_json(&v["entities"])?;
+        let integers = catalog
+            .branches()
+            .values()
+            .flat_map(|b| b.ints().iter().copied())
+            .collect();
+        let construction = entities::Construction::with_integer_owners(&v["entities"], &integers)?;
         let mut known = std::collections::BTreeSet::new();
         for branch in [Branch::Main, Branch::Intro] {
             let ids = catalog.objective_ids(branch);
