@@ -609,10 +609,15 @@ fn tracking_states(delivered: &Delivered, id: u16) -> Vec<Vec<(usize, i32)>> {
         .collect()
 }
 
+/// The tracking's I32 (field, value) pairs of one state update.
+type Fields = &'static [(usize, i32)];
+/// (row, race s, waypoint passed, waypoint next, the tracking fields).
+type OfficialCrossing = (u32, f64, u32, u32, Fields);
+
 /// Official flow 9 (narrative 014): the player's accepted crossings before the
 /// results (row, race s, waypoint passed, waypoint next) and the tracking fields of the state update
 /// in that crossing's row (50 updates; tracking created at 1493224 ms).
-const FLOW9: &[(u32, f64, u32, u32, &[(usize, i32)])] = &[
+const FLOW9: &[OfficialCrossing] = &[
     (75616, 4.126478672027588, 0, 1, &[(4, 2147479522)]),
     (75742, 6.260313510894775, 1, 2, &[(4, 2147477388)]),
     (75824, 7.958749294281006, 2, 3, &[(4, 2147475690)]),
@@ -691,7 +696,7 @@ const FLOW9: &[(u32, f64, u32, u32, &[(usize, i32)])] = &[
 /// Official flow 18 (ordinary 014): the player's accepted crossings before the
 /// results (row, race s, waypoint passed, waypoint next) and the tracking fields of the state update
 /// in that crossing's row (55 updates; tracking created at 162459 ms).
-const FLOW18: &[(u32, f64, u32, u32, &[(usize, i32)])] = &[
+const FLOW18: &[OfficialCrossing] = &[
     (8020, 5.093555450439453, 0, 1, &[(4, 2147478555)]),
     (8115, 7.026087760925293, 1, 2, &[(4, 2147476622)]),
     (8199, 8.693037986755371, 2, 3, &[(4, 2147474955)]),
@@ -806,7 +811,7 @@ fn the_build02_time_attack_tracking_publishes_the_official_splits_and_best_laps_
                 .next()
                 .expect("an opponent");
         // (race s, vehicle, waypoint, the official fields for the player).
-        let mut crossings: Vec<(f64, u16, usize, Option<&[(usize, i32)]>)> = official
+        let mut crossings: Vec<(f64, u16, usize, Option<Fields>)> = official
             .iter()
             .map(|&(_, seconds, passed, _, fields)| {
                 (seconds, t.h.car, passed as usize, Some(fields))
