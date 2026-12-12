@@ -71,9 +71,12 @@
 //! threshold at row 21073 (67.1411 m/s), the finish at 129.076 s.
 //! Its completion activates `Obj03 Delay` (#144, Delay #96 10 s,
 //! [`OBJ03_DELAY`]), whose completion activates `Obj03 Time Trial` (#133).
-//! Not built: #133's invitation, sent through the picker prefab #19 as
-//! `build_02_obj03_pho_invite_01` (flat 907, OBSERVED row 28505, read
-//! 29599) or `..._invite_autolog_recommended_01`.
+//! #133's activation sends `build_02_obj03_pho_invite_01` ([`OBJ03_INVITATION`],
+//! flat 907; OBSERVED official flow 21 row 28505, about 10 s after the
+//! trial's completion, read at row 29599), the normal member of picker
+//! prefab #19 (READ: the production active-objective reader resolves it to
+//! objective #133 on the normal manager). Not built: the
+//! `..._invite_autolog_recommended_01` member (the reader refuses it).
 use super::Chapter;
 
 const NAME: &str = "gameplay/progression/missionchapters/build02";
@@ -105,6 +108,8 @@ pub const OBJ02_INVITATION: &str = "gameplay/progression/messages/build_02_obj02
 /// details #100; official flow 21: `time_trial_041_nar`, root 1815, record
 /// 3880430225; 32 checkpoints, 193 s target).
 pub const OBJ02_EVENT: &str = "gameplay/gamemodes/time_trial_041_nar";
+/// `Obj03 Time Trial` (#133)'s normal invitation (official flat 907).
+pub const OBJ03_INVITATION: &str = "gameplay/progression/messages/build_02_obj03_pho_invite_01";
 /// `Obj03 Delay` (#144): the 10 s timer after the time trial.
 pub const OBJ03_DELAY: u64 = 2_555_981_524_632_919_904;
 
@@ -138,7 +143,7 @@ pub const CHAPTER: Chapter = Chapter {
         OBJ02_DELAY,
         OBJ03_DELAY,
     ],
-    invitations: &[OBJ02_INVITATION],
+    invitations: &[OBJ02_INVITATION, OBJ03_INVITATION],
     story_events: &[(OBJ01B_EVENT, OBJ01B_RACE), (OBJ02_EVENT, OBJ02_TIME_TRIAL)],
     ..Chapter::named(NAME)
 };

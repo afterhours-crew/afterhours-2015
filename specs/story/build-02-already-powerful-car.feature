@@ -84,9 +84,10 @@ Feature: Start Build 02 with a car that already has the power Amy asks for
     When the driver finishes the ordinary "Red Makes It Faster" time trial after reaching 67.1411 m/s in it
     Then the server does not complete the time trial objective
 
-  # Evidence [TRACED]: completing #137 activates `Obj03 Delay` (#144, Delay #96, 10 s world time), whose completion activates `Obj03 Time Trial` (#133, the TT042 objective). Evidence [OBSERVED]: official flow 21 adds build_02_obj03_pho_invite_01 (flat 907) at row 28505, about 10 s after the TT041 objective completed, and the client reads it at row 29599. The invitation goes through a picker prefab (#19) between two messages; the server does not send it yet.
+  # Evidence [TRACED]: completing #137 activates `Obj03 Delay` (#144, Delay #96, 10 s world time), whose completion activates `Obj03 Time Trial` (#133, the TT042 objective). Evidence [OBSERVED]: official flow 21 adds build_02_obj03_pho_invite_01 (flat 907) at row 28505, about 10 s after the TT041 objective completed, and the client reads it at row 29599. The invitation goes through a picker prefab (#19) between two messages; the installed reader resolves the normal member build_02_obj03_pho_invite_01 to `Obj03 Time Trial` on the normal manager and refuses the recommended member, which no official recording shows.
   @STY-B02-010
-  Scenario: Ten seconds after the time trial, the next Build 02 objective becomes active
+  Scenario: Ten seconds after the time trial, Amy invites the driver to the next time trial
     Given the server has completed the Build 02 time trial objective
     When 10 more seconds of world time have passed
     Then the server activates the Obj03 time trial objective
+    And Amy's invitation build_02_obj03_pho_invite_01 arrives in the phone, once, with the activation, and is saved
