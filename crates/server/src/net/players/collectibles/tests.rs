@@ -83,6 +83,7 @@ fn content_source() -> nfs_content::collectibles::Content {
             },
         ],
         counters: vec![Counter {
+            total: None,
             family: Family::Donut,
             endpoint: Endpoint {
                 scene_key: SCENE,
