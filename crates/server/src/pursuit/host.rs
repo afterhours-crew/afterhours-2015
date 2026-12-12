@@ -96,8 +96,16 @@
 //!   report counting except a dropped one's.
 //!   The cooldown decision precedes the mode's activation test in the
 //!   same update (0x14466b00f, then 0x14466b014), so a racer can go into
-//!   cooldown while still spotted. A chasing cop without a supplied distance
-//!   counts as near. The flag is kept for every cop the caller gives a pose for
+//!   cooldown while still spotted. Once the caller gives the geometry, a
+//!   chasing cop without a distance has no car and is skipped by the
+//!   nearest-cop search (TRACED, lambda 0x14465dae0 at 0x14465db4f: a null
+//!   vehicle `+0x220` takes the next participant); CONSTRUCTED, for a
+//!   caller that never gives any pose: every chasing cop counts as near. The spotter (`+0x1c8`) is written only by the
+//!   constructor, method 4 and the destructor (TRACED, every `+0x1c8`
+//!   access of the entity's functions); the host's method 1 (a cop's
+//!   removal) leaves it, so a spotter the client never clears keeps the
+//!   hidden time full while its participant lives and has not crashed,
+//!   car or no car. The flag is kept for every cop the caller gives a pose for
 //!   (INFERRED: which cops the detector's map holds is not traced).
 //! - Re-spot (TRACED, police-r13 review and lane-sight: the cooldown
 //!   state's update 0x14466cfa0 (frame time in xmm1) to 0x14466d40a, per
@@ -131,8 +139,11 @@
 //!   outcome. INFERRED: the engine flag (0x1441c86f0) reads as engine on
 //!   for a driven racer (the client does not report it; taken as on); the
 //!   records start at zero at each cooldown (no difference in the fit).
-//!   CONSTRUCTED: a cop the caller gives no distance for counts as close
-//!   (`c = 1`, seeing by its report alone).
+//!   TRACED (lane escape): once the caller gives the geometry, a cop it
+//!   gives no distance for has no car and does not see, at closeness 0
+//!   (0x14466d6d7: a null vehicle `+0x220` skips to the record with nothing
+//!   seen). CONSTRUCTED, for a caller that never gives any pose: such a cop
+//!   counts as close (`c = 1`, seeing by its report alone).
 //! - Frames: the escape and cooldown updates run once per host frame, on
 //!   the reports applied since the last one ([`Host::advance`] at a later
 //!   time than the last frame); [`Host::report`] only changes the reported
@@ -288,6 +299,10 @@ pub struct Host {
     /// [`Self::set_upside_down`], [`Self::set_roadblock_distance`]).
     racer_speed: f32,
     distances: BTreeMap<u16, f32>,
+    /// Whether the caller has given the geometry ([`Self::set_geometry`]):
+    /// from then on a cop without a distance has no car. Before it, no
+    /// cop has a pose (CONSTRUCTED: the reports alone decide).
+    posed: bool,
     upside_down: Option<BTreeSet<u16>>,
     roadblock: Option<f32>,
     /// The crash detector's records.
@@ -335,6 +350,7 @@ impl Host {
             cooling,
             racer_speed: 0.0,
             distances: BTreeMap::new(),
+            posed: false,
             upside_down: Some(BTreeSet::new()),
             roadblock: None,
             crashes: CrashDetector::default(),
@@ -417,6 +433,7 @@ impl Host {
             0.0
         };
         self.distances = distances;
+        self.posed = true;
     }
     /// The cops whose up axis points below `cosf(160 degrees)` in this
     /// frame (the crash detector's test, module docs).
@@ -496,12 +513,17 @@ impl Host {
         let mut due = immediate || by_roadblock;
         for cop in cops {
             let reported = self.seeing.contains(&cop) && !self.crashed(cop);
+            // TRACED (lane escape): a cop without a vehicle (`+0x220` null,
+            // 0x14466d6d7 -> 0x14466d802) does not see, at closeness 0; once
+            // the caller gives the geometry, a cop it gives no distance for
+            // has no car. CONSTRUCTED, kept for a caller with no poses at
+            // all (`posed` false): the report alone decides, as close.
             let (seen, close) = match self.distances.get(&cop).copied() {
                 Some(d) if d.is_finite() => {
                     (reported && d <= max_d, Self::closeness(d, min_d, max_d))
                 }
                 Some(_) => (false, 0.0),
-                // CONSTRUCTED: no pose given counts as close.
+                None if self.posed => (false, 0.0),
                 None => (reported, 1.0),
             };
             let before = self.spotted.get(&cop).copied().unwrap_or(0.0);
@@ -562,15 +584,19 @@ impl Host {
         }
         // 4. A near chasing cop (`dl`) while a cop sees or none reported
         //    (`r15b`).
-        // CONSTRUCTED: a chasing cop the caller gives no distance for
-        // counts as near, as for the re-spot (the world gives every live
-        // cop's; a chasing cop without a car leaves the chase in the same
-        // frame, `chase`).
+        // TRACED (lane escape, proposal `pursuit-lost-sight-cops-without-a-car`):
+        // the nearest-cop lambda 0x14465dae0 skips a participant whose
+        // vehicle (`+0x220`) is null (0x14465db4f..0x14465db6f), so once
+        // the caller gives the geometry a chasing cop it gives no distance
+        // for (no car) is never the near cop. Before, CONSTRUCTED: it
+        // counted as near; that is kept only for a caller with no poses at
+        // all (`posed` false).
         let threshold = l.cooldown_dist_threshold;
         let near = self.chasing.iter().filter(|c| !self.crashed(**c)).any(|c| {
-            self.distances
-                .get(c)
-                .is_none_or(|&d| threshold * threshold > d * d)
+            match self.distances.get(c) {
+                Some(&d) => threshold * threshold > d * d,
+                None => !self.posed,
+            }
         });
         let reported = self.listed.values().any(|s| *s != Sight::Added);
         let visible = self.seeing.iter().any(|c| !self.crashed(*c));

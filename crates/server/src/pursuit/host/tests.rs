@@ -1202,5 +1202,6 @@ fn refused_reports_change_nothing() {
     assert_eq!(Host::new(pursuit, bad).unwrap_err(), Refused::Range);
 }
 
+mod escape_holds;
 mod respot_fixtures;
 mod sight_fixtures;
