@@ -1230,6 +1230,25 @@ impl PlayerListener {
             self.participants.stage(*p) == Some(nfs_world::participants::Stage::Crashing)
         })
     }
+    /// Racers back in free roam after a crash recovery whose free-roam
+    /// presentation has not gone out again: the previous full pass kept them
+    /// (as [`Self::crashing_event_participants`] while crashing), they hold
+    /// a race, and the world activation pass re-presents them only once the
+    /// session passed its barrier. A full event pass in between must not
+    /// read them as departed: that tore the race down after the recovery
+    /// (EVT-QUIT-002; #409 round 37, amy-won-approach at 594.1 s, where one
+    /// tick moved the recovery's completion into that window).
+    fn recovered_racers<'a>(
+        &'a self,
+        state: &'a State,
+        free_roam: &'a [u16],
+    ) -> impl Iterator<Item = u16> + 'a {
+        state.active.iter().copied().filter(move |p| {
+            free_roam.contains(p)
+                && !self.free_roam_presented.contains(p)
+                && state.entries.get(p).is_some_and(|e| e.race.is_some())
+        })
+    }
     pub(super) fn event_seconds(&self, now_ms: u64) -> Option<f64> {
         let origin = self.replication_origin_ms?;
         Some(now_ms.saturating_sub(origin) as f64 / 1000.0)
@@ -1387,6 +1406,10 @@ impl PlayerListener {
                     && (self.free_roam_presented.contains(p) || self.held_alive.contains_key(p))
             })
             .chain(self.crashing_event_participants().filter(|_| !state.failed))
+            .chain(
+                self.recovered_racers(state, &free_roam)
+                    .filter(|_| !state.failed),
+            )
             // A restarting participant keeps its start areas until STARTUP
             // c85 m0 is queued and has them again once c79 m1 is (E994:
             // events exits after c85 m0, Enters after c79 m1 and before the
