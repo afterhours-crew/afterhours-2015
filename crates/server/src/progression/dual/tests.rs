@@ -202,6 +202,12 @@ pub(crate) fn dual_rules_outside_the_catalog_or_with_shared_legs_are_refused() {
     refuse(&|r| r.legs[1].categories = BTreeSet::from([SPRINT, TOUGE]));
     refuse(&|r| r.legs[0].categories = BTreeSet::new());
     refuse(&|r| r.objective = 10);
+    // A non-main (intro) objective whose gate reads its own activation: only
+    // the main-branch rule refuses it.
+    refuse(&|r| {
+        r.objective = 10;
+        r.enabled = Condition::all(&[Fact::Active(10)]).unwrap();
+    });
     refuse(&|r| r.enabled = Condition::all(&[Fact::Active(20)]).unwrap());
     refuse(&|r| r.enabled = Condition::all(&[Fact::Active(30), Fact::Active(31)]).unwrap());
     refuse(&|r| r.delay = Duration::ZERO);
