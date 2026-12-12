@@ -14,7 +14,7 @@ pub(in crate::net::players) fn signal(
     calls: &mut Vec<HostRpc>,
 ) -> Result<bool, replication::Error> {
     signal_with(
-        content.final_composite.as_ref(),
+        |_| content.final_composite.as_ref(),
         composites,
         players,
         persona,
@@ -23,9 +23,12 @@ pub(in crate::net::players) fn signal(
     )
 }
 
-/// [`signal`] for the composites of one prepared `composite` content.
-pub(in crate::net::players) fn signal_with(
-    composite: Option<&crate::prologue::composite::Content>,
+/// [`signal`] for composites whose prepared content `composite` gives
+/// (one content, or each composite's own chapter).
+pub(in crate::net::players) fn signal_with<'a>(
+    composite: impl Fn(
+        &crate::prologue::composite::Active,
+    ) -> Option<&'a crate::prologue::composite::Content>,
     composites: &mut Composites,
     players: &Players,
     persona: u64,
@@ -40,11 +43,8 @@ pub(in crate::net::players) fn signal_with(
             return Err(replication::Error::UnknownObject);
         }
         if target.ghost == active.ghost() {
-            if let Some(stop) = active.signal(
-                composite.ok_or(replication::Error::Unsupported)?,
-                players,
-                message,
-            )? {
+            let content = composite(active).ok_or(replication::Error::Unsupported)?;
+            if let Some(stop) = active.signal(content, players, message)? {
                 calls.push(HostRpc::SequenceStop(stop));
             }
             return Ok(true);

@@ -170,7 +170,8 @@ fn the_composite_attaches_only_with_its_invitation_and_its_synced_enabled_field(
         .with_messages(messages(vec![sender()]))
         .with_garage_composite(composite(OBJECTIVE))
         .unwrap();
-    let attached = attached.garage_composite.as_ref().unwrap();
+    assert_eq!(attached.garage_composites.len(), 1);
+    let attached = attached.garage_composites.first().unwrap();
     assert_eq!(attached.0.data.objective, OBJECTIVE);
     assert_eq!(attached.1, GATE);
 }
@@ -215,7 +216,7 @@ fn the_main_root_completion_needs_a_played_composite_and_is_claimed_once() {
     let mut calls = vec![];
     assert_eq!(
         finale::signal_with(
-            Some(&content),
+            |_| Some(&content),
             &mut composites,
             &players,
             a.persona,
@@ -259,6 +260,227 @@ fn the_main_root_completion_needs_a_played_composite_and_is_claimed_once() {
     assert_eq!(active.pending_completion(), Some(17));
     assert_eq!(active.pending_completion(), None);
     assert_eq!(active.completion(&players, &completion).unwrap(), None);
+}
+
+/// The second constructed chapter: main objective 31 (active once 30
+/// completed), its gate field 8 = And(read OTHER, 31 active), and the
+/// invitation OTHER as its out-driving sender (build02's shape: field 169,
+/// completion entity 71; #409 round 37 `garage-bindings.log`).
+const SECOND: u64 = 31;
+const SECOND_GATE: usize = 8;
+fn two_chapters() -> crate::progression::Content {
+    let mut v = gated::gated();
+    v["restoration"]["branches"][0]["objectives"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"id":SECOND,"active":{"completed":OBJECTIVE}}));
+    v["entities"]["content"]["profiles"][0]["serializers"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            serde_json::json!("rpc_flags"),
+            serde_json::json!("bool_property"),
+        ]);
+    let roles = v["entities"]["branches"][0]["roles"]
+        .as_array_mut()
+        .unwrap();
+    roles.push(serde_json::json!({"kind":"objective","id":SECOND}));
+    assert_eq!(roles.len(), SECOND_GATE);
+    roles.push(
+        serde_json::json!({"kind":"bool","node":gated::node(SECOND_GATE),
+        "condition":{"ops":[{"Fact":{"MessageRead":{"hash":gated::OTHER,"manager":3}}},
+            {"Fact":{"Active":SECOND}}, {"All":[0,1]}]}}),
+    );
+    crate::progression::Content::from_json(&v)
+        .unwrap()
+        .with_messages(messages(vec![
+            sender(),
+            OutDriving {
+                objective: SECOND,
+                hash: gated::OTHER,
+                ..sender()
+            },
+        ]))
+}
+fn chapter(
+    objective: u64,
+    entity: u32,
+    gate: usize,
+    sequence: crate::sequence_content::authored::Authored,
+    parent: Asset,
+) -> composite::Content {
+    let mut content = with_enabled(objective, sequence, parent, Some(gated::node(gate)));
+    content.data.completion.entity = entity;
+    content
+}
+
+/// Both chapters' garage composites attach to one server, neither replacing
+/// the other (#409 round 37: two calls kept only build02's field 169,
+/// `garage-dual-registration.log`); the same chapter twice is refused. The
+/// chapter enabled in committed state is the one a garage entry selects.
+// Spec: STY-GVD-001 (partly: both attach, and the enabled chapter is the one selected)
+#[test]
+fn both_chapters_attach_and_the_enabled_one_is_selected() {
+    let (_, sequence, _, _) = crate::sequence_content::authored::tests::fixture();
+    let parent = Asset {
+        bundle: 4,
+        type_id: 8,
+        local_index: 0,
+    };
+    let first = chapter(OBJECTIVE, 64, GATE, sequence.clone(), parent);
+    let second = chapter(SECOND, 71, SECOND_GATE, sequence.clone(), parent);
+    let both = two_chapters()
+        .with_garage_composite(first.clone())
+        .unwrap()
+        .with_garage_composite(second.clone())
+        .unwrap();
+    let kept: Vec<_> = both
+        .garage_composites
+        .iter()
+        .map(|c| (c.0.data.objective, c.0.data.completion.entity, c.1))
+        .collect();
+    assert_eq!(kept, [(OBJECTIVE, 64, GATE), (SECOND, 71, SECOND_GATE)]);
+    // The same chapter again (its objective and field) is refused.
+    assert!(both.clone().with_garage_composite(first.clone()).is_err());
+    assert!(both.clone().with_garage_composite(second.clone()).is_err());
+    let values = |a, b| BTreeMap::from([(GATE, a), (SECOND_GATE, b), (EITHER, a)]);
+    assert_eq!(enabled_in(&both, &values(false, false)), None);
+    assert_eq!(enabled_in(&both, &values(true, false)), Some(0));
+    assert_eq!(enabled_in(&both, &values(false, true)), Some(1));
+    assert_eq!(enabled_in(&both, &BTreeMap::new()), None);
+    // Attached in the other order, the indices follow the attachment.
+    let reversed = two_chapters()
+        .with_garage_composite(second)
+        .unwrap()
+        .with_garage_composite(first)
+        .unwrap();
+    assert_eq!(enabled_in(&reversed, &values(false, true)), Some(0));
+}
+
+/// Each participant's composite answers with its own chapter's definition
+/// from the start through completion: the native end stops the sequence it
+/// was started from (no timer stands in for it), and the completion
+/// EventSync of that chapter's entity (build01 64, build02 71; event
+/// 21758796) queues that chapter's objective only (#409 round 37, official
+/// Amy Medium flows 9 and 21).
+// Spec: STY-GVD-001 (partly: each composite answers with its own chapter through completion)
+// Spec: STY-GVD-002 (partly: the reported end; the fallback without it is prologue::composite fallback_only_stops_and_still_requires_native_ack_and_story_signal)
+#[test]
+fn each_composite_completes_its_own_chapter_on_the_native_end() {
+    let (mut players, sequence, a, b) = crate::sequence_content::authored::tests::fixture();
+    let parent = Asset {
+        bundle: 4,
+        type_id: 8,
+        local_index: 0,
+    };
+    let progression = two_chapters()
+        .with_garage_composite(chapter(OBJECTIVE, 64, GATE, sequence.clone(), parent))
+        .unwrap()
+        .with_garage_composite(chapter(SECOND, 71, SECOND_GATE, sequence, parent))
+        .unwrap();
+    let first = progression.garage_composites[0].0.clone();
+    let second = progression.garage_composites[1].0.clone();
+    let mut composites = Composites::new();
+    let (active, record_a) = composite::Active::start(&first, &mut players, a, 5.).unwrap();
+    composites.insert(a.participant, active);
+    let (active, record_b) = composite::Active::start(&second, &mut players, b, 5.).unwrap();
+    composites.insert(b.participant, active);
+    assert!(
+        content_of(&progression, &composites[&a.participant]).is_some_and(|c| c.data == first.data)
+    );
+    assert!(
+        content_of(&progression, &composites[&b.participant])
+            .is_some_and(|c| c.data == second.data)
+    );
+    // An unattached definition resolves to nothing.
+    let other = chapter(
+        99,
+        64,
+        GATE,
+        crate::sequence_content::authored::tests::fixture().1,
+        parent,
+    );
+    let (stray, _) = composite::Active::start(&other, &mut players.clone(), a, 5.).unwrap();
+    assert!(content_of(&progression, &stray).is_none());
+    let signal = |ghost, entity, event, player| nfs_world::logic::Message::Reached {
+        event,
+        target: EntityRef { ghost, entity },
+        player,
+    };
+    let root_a = parent_of(&players, parent, a.participant);
+    let root_b = parent_of(&players, parent, b.participant);
+    // b's native end (entity 1, event 37 of the constructed sequence; b is
+    // local slot 0 of its own connection) stops
+    // b's sequence through its own chapter's content; the other chapter's
+    // content is refused for it, and a's sequence keeps playing.
+    let end_b = signal(record_b.id, 1, 37, 0);
+    let content_b = content_of(&progression, &composites[&b.participant]).unwrap();
+    let active_b = composites.get_mut(&b.participant).unwrap();
+    assert!(active_b.signal(&first, &players, &end_b).is_err());
+    assert!(
+        active_b
+            .signal(content_b, &players, &end_b)
+            .unwrap()
+            .is_some()
+    );
+    // Repeated end reports after the stop (official: every 33 ms until the
+    // Composite leave) stop nothing again.
+    assert!(
+        active_b
+            .signal(content_b, &players, &end_b)
+            .unwrap()
+            .is_none()
+    );
+    let ack = |record: &replication::Record, participant| Completed {
+        sequence: record.id,
+        participant,
+    };
+    // a was not stopped: its acknowledgement is refused.
+    assert!(
+        composites
+            .get_mut(&a.participant)
+            .unwrap()
+            .completed(&mut players, ack(&record_a, a.participant))
+            .is_err()
+    );
+    let active_b = composites.get_mut(&b.participant).unwrap();
+    assert_eq!(
+        active_b
+            .completed(&mut players, ack(&record_b, b.participant))
+            .unwrap(),
+        Some(record_b.id)
+    );
+    // The first chapter's EventSync (entity 64) is not the second's.
+    assert!(
+        !active_b
+            .observe_completion(&players, &signal(root_b, 64, 21_758_796, 0))
+            .unwrap()
+    );
+    assert_eq!(active_b.pending_completion(), None);
+    assert!(
+        active_b
+            .observe_completion(&players, &signal(root_b, 71, 21_758_796, 0))
+            .unwrap()
+    );
+    assert_eq!(active_b.pending_completion(), Some(SECOND));
+    assert_eq!(active_b.pending_completion(), None);
+    // The completion signal of either chapter is recognized by its own
+    // content only.
+    assert!(is_completion(
+        &first,
+        &players,
+        &signal(root_a, 64, 21_758_796, 0)
+    ));
+    assert!(!is_completion(
+        &second,
+        &players,
+        &signal(root_a, 64, 21_758_796, 0)
+    ));
+    assert!(is_completion(
+        &second,
+        &players,
+        &signal(root_a, 71, 21_758_796, 0)
+    ));
 }
 
 fn inventory_ack(scene: u16, selector: u16, participant: u16) -> nfs_world::bits::BitWriter {

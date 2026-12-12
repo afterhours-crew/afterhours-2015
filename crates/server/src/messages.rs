@@ -139,6 +139,14 @@ pub const OUT_DRIVING: [&str; chapters::count!(out_driving)] = chapters::join!(o
 /// The capability whose composite video mission the [`OUT_DRIVING`]
 /// invitation enables (progression `#17`; E1288 research round 4).
 pub const OUT_DRIVING_COMPOSITE: &str = chapters::build01::CHAPTER.name;
+/// Every chapter whose garage composite video mission an [`OUT_DRIVING`]
+/// invitation enables, in attachment order: build01 (`BuildFMV02`,
+/// sequence `build02statedemogaragecompositestatesequence`, `Enabled` field
+/// 150) and build02 (sequence `build03statedemogaragecompositestatesequence`,
+/// field 169; #409 round 37, installed `garage-bindings.log`, official Amy
+/// Medium flow 21 invitation 804 at row 53974, read at 61410).
+pub const OUT_DRIVING_COMPOSITES: [&str; 2] =
+    [OUT_DRIVING_COMPOSITE, chapters::build02::CHAPTER.name];
 pub const ACTIVE_INVITATIONS: [&str; chapters::count!(invitations)] =
     chapters::join!(invitations, "");
 /// Latched result messages (`nfs_content::messages::result_latch`): a

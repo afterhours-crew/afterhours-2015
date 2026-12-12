@@ -1141,6 +1141,50 @@ fn a_disabled_or_blocked_garage_composite_selects_nothing_or_blocks_like_customi
     assert_eq!(model.stage(8), Some(Stage::EntryBlocked));
 }
 
+/// Two chapters' garage composites on one server (#409 round 37: build01
+/// `Enabled` field 150, build02 field 169; a single stored definition lost
+/// build01, `garage-dual-registration.log`): each load selects the chapter
+/// enabled at its BeginGarageState Enter and keeps it through completion,
+/// whatever the owner reports inside the load.
+// Spec: STY-GVD-001 (partly: each load keeps the chapter selected at its entry through completion)
+#[test]
+fn each_load_keeps_the_composite_chapter_selected_at_its_entry_through_completion() {
+    let b = bindings();
+    let mut model = ready();
+    model.set_composite_chapter(8, Some(0));
+    model.set_composite_chapter(9, Some(1));
+    loading_garage(&mut model, 8);
+    loading_garage(&mut model, 9);
+    assert_eq!(model.selected_composite(8), Some(0));
+    assert_eq!(model.selected_composite(9), Some(1));
+    // Another chapter, or none, reported inside the load: kept.
+    model.set_composite_chapter(8, Some(1));
+    model.set_composite_chapter(9, None);
+    for (participant, chapter) in [(8, 0), (9, 1)] {
+        assert_eq!(model.selected_composite(participant), Some(chapter));
+        assert!(matches!(
+            model.garage_composite_ready(participant, b.composite),
+            Outcome::Advanced(_)
+        ));
+        assert_eq!(model.selected_composite(participant), Some(chapter));
+        assert!(matches!(
+            model.garage_composite_complete(participant),
+            Outcome::Advanced(_)
+        ));
+        assert_eq!(model.selected_composite(participant), None);
+        assert!(!model.composite_selected(participant));
+    }
+    // `true` is the first chapter; `false` clears any chapter.
+    let mut model = ready();
+    model.set_composite_chapter(8, Some(1));
+    model.set_composite_enabled(8, false);
+    model.set_composite_enabled(9, true);
+    loading_garage(&mut model, 8);
+    loading_garage(&mut model, 9);
+    assert_eq!(model.selected_composite(8), None);
+    assert_eq!(model.selected_composite(9), Some(0));
+}
+
 /// The mission has no once-only latch: each ordinary BeginGarageState Enter
 /// re-reads the gate, so a later enabled return selects again and a return
 /// after the gate closed selects nothing. The gate is read at the entry

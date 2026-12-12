@@ -491,12 +491,14 @@ pub struct Lifecycle {
     /// seg03 and E1026 1118.936 s, answered in 300-408 ms). While the box is
     /// enabled its automatic request on approach is only the prompt.
     entry_box_off: BTreeSet<u16>,
-    /// Participants whose garage composite mission is enabled, as the owner
-    /// last reported from committed state (`garage_composite`).
-    composite_enabled: BTreeSet<u16>,
-    /// Participants whose current garage load selected the composite at its
-    /// BeginGarageState Enter (`garage_composite`).
-    composite_selected: BTreeSet<u16>,
+    /// Participants whose garage composite mission is enabled, with the
+    /// owner's index of the enabled chapter's composite, as the owner last
+    /// reported from committed state (`garage_composite`).
+    composite_enabled: BTreeMap<u16, usize>,
+    /// Participants whose current garage load selected a composite at its
+    /// BeginGarageState Enter, with that chapter's index: kept from the Enter
+    /// through the composite's completion (`garage_composite`).
+    composite_selected: BTreeMap<u16, usize>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outcome {
@@ -861,7 +863,7 @@ impl Lifecycle {
         if *stage != Stage::LoadingGarage {
             return Outcome::Repeated;
         }
-        if self.composite_selected.contains(&participant) {
+        if self.composite_selected.contains_key(&participant) {
             // Composite State is held for the selected sequence; its owner
             // advances the participant (`garage_composite_ready`).
             return Outcome::Repeated;

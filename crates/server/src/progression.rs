@@ -274,11 +274,15 @@ pub struct Content {
     pub objective_results: Vec<nfs_content::progression::results::Completion>,
     /// Installed pursuit objective contracts (`progression::pursuits`).
     pub pursuit_completions: Vec<nfs_content::progression::pursuits::PursuitCompletion>,
-    /// The main-story garage composite video mission (installed build01,
-    /// the only completer of `BuildFMV02`), attached only together with the
+    /// The main-story garage composite video missions, one per chapter in
+    /// attachment order (installed build01, the only completer of
+    /// `BuildFMV02`, then build02's), each attached only together with the
     /// out-driving invitation that enables it (E1288 story-save 5.7.4/5.7.5,
-    /// research round 4 build01 composite).
-    pub garage_composite: Option<GarageComposite>,
+    /// research round 4 build01 composite). A participant's garage load
+    /// selects one by its index (`nfs_world::participants`); attaching a
+    /// second chapter never replaces the first (#409 round 37,
+    /// `garage-dual-registration.log`).
+    pub garage_composites: Vec<GarageComposite>,
     /// Narrative-location video missions with the main progression ghost's
     /// Bool field replicating each one's `Enabled` (`crate::narrative`).
     pub narrative: Option<Narrative>,
@@ -579,7 +583,9 @@ impl Content {
         self.messages = Some(std::sync::Arc::new(messages));
         self
     }
-    /// Attach the main-story garage composite after the messages: its
+    /// Attach a chapter's main-story garage composite after the messages
+    /// (added to those already attached; the same objective or `Enabled`
+    /// field twice is refused): its
     /// objective must be a main objective with one out-driving invitation
     /// (that invitation's read enables the mission), and its `Enabled` must
     /// be a modelled Bool field of the main progression ghost whose value is
@@ -644,7 +650,16 @@ impl Content {
         if !and {
             return Err(Failure::ProfileConfig);
         }
-        self.garage_composite = Some(GarageComposite(std::sync::Arc::new(composite), field));
+        if self.garage_composites.len() >= MAX_GARAGE_COMPOSITES
+            || self
+                .garage_composites
+                .iter()
+                .any(|c| c.0.data.objective == objective || c.1 == field)
+        {
+            return Err(Failure::ProfileConfig);
+        }
+        self.garage_composites
+            .push(GarageComposite(std::sync::Arc::new(composite), field));
         Ok(self)
     }
     /// Attach the narrative-location video missions. Each mission's
@@ -763,11 +778,14 @@ impl Content {
             guarded_invitations: Vec::new(),
             objective_results: Vec::new(),
             pursuit_completions: Vec::new(),
-            garage_composite: None,
+            garage_composites: Vec::new(),
             narrative: None,
         }
     }
 }
+/// Bound on attached garage composites (the installed build has two
+/// chapter-end composites: build01 and build02).
+const MAX_GARAGE_COMPOSITES: usize = 16;
 /// Bound on debug-print Hide events (the supported build has 113).
 const MAX_DEBUG_HIDES: usize = 1024;
 const MAX_COMPLETION_OBJECTIVES: usize = 1024;

@@ -81,6 +81,15 @@ pub const OBJ01B_EVENT: &str = "gameplay/gamemodes/timeattack_014_nar";
 
 pub const CHAPTER: Chapter = Chapter {
     delays: &[OBJ01_DELAY, OBJ01B_DELAY],
+    // The garage FMV invitation, registered only with build02's composite
+    // video mission (`messages::OUT_DRIVING_COMPOSITES`; installed sequence
+    // `build03statedemogaragecompositestatesequence`, `Enabled` field 169,
+    // completion entity 71 event 21758796). OBSERVED official Amy Medium
+    // flow 21: flat 804 added at row 53974, read at 61410; the client's
+    // native end (entity 1, event 6772889) at Composite Enter + 80.872 s,
+    // host stop + 80.996 s, Completed 43 ms later, leave, then the
+    // completion EventSync (#409 round 37, `garage-21.json`).
+    out_driving: &["gameplay/progression/messages/build_02_pho_invitefmv_01"],
     story_events: &[(OBJ01B_EVENT, OBJ01B_RACE)],
     ..Chapter::named(NAME)
 };

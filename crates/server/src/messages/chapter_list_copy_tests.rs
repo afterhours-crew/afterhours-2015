@@ -234,6 +234,9 @@ const EXPECTED: &[Chapter] = &[
     // Race`'s TimeAttack_014_NAR (official flow 9 root 6413, row 74674).
     Chapter {
         delays: &[2_630_848_869_652_559_346, 2_789_926_376_615_505_061],
+        // Its garage FMV invitation (#409 round 37, lane garage: official
+        // Amy Medium flow 21 flat 804, row 53974), with its composite.
+        out_driving: &["gameplay/progression/messages/build_02_pho_invitefmv_01"],
         story_events: &[(
             "gameplay/gamemodes/timeattack_014_nar",
             2_646_352_708_348_953_195,
@@ -284,6 +287,15 @@ fn joined_message_lists_equal_the_lists_before_the_chapter_split() {
     assert_eq!(ACTIVE_INVITATIONS.to_vec(), all(|c| c.invitations));
     assert_eq!(OUT_DRIVING.to_vec(), all(|c| c.out_driving));
     assert_eq!(OUT_DRIVING_COMPOSITE, EXPECTED[0].name);
+    // Each chapter with an out-driving invitation has its garage composite.
+    assert_eq!(
+        OUT_DRIVING_COMPOSITES.to_vec(),
+        EXPECTED
+            .iter()
+            .filter(|c| !c.out_driving.is_empty())
+            .map(|c| c.name)
+            .collect::<Vec<_>>()
+    );
     // style01 (the drift trial's feedback) and outlaw02 (the time trial's
     // and the drift trial's results) select latched result messages.
     assert_eq!(RESULT_MESSAGES.to_vec(), all(|c| c.result_messages));
