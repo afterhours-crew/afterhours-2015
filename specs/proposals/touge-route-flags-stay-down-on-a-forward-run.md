@@ -33,8 +33,11 @@ finished forward run.
     #   pending flag and without reading, while a bound A or B has never been written (property
     #   flag bit 6, the bit the ordinary publication 0x1433ce4d0 reports as "first").
     #   RAN - the server test the_touge_route_flags_stay_down_on_a_forward_run (touge_014_nar,
-    #   production touge_imports, falling remaining distance) and the story cases won-touge-014
-    #   and won-touge-014-behind.
+    #   production touge_imports, falling remaining distance) passes. The story cases do NOT yet
+    #   meet the rule: at 1c968a85 won-touge-014 and -behind still send 16 flag updates after
+    #   the initial fill, -nar 15, -twice 27 (the first wrong-way rise moved from +2.15 s to
+    #   +7.2 s after creation). In the same runs the driver now banks drift score end to end
+    #   (holding human=3867; 0 at 687883be and 75dfa687).
     # Intended rule: while the driver keeps moving forward along the touge route, the score logic
     # replicated to the driver keeps both route flags down; the driver still banks drift score.
     @EVT-TOU-PROPOSED-ROUTE-FLAGS
@@ -49,3 +52,11 @@ finished forward run.
 - Whether the official host also creates the score logic before or after the driver's first
   road position: our replay creates the flags without values and fills them 0.1 s later (one
   state update, present before this change too). Not covered by this rule.
+
+## Open
+
+- The story cases still raise the flags (see RAN). Wrong-way rises whenever our imported
+  remaining distance stays above the route latch for 2 s (Delay #19 is reset only by a new
+  A<B). Not traced: the cases replay the constructed `touge_014_nar:slide` drive, not an
+  official touge drive, so the drive, our remaining-distance projection (race.ai.remaining),
+  or both may cause it.
