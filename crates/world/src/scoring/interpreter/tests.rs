@@ -3162,3 +3162,127 @@ fn executes_rep_eng_001() {
         burnout_binding_replacement_and_retirement_keep_sessions_isolated,
     );
 }
+
+/// CompareInt/CompareFloat property callbacks (0x1437a7720, 0x1437a74e0)
+/// return while a bound operand has never been written: the touge route
+/// enforcement's ConditionalInt latch (authored 2147483647) changes B before
+/// the road position A is imported, and that change must neither fire nor
+/// defer an activation evaluation against A's authored 0.
+// Proposal: specs/proposals/touge-route-flags-stay-down-on-a-forward-run.md
+#[test]
+fn a_comparison_ignores_changes_while_a_bound_operand_is_unready() {
+    use crate::scoring::nodes::{
+        A, B, CONDITION, Comparison, GREATER, LESS, RESET, SET_TRUE, VALUE_IF_FALSE, VALUE_IF_TRUE,
+    };
+    for kind in [Comparison::Integer, Comparison::Float] {
+        let (number, kind_of) = match kind {
+            Comparison::Integer => (
+                (|v: i32| Value::Integer(v)) as fn(i32) -> Value,
+                Kind::Integer,
+            ),
+            _ => (
+                (|v: i32| Value::Float(v as f32)) as fn(i32) -> Value,
+                Kind::Float,
+            ),
+        };
+        // Road position: written only by its Reset (never bound at startup).
+        let road = node(
+            1,
+            Behavior::Scalar(match kind {
+                Comparison::Integer => Scalar::Integer {
+                    default: 2_000_000,
+                    step: 1,
+                },
+                _ => Scalar::Float {
+                    default: 2_000_000.0,
+                    step: 1.0,
+                },
+            }),
+        );
+        let mut latch = node(
+            2,
+            Behavior::Scalar(match kind {
+                Comparison::Integer => Scalar::ConditionalInteger,
+                _ => Scalar::ConditionalFloat,
+            }),
+        );
+        latch.defaults = vec![
+            (CONDITION, Value::Boolean(true)),
+            (VALUE_IF_TRUE, number(i32::MAX)),
+            (VALUE_IF_FALSE, number(0)),
+        ];
+        let mut compare = node(
+            3,
+            Behavior::Scalar(Scalar::Compare {
+                kind,
+                on_change: true,
+                on_start: false,
+            }),
+        );
+        compare.defaults = vec![(A, number(0)), (B, number(0))];
+        let flag = |i| node(i, Behavior::Scalar(Scalar::Boolean { default: false }));
+        let on = |source: u16, event: u32, target: u16, into: u32| Connection {
+            source: Endpoint {
+                node: source,
+                event,
+            },
+            target: Endpoint {
+                node: target,
+                event: into,
+            },
+            delivery: Delivery::Local,
+        };
+        let p = Program {
+            nodes: vec![
+                node(0, Behavior::Inert),
+                road,
+                latch,
+                compare,
+                flag(4),
+                flag(5),
+            ],
+            cells: vec![
+                cell(kind_of, &[port(1, FLOAT_VALUE), port(3, A)]),
+                cell(kind_of, &[port(2, OUTPUT), port(3, B)]),
+                cell(Kind::Boolean, &[port(4, FLOAT_VALUE)]),
+                cell(Kind::Boolean, &[port(5, FLOAT_VALUE)]),
+            ],
+            connections: vec![
+                on(0, 1, 1, RESET),
+                on(3, LESS, 4, SET_TRUE),
+                on(3, GREATER, 5, SET_TRUE),
+            ],
+            startup: vec![
+                Step::Bind(2),
+                Step::Register(Registration::Notify(port(3, A))),
+                Step::Register(Registration::Notify(port(3, B))),
+                Step::Bind(4),
+                Step::Bind(5),
+                Step::Activate(2),
+                Step::Activate(3),
+            ],
+            unmodeled: vec![],
+        };
+        let mut s = Session::new(Arc::new(p)).unwrap();
+        s.start(&inputs()).unwrap();
+        assert_eq!(s.read(port(2, OUTPUT)).unwrap(), Some(number(i32::MAX)));
+        assert_eq!(s.read(port(3, A)).unwrap(), None, "the road is unread");
+        for flag in [4, 5] {
+            assert_eq!(
+                s.read(port(flag, FLOAT_VALUE)).unwrap(),
+                Some(Value::Boolean(false)),
+                "{kind:?}: no startup relation against the authored A"
+            );
+        }
+        s.event(0, 1, &inputs()).unwrap();
+        assert_eq!(
+            s.read(port(4, FLOAT_VALUE)).unwrap(),
+            Some(Value::Boolean(true)),
+            "{kind:?}: the first written road position compares below the latch"
+        );
+        assert_eq!(
+            s.read(port(5, FLOAT_VALUE)).unwrap(),
+            Some(Value::Boolean(false))
+        );
+    }
+}

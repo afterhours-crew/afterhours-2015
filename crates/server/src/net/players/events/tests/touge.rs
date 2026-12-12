@@ -1752,3 +1752,154 @@ fn a_touge_race_time_is_the_same_at_any_clock_reading() {
     }
     assert!(cut_short > 0);
 }
+
+/// The route enforcement inside the touge score logic
+/// (driftscorerouteenforcinglogicprefab) starts its two ConditionalInt
+/// latches (#17, #18) at their authored ValueIfTrue 2147483647: the client
+/// binds them at 0 and its activation publishes the selected authored branch
+/// (0x1444eef40, 0x1444ef750 -> 0x1444f2370). Its CompareInt #14 ignores that
+/// change while the road position is still unread (0x1437a7720), so nothing
+/// latches the authored 0. On a forward run (remaining road distance falling,
+/// imported through the production touge_imports under the persona) neither
+/// replicated flag rises: SyncedBool #3 (drifting on the route) stays false
+/// while Bool #9/#10 hold and SyncedBool #7 (wrong way) never rises, as on the
+/// official host's finished forward runs (mro-easy 680, 6259, 1050;
+/// drift-prestige 1559: created false/false, no state update). The human
+/// still banks its slide.
+// Proposal: specs/proposals/touge-route-flags-stay-down-on-a-forward-run.md
+#[test]
+fn the_touge_route_flags_stay_down_on_a_forward_run() {
+    use nfs_world::scoring::{properties::Port, synced, value::Value};
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let id = "gameplay/gamemodes/touge_014_nar";
+    let prepared = installed.prepare(&[id]);
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = Arc::new(
+        prepared
+            .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
+            .unwrap(),
+    );
+    let mut t = race_touge(
+        &world,
+        touge_content(&prepared, id),
+        scoring.clone(),
+        &DriftScores {
+            human: 0,
+            opponents: vec![0, 0, 0, 0],
+        },
+    );
+    let (persona, human_id, car) = (t.h.listener.persona, t.h.participant, t.h.car);
+    let start = t.h.race().start.unwrap();
+    let racers: Vec<u16> = std::iter::once(human_id)
+        .chain(t.members.iter().map(|m| m.0))
+        .collect();
+    unseeded_human(&mut t.h, &scoring);
+    let entity =
+        t.h.listener
+            .scoring_state
+            .live
+            .get_mut(&human_id)
+            .unwrap()
+            .entities
+            .iter_mut()
+            .find(|e| matches!(e.which, crate::scoring::Which::EventLogic(_)))
+            .unwrap();
+    let which = entity.which;
+    let program = scoring.program(which).unwrap();
+    let find = |asset: &str, index: u32| {
+        program
+            .nodes
+            .iter()
+            .position(|n| n.identity.asset == asset && n.identity.index == index)
+            .unwrap() as u16
+    };
+    let (tl, re) = (
+        "gameplay/scoring/tougescorelogic",
+        "gameplay/scoring/driftscorerouteenforcinglogicprefab",
+    );
+    let value = nfs_world::scoring::nodes::FLOAT_VALUE;
+    let output = nfs_world::scoring::nodes::OUTPUT;
+    let read = |session: &nfs_world::scoring::interpreter::Session, node: u16, field: u32| {
+        session.read(Port { node, field }).unwrap()
+    };
+    for latch in [17, 18] {
+        assert_eq!(
+            read(&entity.session, find(re, latch), output),
+            Some(Value::Integer(i32::MAX)),
+            "ConditionalInt #{latch} starts at its authored ValueIfTrue"
+        );
+    }
+    let flags = [
+        (find(tl, 3), synced::OUT, false, "drifting on the route"),
+        (find(tl, 7), synced::OUT, false, "wrong way"),
+        (find(re, 9), value, true, "Bool #9"),
+        (find(re, 10), value, true, "Bool #10 (moving forward)"),
+    ];
+    let bank_property = scoring.drift_result(which).unwrap().clone();
+    let road_property =
+        crate::net::players::events::touge::road_property(program.as_ref(), &bank_property)
+            .unwrap();
+    let mut walks = 0;
+    let (bank_property, road_property, racers, flags) =
+        (&bank_property, &road_property, &racers, &flags);
+    let walks_seen = &mut walks;
+    let (human, _) = bank_a_slide_with(
+        &scoring,
+        which,
+        &mut entity.session,
+        persona,
+        car,
+        start,
+        40,
+        |session, inputs, walk| {
+            for (node, field, expected, name) in flags {
+                assert_eq!(
+                    session
+                        .read(Port {
+                            node: *node,
+                            field: *field
+                        })
+                        .unwrap(),
+                    Some(Value::Boolean(*expected)),
+                    "{name} at walk {walk}"
+                );
+            }
+            // The remaining road distance falls 400 mm a walk: forward.
+            let road: BTreeMap<u16, i32> = racers
+                .iter()
+                .map(|&r| {
+                    (
+                        r,
+                        if r == human_id {
+                            2_000_000 - 400 * walk as i32
+                        } else {
+                            2_000_000
+                        },
+                    )
+                })
+                .collect();
+            for (key, values) in crate::net::players::events::touge::touge_imports(
+                session,
+                human_id,
+                persona,
+                bank_property,
+                Some(road_property),
+                &BTreeMap::new(),
+                &road,
+            ) {
+                session
+                    .import_participant_values(key, &values, inputs)
+                    .unwrap();
+            }
+            *walks_seen = walk;
+        },
+    );
+    assert!(
+        walks > 60,
+        "the run outlasts the 2 s wrong-way delay: {walks}"
+    );
+    assert!(human > 0, "the human banks its slide: {human}");
+}

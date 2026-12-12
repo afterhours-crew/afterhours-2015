@@ -3364,6 +3364,28 @@ impl PropertyHandler for Candidate<'_> {
                     .ok_or(Error::InvalidGraph)?;
                 self.write_participant(participant, &property, value, Some(id), dispatch)
             }
+            // CompareInt/CompareFloat property callbacks (0x1437a7720,
+            // 0x1437a74e0) return before the pending flag and before any read
+            // while a bound A or B has never been written (property flag bit
+            // 6): no deferred activation evaluation, no transition. Unbound
+            // operands use the authored field. The route enforcement's
+            // startup relies on it: its CompareInt #14 must not latch the
+            // authored road position 0 before the first import.
+            Behavior::Scalar(nodes::Definition::Compare {
+                kind: nodes::Comparison::Integer | nodes::Comparison::Float,
+                ..
+            }) if [nodes::A, nodes::B].into_iter().any(|operand| {
+                matches!(
+                    self.state.store.read(Port {
+                        node: id,
+                        field: operand,
+                    }),
+                    Ok(None)
+                )
+            }) =>
+            {
+                Ok(())
+            }
             Behavior::Scalar(_) => self.scalar(id, nodes::Action::PropertyChanged(field), dispatch),
             Behavior::TransformSplitter => self.split_transform(id, dispatch),
             Behavior::IntegerHub { count } => self.integer_hub(
