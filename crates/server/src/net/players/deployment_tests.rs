@@ -769,6 +769,7 @@ fn sustained_driving_keeps_physics_and_minimap_in_one_bounded_frame() {
         previous = Some(section);
     }
     assert_eq!(listener.optional_map_failures, [50, 0, 50]);
+    assert_eq!(listener.police_map_failures, 50);
     // Clearing world ownership still sends map removal and service unbinding
     // without relying on another movement report.
     listener.world_cars.clear();

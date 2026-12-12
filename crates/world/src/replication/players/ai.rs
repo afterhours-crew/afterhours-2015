@@ -237,6 +237,42 @@ fn validate_request(request: &Request) -> Result<(), Error> {
     Ok(())
 }
 
+/// Take `participant` off location map `map`: the map's change record, or
+/// None when the map did not list it.
+fn unlist(next: &mut state::World, map: u16, participant: u16) -> Result<Option<Record>, Error> {
+    let Some(state::Object {
+        current: Update::ParticipantLocationMap(current),
+        ..
+    }) = next.get(map)
+    else {
+        return Err(Error::TypeMismatch);
+    };
+    let groups: Vec<_> = current
+        .groups
+        .iter()
+        .flatten()
+        .map(|g| super::super::location_map::Group {
+            value: g.value,
+            entries: g
+                .entries
+                .iter()
+                .filter(|e| e.participant != participant)
+                .cloned()
+                .collect(),
+        })
+        .filter(|g| !g.entries.is_empty())
+        .collect();
+    if current.groups.as_ref() == Some(&groups) {
+        return Ok(None);
+    }
+    next.change(
+        map,
+        Update::ParticipantLocationMap(super::super::location_map::Update {
+            groups: Some(groups),
+        }),
+    )
+}
+
 impl Players {
     /// Shared budget for all host-owned AI populations in this world.
     pub fn ai_count(&self) -> usize {
@@ -641,6 +677,12 @@ impl Players {
                     next.remove(entity)?;
                     result.deleted.push(entity);
                 }
+            }
+            // A departed cop can still be on the police map.
+            if let Some(map) = self.police_map(connection, persona) {
+                result
+                    .records
+                    .extend(unlist(&mut next, map, owner.participant)?);
             }
             next.remove(owner.participant)?;
             result.deleted.push(owner.participant);
@@ -1261,36 +1303,19 @@ impl Players {
         // A listed rival must leave the session's map before its participant
         // can be deleted; the map update precedes the deletion on wire.
         if let Some(&(map, _)) = self.rival_maps.get(&(connection, persona)) {
-            let Some(state::Object {
-                current: Update::ParticipantLocationMap(current),
-                ..
-            }) = next.get(map)
-            else {
-                return Err(Error::TypeMismatch);
-            };
-            let groups: Vec<_> = current
-                .groups
-                .iter()
-                .flatten()
-                .map(|g| super::super::location_map::Group {
-                    value: g.value,
-                    entries: g
-                        .entries
-                        .iter()
-                        .filter(|e| e.participant != retired.participant)
-                        .cloned()
-                        .collect(),
-                })
-                .filter(|g| !g.entries.is_empty())
-                .collect();
-            if current.groups.as_ref() != Some(&groups) {
-                result.records.extend(next.change(
-                    map,
-                    Update::ParticipantLocationMap(super::super::location_map::Update {
-                        groups: Some(groups),
-                    }),
-                )?);
-            }
+            result
+                .records
+                .extend(unlist(next, map, retired.participant)?);
+        }
+        // A listed cop stays on the police map while its participant does
+        // (the map's own cadence takes it off) and leaves it only with the
+        // participant's deletion, which the map's reference would refuse.
+        if !retired.keep_participant
+            && let Some(map) = self.police_map(connection, persona)
+        {
+            result
+                .records
+                .extend(unlist(next, map, retired.participant)?);
         }
         if retired.vehicle.is_some() {
             result.records.extend(next.change(

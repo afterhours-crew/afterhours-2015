@@ -244,6 +244,8 @@ pub(super) struct PlayerListener {
     ai_random: crate::seeds::AiRandom,
     /// Human sync, rival-source collection, rival sync; fixed-size counters.
     optional_map_failures: [usize; 3],
+    /// Police location map sync ([`Self::sync_optional_maps`]).
+    police_map_failures: usize,
     /// Waiting, arrive, crash: counted only when the fallback is committed.
     sequence_fallbacks: [usize; 3],
     scoring_failed: bool,
@@ -1368,6 +1370,7 @@ impl PlayerListener {
             rivals_failed: false,
             ai_random: crate::seeds::AiRandom::default(),
             optional_map_failures: [0; 3],
+            police_map_failures: 0,
             sequence_fallbacks: [0; 3],
             scoring_failed: false,
             ai: crate::ai_settings::AiSettings::default(),

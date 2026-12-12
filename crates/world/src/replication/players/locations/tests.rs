@@ -946,3 +946,385 @@ fn executes_wld_peer_001() {
         service_rejects_foreign_binding_and_bad_sites_without_partial_map_mutation,
     );
 }
+
+// ---------------------------------------------------------------------------
+// The police location map (location service slot 1, issue #409 minimap).
+
+/// A session with its human on the human map (slot 3), a roaming rival on
+/// the rival map (slot 0), a host spawn standing in for a pursuing cop and
+/// another session's spawn, before the first police sync.
+struct Police {
+    world: Players,
+    site: crate::world_activation::Site,
+    scene: u16,
+    human: u16,
+    roamer: u16,
+    cop: u16,
+    foreign: u16,
+}
+
+fn police() -> Police {
+    let mut world = Players::default();
+    let (_, human) = player(&mut world, 1, 101);
+    player(&mut world, 2, 202);
+    let (site, scene) = service(&mut world, 501);
+    let human_car = car(&mut world, 1, 101, human, 10);
+    world
+        .sync_location_service(1, 101, &BTreeMap::from([(human, human_car)]), [0.; 3], site)
+        .unwrap();
+    let roamer = rival(&mut world, 1, 101, 8).participant;
+    let r8 = at(&world, 1, 101, 8);
+    world.sync_rival_locations(1, 101, &[r8], site, 0).unwrap();
+    let cop = rival(&mut world, 1, 101, 7).participant;
+    let foreign = rival(&mut world, 2, 202, 7).participant;
+    Police {
+        world,
+        site,
+        scene,
+        human,
+        roamer,
+        cop,
+        foreign,
+    }
+}
+
+/// Each participant a location map lists, with its group value.
+fn listed_groups(world: &Players, map: Option<u16>) -> Vec<(u16, u8)> {
+    let Some(Update::ParticipantLocationMap(current)) = map
+        .filter(|&id| id != 0)
+        .and_then(|id| world.objects.get(id))
+        .map(|o| &o.current)
+    else {
+        return Vec::new();
+    };
+    current
+        .groups
+        .iter()
+        .flatten()
+        .flat_map(|g| g.entries.iter().map(move |e| (e.participant, g.value)))
+        .collect()
+}
+
+/// The minimap's draw condition for a pursuing `cop` from the location
+/// service as the client reads it: the police test (0x14439cf00, slot 1 or
+/// 2), the group gate (0x14439ae50 -> 0x14439ab20: the group of the first
+/// map listing a participant, in the order slot 3, 0, 1, 2, else -1) and
+/// the membership check (0x14439ae50 with arg5 = 1). The CopMap check
+/// (0x144271290) is the pursuit's, outside the location service.
+fn minimap_draws(world: &Players, scene: u16, local: u16, cop: u16) -> bool {
+    let refs = service_refs(world, scene);
+    let maps: Vec<Vec<(u16, u8)>> = (0..4).map(|s| listed_groups(world, refs[s])).collect();
+    let lists = |slot: usize, x: u16| maps[slot].iter().any(|&(p, _)| p == x);
+    let group = |x: u16| {
+        [3, 0, 1, 2]
+            .into_iter()
+            .find_map(|s| maps[s].iter().find(|&&(p, _)| p == x))
+            .map_or(-1, |&(_, g)| i16::from(g))
+    };
+    let (gl, gc) = (group(local), group(cop));
+    (lists(1, cop) || lists(2, cop)) && (gl < 0 || gl == gc) && (0..4).any(|s| lists(s, cop))
+}
+
+/// Feed `cops` every 33 ms client frame from `from_ms` until the police map
+/// records an update, for at most four of its periods: that update.
+fn next_update(
+    world: &mut Players,
+    site: crate::world_activation::Site,
+    cops: &[(u16, [f32; 3])],
+    from_ms: u64,
+) -> Option<(u64, Vec<Record>)> {
+    (0..4 * POLICE_MAP_PERIOD_MS / 33)
+        .map(|frame| from_ms + frame * 33)
+        .find_map(|now| {
+            let batch = world
+                .sync_police_locations(1, 101, cops, site, now)
+                .unwrap();
+            (!batch.is_empty()).then_some((now, batch))
+        })
+}
+
+fn rebind(world: &mut Players, scene: u16, refs: [Option<u16>; 4]) {
+    let Update::SubLevel { profile, .. } = &world.objects.get(scene).unwrap().current else {
+        panic!()
+    };
+    let profile = profile.clone();
+    let mut fields = vec![None; profile.kinds().len()];
+    fields[1] = Some(sublevel::Update::FourReferences(refs));
+    world
+        .objects
+        .change(scene, Update::SubLevel { profile, fields })
+        .unwrap();
+}
+
+fn relist(world: &mut Players, map: u16, groups: Vec<Group>) {
+    world
+        .objects
+        .change(
+            map,
+            Update::ParticipantLocationMap(location_map::Update {
+                groups: Some(groups),
+            }),
+        )
+        .unwrap();
+}
+
+// Spec: PUR-HUD-MAP-001
+#[test]
+fn a_named_cop_is_on_the_slot_one_police_map_at_its_next_recorded_update() {
+    let Police {
+        mut world,
+        site,
+        scene,
+        human,
+        roamer,
+        cop,
+        foreign,
+    } = police();
+    let before = service_refs(&world, scene);
+    assert_eq!(before[1], Some(0));
+    // The session's first call starts the map's cadence; nothing to list.
+    assert!(
+        world
+            .sync_police_locations(1, 101, &[], site, 10_000)
+            .unwrap()
+            .is_empty()
+    );
+    let c7 = at(&world, 1, 101, 7);
+    // Control (one fact: the pursuit does not name the cop): no map and no
+    // binding over four periods.
+    let mut control = world.clone();
+    assert_eq!(next_update(&mut control, site, &[], 10_033), None);
+    assert_eq!(service_refs(&control, scene), before);
+    // Wrong facts are refused without mutation, one each: another
+    // session's spawn, the human, a participant on the rival map, the cop
+    // twice, a position that is not finite.
+    let snapshot = world.objects.snapshot();
+    for (entries, error) in [
+        (vec![(foreign, c7.1)], Error::UnknownObject),
+        (vec![(human, c7.1)], Error::UnknownObject),
+        (vec![(roamer, c7.1)], Error::UnknownObject),
+        (vec![c7, c7], Error::DuplicateObject),
+    ] {
+        assert_eq!(
+            world.sync_police_locations(1, 101, &entries, site, 10_033),
+            Err(error)
+        );
+        assert_eq!(world.objects.snapshot(), snapshot);
+    }
+    assert!(
+        world
+            .sync_police_locations(1, 101, &[(cop, [f32::NAN, 0., 0.])], site, 10_033)
+            .is_err()
+    );
+    assert_eq!(world.objects.snapshot(), snapshot);
+    // The recorded update: the map, created listing the cop at its car,
+    // then slot 1 bound to it; the other slots keep their maps.
+    let (_, batch) = next_update(&mut world, site, &[c7], 10_033).unwrap();
+    assert_eq!(batch.len(), 2);
+    assert!(matches!(
+        batch[0].initial,
+        Some(Initial::ParticipantLocationMap)
+    ));
+    assert_eq!(
+        entries(&batch[0]),
+        vec![Entry {
+            participant: cop,
+            x: Coordinate::from_world(c7.1[0]).unwrap(),
+            z: Coordinate::from_world(c7.1[2]).unwrap(),
+        }]
+    );
+    assert_eq!(batch[1].id, scene);
+    let refs = service_refs(&world, scene);
+    assert_eq!(refs[1], Some(batch[0].id));
+    assert_eq!((refs[0], refs[2], refs[3]), (before[0], Some(0), before[3]));
+    assert!(minimap_draws(&world, scene, human, cop));
+    // The other session cannot take the bound slot.
+    let snapshot = world.objects.snapshot();
+    assert_eq!(
+        world.sync_police_locations(2, 202, &[(foreign, c7.1)], site, 20_000),
+        Err(Error::UnknownObject)
+    );
+    assert_eq!(world.objects.snapshot(), snapshot);
+}
+
+// Spec: PUR-HUD-MAP-004
+#[test]
+fn a_listed_cop_carries_the_racers_group_and_is_on_no_other_map() {
+    let Police {
+        mut world,
+        site,
+        scene,
+        human,
+        roamer,
+        cop,
+        ..
+    } = police();
+    world.sync_police_locations(1, 101, &[], site, 0).unwrap();
+    let c7 = at(&world, 1, 101, 7);
+    let (_, batch) = next_update(&mut world, site, &[c7], 33).unwrap();
+    let police_map = batch[0].id;
+    let refs = service_refs(&world, scene);
+    let human_group = listed_groups(&world, refs[3]);
+    assert_eq!(human_group, vec![(human, LOCAL_HUMAN_GROUP)]);
+    assert_eq!(
+        listed_groups(&world, Some(police_map)),
+        vec![(cop, human_group[0].1)]
+    );
+    assert_eq!(listed_groups(&world, refs[0]), vec![(roamer, 1)]);
+    assert!(minimap_draws(&world, scene, human, cop));
+    // Controls, each flipping one recorded fact of the service the client
+    // reads; every one hides the marker.
+    let entry = entries(&batch[0]).remove(0);
+    let mut other_group = world.clone();
+    relist(
+        &mut other_group,
+        police_map,
+        vec![Group {
+            value: LOCAL_HUMAN_GROUP + 1,
+            entries: vec![entry],
+        }],
+    );
+    let mut unlisted = world.clone();
+    relist(&mut unlisted, police_map, Vec::new());
+    let mut unbound = world.clone();
+    rebind(&mut unbound, scene, [None, Some(0), None, None]);
+    let mut slot_zero = world.clone();
+    rebind(
+        &mut slot_zero,
+        scene,
+        [Some(police_map), Some(0), None, None],
+    );
+    for (fact, control) in [
+        ("cop's group", other_group),
+        ("cop not listed", unlisted),
+        ("slot 1 unbound", unbound),
+        ("police map on slot 0", slot_zero),
+    ] {
+        assert!(!minimap_draws(&control, scene, human, cop), "{fact}");
+    }
+}
+
+// Spec: PUR-HUD-MAP-002 (partly: the cooldown's hidden cops are the caller's input, checked in the server's police_locations test)
+#[test]
+fn a_cop_fed_through_the_cooldown_stays_listed_at_each_update() {
+    let Police {
+        mut world,
+        site,
+        scene,
+        human,
+        cop,
+        ..
+    } = police();
+    world.sync_police_locations(1, 101, &[], site, 0).unwrap();
+    let c7 = at(&world, 1, 101, 7);
+    let (at_ms, batch) = next_update(&mut world, site, &[c7], 33).unwrap();
+    let police_map = batch[0].id;
+    let mut physics = world.ai_vehicle_physics(1, 101, 7).unwrap();
+    physics.position = vehicle::Vector::from_position([300., 2., 900.], [0.; 3], 7).unwrap();
+    world.set_ai_vehicle_physics(1, 101, 7, physics).unwrap();
+    let moved = at(&world, 1, 101, 7);
+    let (_, update) = next_update(&mut world, site, &[moved], at_ms + 33).unwrap();
+    assert_eq!(update.len(), 1);
+    assert_eq!(update[0].id, police_map);
+    assert_eq!(
+        entries(&update[0]),
+        vec![Entry {
+            participant: cop,
+            x: Coordinate::from_world(300.).unwrap(),
+            z: Coordinate::from_world(900.).unwrap(),
+        }]
+    );
+    assert!(minimap_draws(&world, scene, human, cop));
+}
+
+// Spec: PUR-HUD-MAP-003
+#[test]
+fn a_cop_the_pursuit_no_longer_names_leaves_at_the_next_update_and_the_binding_stays() {
+    let Police {
+        mut world,
+        site,
+        scene,
+        human,
+        cop,
+        ..
+    } = police();
+    world.sync_police_locations(1, 101, &[], site, 0).unwrap();
+    let c7 = at(&world, 1, 101, 7);
+    let (at_ms, batch) = next_update(&mut world, site, &[c7], 33).unwrap();
+    let police_map = batch[0].id;
+    // Control (one fact: the pursuit still names the cop): no change.
+    let mut control = world.clone();
+    let same = next_update(&mut control, site, &[c7], at_ms + 33);
+    assert_eq!(same, None);
+    // The pursuit stops naming the cop: its next update empties the map,
+    // which stays bound to slot 1 (never 0).
+    let (left_ms, emptied) = next_update(&mut world, site, &[], at_ms + 33).unwrap();
+    assert_eq!(emptied.len(), 1);
+    assert_eq!(emptied[0].id, police_map);
+    assert!(entries(&emptied[0]).is_empty());
+    assert_eq!(service_refs(&world, scene)[1], Some(police_map));
+    assert!(!minimap_draws(&world, scene, human, cop));
+    // Named again: the same map lists it at its next update.
+    let (relisted_ms, again) = next_update(&mut world, site, &[c7], left_ms + 33).unwrap();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].id, police_map);
+    assert_eq!(
+        listed_groups(&world, Some(police_map)),
+        vec![(cop, LOCAL_HUMAN_GROUP)]
+    );
+    // Deleting a listed cop takes it off the map in the deletion's own
+    // transaction, the map update before the deletion. Control (one fact:
+    // the deleted spawn is not listed): the roamer's deletion leaves the
+    // police map alone.
+    let mut control = world.clone();
+    let other = control.remove_ai_vehicle(1, 101, 8).unwrap();
+    assert!(!other.records.iter().any(|r| r.id == police_map));
+    assert_eq!(
+        listed_groups(&control, Some(police_map)),
+        vec![(cop, LOCAL_HUMAN_GROUP)]
+    );
+    let retired = world.remove_ai_vehicle(1, 101, 7).unwrap();
+    let update = retired.records.iter().find(|r| r.id == police_map).unwrap();
+    assert!(entries(update).is_empty());
+    assert!(retired.deleted.contains(&cop));
+    assert_eq!(service_refs(&world, scene)[1], Some(police_map));
+    // The empty map publishes nothing more.
+    assert_eq!(next_update(&mut world, site, &[], relisted_ms + 33), None);
+}
+
+// Spec: PUR-HUD-MAP-005
+#[test]
+fn police_map_updates_fall_on_its_own_period_from_the_sessions_first_call() {
+    let Police {
+        mut world, site, ..
+    } = police();
+    world
+        .sync_police_locations(1, 101, &[], site, 10_000)
+        .unwrap();
+    let c7 = at(&world, 1, 101, 7);
+    // A cop named just after an update waits for the next one; a cop named
+    // later in the period waits less. Neither publishes at once.
+    let tick = 10_000 + POLICE_MAP_PERIOD_MS;
+    for named_at in [10_001, 10_000 + POLICE_MAP_PERIOD_MS / 2, tick - 1] {
+        let mut world = world.clone();
+        let (published, _) = next_update(&mut world, site, &[c7], named_at).unwrap();
+        // The first client frame at or after the map's next tick.
+        assert!(
+            published >= tick && published < tick + 33,
+            "{named_at}: {published}"
+        );
+    }
+    // Moves wait for the period too, and the clock never runs backwards
+    // past the cadence's start.
+    let (first, _) = next_update(&mut world, site, &[c7], 10_033).unwrap();
+    let mut physics = world.ai_vehicle_physics(1, 101, 7).unwrap();
+    physics.position = vehicle::Vector::from_position([300., 2., 900.], [0.; 3], 7).unwrap();
+    world.set_ai_vehicle_physics(1, 101, 7, physics).unwrap();
+    let moved = at(&world, 1, 101, 7);
+    let (second, _) = next_update(&mut world, site, &[moved], first + 1).unwrap();
+    assert!(second - 10_000 >= 2 * POLICE_MAP_PERIOD_MS, "{second}");
+    assert_eq!(
+        world.sync_police_locations(1, 101, &[moved], site, 9_999),
+        Err(Error::Shape)
+    );
+}

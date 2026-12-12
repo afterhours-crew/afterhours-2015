@@ -20,6 +20,8 @@ pub struct WorldHealth {
     pub unsupported_operations: u64,
     /// Human map sync, rival source collection, rival map sync.
     pub optional_map_failures: [usize; 3],
+    /// Police location map sync (location service slot 1).
+    pub police_map_failures: usize,
     /// Authored event eligibility projection/publication failures, including recovery.
     pub event_availability_failures: usize,
     pub driving_distance_failures: usize,

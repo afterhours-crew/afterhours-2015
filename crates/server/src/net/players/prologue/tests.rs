@@ -243,6 +243,7 @@ fn story_opponents_are_delegated_and_retire_after_departures_atomically() {
             listener.optional_map_failures, [0; 3],
             "retirement must be coherent, not merely contained"
         );
+        assert_eq!(listener.police_map_failures, 0);
     });
 }
 

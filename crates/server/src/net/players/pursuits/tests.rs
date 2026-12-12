@@ -2970,6 +2970,7 @@ mod event_release;
 mod instance_patrol_resume;
 mod outlaw_heat;
 mod patrol_after_arrest;
+mod police_map;
 mod race_arrest;
 mod road_sighting;
 mod searchlight;

@@ -294,6 +294,7 @@ The original plan names 163 feature paths. Each row describes the planned scope.
 | PUR-HUD-LHE-004/005 | `specs/police/arrest-announcements.feature` | Police loudhailer during an arrest | Which pursuing officer warns the racer during an arrest and announces the bust. |
 | PUR-HUD-CDP | `specs/police/cooldown-progress.feature` | The cooldown bar | How the bar fills while the racer stays hidden and clears when the chase resumes or ends. |
 | PUR-HUD | `specs/police/pursuit-hud-and-map.feature` | Pursuit HUD and map feeds | The initial pursuit gauges, police loudhailer lines and pursuit markers on the map |
+| PUR-HUD-MAP | `specs/police/police-on-the-minimap.feature` | Police on the minimap | Which pursuing police the location service's police map lists, under which group, and when its updates go. |
 
 ## launcher
 

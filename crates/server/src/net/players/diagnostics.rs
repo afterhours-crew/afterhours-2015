@@ -54,6 +54,7 @@ impl PlayerListener {
                 decode_errors: self.stats.errors,
                 unsupported_operations: self.unsupported.total(),
                 optional_map_failures: self.optional_map_failures,
+                police_map_failures: self.police_map_failures,
                 event_availability_failures: self.event_discovery.failures,
                 driving_distance_failures: self.distance.failures,
                 waiting_fallbacks: self.sequence_fallbacks[0],

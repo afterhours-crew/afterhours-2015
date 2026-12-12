@@ -5,10 +5,16 @@ use super::*;
 use crate::rival_content::population::{Focus, Input};
 
 type MapError = (&'static str, Option<u16>, replication::Error);
+const POLICE_MAP_FAILURE: usize = 3;
 
 impl PlayerListener {
+    /// Count a dropped optional map update: slots 0 to 2 of
+    /// `optional_map_failures`, or [`POLICE_MAP_FAILURE`] for the police map.
     fn map_failure(&mut self, slot: usize, (source, participant, error): MapError) {
-        let count = &mut self.optional_map_failures[slot];
+        let count = match slot {
+            POLICE_MAP_FAILURE => &mut self.police_map_failures,
+            _ => &mut self.optional_map_failures[slot],
+        };
         *count = count.saturating_add(1);
         if super::refusal::logged(*count) {
             tracing::warn!(
@@ -59,7 +65,70 @@ impl PlayerListener {
             Ok(None) => {}
             Err(error) => self.map_failure(1, error),
         }
+        // Called on every frame from the world's entry, so the police map's
+        // cadence runs from there whether or not a pursuit is live.
+        match self.police_locations(players) {
+            Ok(Some(cops)) => match players.sync_police_locations(
+                HOST_SELECTOR as u8,
+                self.persona,
+                &cops,
+                site,
+                self.world_ms,
+            ) {
+                Ok(batch) => records.extend(batch),
+                Err(error) => {
+                    self.map_failure(POLICE_MAP_FAILURE, ("police location map", None, error));
+                }
+            },
+            Ok(None) => {}
+            Err(error) => self.map_failure(POLICE_MAP_FAILURE, error),
+        }
         records
+    }
+
+    /// Entries for the police map: the live pursuit's cops on its CopMap or
+    /// hidden by its cooldown that still drive a car of this session's
+    /// traffic ([`Self::pursuit_map_cops`]), with the car's position. Official
+    /// slot-1 maps keep a cop through the cooldown (drag 2257, listed from
+    /// 823.681 to 996.782 s across its CopMap's empty 874.284-875.883) and
+    /// drop it from 0.1 s before to 40.7 s after its mode's deletion (drag
+    /// 2257; MRO 1694, 1476, 1106; e1026 1228, 1731), and list cops outside
+    /// any CopMap too. Here, a stated subset: a cop is listed while the
+    /// pursuit names it and leaves at the first tick after. Left unchanged
+    /// (None) while frame entries are queued, as the rival map is
+    /// ([`Self::rival_map`]).
+    pub(super) fn police_locations(
+        &self,
+        players: &Players,
+    ) -> Result<Option<Vec<crate::rival_content::population::Location>>, MapError> {
+        if !self.outbound.entries.is_empty() {
+            return Ok(None);
+        }
+        let cops = self.pursuit_map_cops();
+        if cops.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let connection = HOST_SELECTOR as u8;
+        let failed = |participant: Option<u16>| {
+            move |error: replication::Error| -> MapError {
+                ("police location map", participant, error)
+            }
+        };
+        players
+            .ai_participants(connection, self.persona)
+            .map_err(failed(None))?
+            .into_iter()
+            .filter(|p| cops.contains(&p.participant))
+            .filter_map(|p| Some((p.participant, p.car?.0)))
+            .map(|(participant, key)| {
+                players
+                    .ai_vehicle_physics(connection, self.persona, key)
+                    .and_then(|physics| physics.decode([0.; 3]))
+                    .map(|decoded| (participant, decoded.position))
+                    .map_err(failed(Some(participant)))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
     }
 
     pub(super) fn rival_glass_owner(

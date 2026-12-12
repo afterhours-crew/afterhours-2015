@@ -1376,6 +1376,21 @@ impl PlayerListener {
         self.pursuit.held()
     }
 
+    /// The live pursuit's cops for the police location map: those on its
+    /// CopMap and those its cooldown hid ([`Session::chasing`],
+    /// [`Session::hidden_map`]) that are live cops of the traffic, with a
+    /// car (a departed cop has none); none without a live pursuit.
+    pub(super) fn pursuit_map_cops(&self) -> BTreeSet<u16> {
+        let live = self.pursuit_cops();
+        self.pursuit
+            .session
+            .iter()
+            .flat_map(|(session, ..)| session.chasing().union(session.hidden_map()))
+            .filter(|cop| live.contains(cop))
+            .copied()
+            .collect()
+    }
+
     /// The cop pool's spawn slots, when the pursuits are hosted.
     pub(super) fn pursuit_cop_slots(
         &self,
