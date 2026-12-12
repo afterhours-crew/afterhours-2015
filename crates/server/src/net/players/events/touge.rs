@@ -553,34 +553,48 @@ pub(in crate::net::players) fn road_property(
 /// The participant values a touge score session lacks: the other racers'
 /// banked scores (`own` excluded; its own bank is the session's) and every
 /// racer's road position, each only when it differs from the session's
-/// store. Grouped by participant in participant order.
+/// store. Grouped by the key each is imported under, in key order: the
+/// session's own racer `own` under `own_key`, the key its session writes
+/// its own properties under (the human's persona, `scoring_inputs`; an
+/// opponent's participant id), the others under their participant id. The
+/// score logic's drift core reads its own racer's road position under that
+/// key (`driftscorerouteenforcinglogicprefab`); under the participant id
+/// the human's chain never moved (#409 r37).
 pub(in crate::net::players) fn touge_imports(
     session: &nfs_world::scoring::interpreter::Session,
     own: u16,
+    own_key: u64,
     bank: &nfs_world::scoring::participant_properties::Property,
     road: Option<&nfs_world::scoring::participant_properties::Property>,
     banks: &BTreeMap<u16, i32>,
     remaining: &BTreeMap<u16, i32>,
 ) -> Vec<(
-    u16,
+    u64,
     Vec<(
         nfs_world::scoring::participant_properties::Property,
         nfs_world::scoring::value::Value,
     )>,
 )> {
     use nfs_world::scoring::value::Value;
-    let mut out: BTreeMap<u16, Vec<_>> = BTreeMap::new();
+    let key = |racer: u16| {
+        if racer == own {
+            own_key
+        } else {
+            u64::from(racer)
+        }
+    };
+    let mut out: BTreeMap<u64, Vec<_>> = BTreeMap::new();
     for (&racer, &value) in banks {
-        if racer != own && session.participant_property(u64::from(racer), bank) != Some(value) {
-            out.entry(racer)
+        if racer != own && session.participant_property(key(racer), bank) != Some(value) {
+            out.entry(key(racer))
                 .or_default()
                 .push((bank.clone(), Value::Integer(value)));
         }
     }
     if let Some(road) = road {
         for (&racer, &value) in remaining {
-            if session.participant_property(u64::from(racer), road) != Some(value) {
-                out.entry(racer)
+            if session.participant_property(key(racer), road) != Some(value) {
+                out.entry(key(racer))
                     .or_default()
                     .push((road.clone(), Value::Integer(value)));
             }

@@ -710,22 +710,21 @@ pub(super) fn install_scores(
         .expect("drift score logic attached");
     let result = scoring.drift_result(which).unwrap().clone();
     let delays = nfs_world::scoring::delay::Sequence::new();
-    let inputs = |participant: u16| nfs_world::scoring::interpreter::Inputs {
-        participant: u64::from(participant),
-        vehicle: None,
-        others: vec![],
-        participants: vec![],
-        road: None,
-        stats: None,
+    // Each session on the key the server starts it with: the human's on its
+    // persona (`scoring_inputs`), an opponent's on its participant id
+    // (`scoring::drift`); the score logic banks under that key.
+    let inputs = |key: u64| nfs_world::scoring::interpreter::Inputs {
         now: 0.,
         time_scale: 1.,
+        ..crate::net::players::scoring::idle_inputs(key, 0)
     };
+    let human = h.listener.persona;
     let ghost = h.race().logics[&Logic::Score];
     let (mut session, _) = scoring
-        .start_logic(which, &inputs(h.participant), &delays, true)
+        .start_logic(which, &inputs(human), &delays, true)
         .unwrap();
     session
-        .set_participant_properties(&[(result.clone(), scores.human)], &inputs(h.participant))
+        .set_participant_properties(&[(result.clone(), scores.human)], &inputs(human))
         .unwrap();
     h.listener.scoring_state.live.insert(
         h.participant,
@@ -748,11 +747,12 @@ pub(super) fn install_scores(
         .flat_map(|g| g.racers.members.iter().map(|m| m.ids.participant))
         .collect();
     for (member, &score) in members.iter().zip(&scores.opponents) {
+        let key = u64::from(*member);
         let (mut session, _) = scoring
-            .start_logic(which, &inputs(*member), &delays, false)
+            .start_logic(which, &inputs(key), &delays, false)
             .unwrap();
         session
-            .set_participant_properties(&[(result.clone(), score)], &inputs(*member))
+            .set_participant_properties(&[(result.clone(), score)], &inputs(key))
             .unwrap();
         h.listener.scoring_state.drift_ai.insert(
             *member,
@@ -764,6 +764,143 @@ pub(super) fn install_scores(
             },
         );
     }
+}
+
+/// Replace the human's installed score session with a fresh one started as
+/// the server starts it (`scoring_inputs`: keyed by the persona), with
+/// nothing put in its participant store: only driving banks a score in it.
+pub(super) fn unseeded_human(h: &mut Harness, scoring: &crate::scoring::Content) {
+    let persona = h.listener.persona;
+    let delays = nfs_world::scoring::delay::Sequence::new();
+    let entity = h
+        .listener
+        .scoring_state
+        .live
+        .get_mut(&h.participant)
+        .unwrap()
+        .entities
+        .iter_mut()
+        .find(|e| matches!(e.which, crate::scoring::Which::EventLogic(_)))
+        .unwrap();
+    let inputs = nfs_world::scoring::interpreter::Inputs {
+        now: 0.,
+        time_scale: 1.,
+        ..crate::net::players::scoring::idle_inputs(persona, 0)
+    };
+    entity.session = scoring
+        .start_logic(entity.which, &inputs, &delays, true)
+        .unwrap()
+        .0;
+    // Its startup zeroes the bank under that key.
+    let result = scoring.drift_result(entity.which).unwrap();
+    assert_eq!(
+        entity.session.participant_property(persona, result),
+        Some(0)
+    );
+}
+
+/// E1285 row 74752 (`scoring::hosted_tests::SLIDE`): a slide's speed (m/s)
+/// and slip angle (rad).
+pub(super) const BANKED_SLIDE: (f32, f32) = (10.973_022, 0.462_644_43);
+
+/// Drive a score session through real motion until it banks: 9 m/s for 10
+/// walks, the slide for `slide` walks, then straight on at the slide's speed
+/// until the score logic banks the chain into its `driftscoreresult` (30 Hz
+/// walks from `start` s, on the session's own key `key`). Returns the bank
+/// and the chain the slide reached. Nothing is written to the store by hand:
+/// the bank is what the session wrote under `key`.
+pub(super) fn bank_a_slide(
+    scoring: &crate::scoring::Content,
+    which: crate::scoring::Which,
+    session: &mut nfs_world::scoring::interpreter::Session,
+    key: u64,
+    car: u16,
+    start: f64,
+    slide: u32,
+) -> (i32, i32) {
+    bank_a_slide_with(
+        scoring,
+        which,
+        session,
+        key,
+        car,
+        start,
+        slide,
+        |_, _, _| {},
+    )
+}
+
+/// `bank_a_slide`, calling `before_tick` with the session, the walk's inputs
+/// and the walk's number before each walk (the server's per-tick imports).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn bank_a_slide_with(
+    scoring: &crate::scoring::Content,
+    which: crate::scoring::Which,
+    session: &mut nfs_world::scoring::interpreter::Session,
+    key: u64,
+    car: u16,
+    start: f64,
+    slide: u32,
+    mut before_tick: impl FnMut(
+        &mut nfs_world::scoring::interpreter::Session,
+        &nfs_world::scoring::interpreter::Inputs,
+        u32,
+    ),
+) -> (i32, i32) {
+    use nfs_world::scoring::interpreter::{Inputs, Vehicle};
+    let result = scoring.drift_result(which).unwrap().clone();
+    let inputs = |speed: f32, angle: f32, now: f64| {
+        let mut vehicle = Vehicle::from_motion(
+            u32::from(car),
+            &nfs_world::replication::vehicle::chassis::Motion {
+                identity: 0,
+                revision: 0,
+                position: [0., 0., 0.],
+                quaternion: [0., 0., 0., 1.],
+                velocity: [speed * angle.sin(), 0., speed * angle.cos()],
+                angular_velocity: [0., 0., 0.],
+            },
+        )
+        .unwrap();
+        vehicle.airborne = Some(false);
+        vehicle.state_3c230e35 = Some(false);
+        Inputs {
+            vehicle: Some(vehicle),
+            now,
+            time_scale: crate::scoring::TIME_SCALE,
+            ..crate::net::players::scoring::idle_inputs(key, 0)
+        }
+    };
+    let before = session.participant_property(key, &result).unwrap_or(0);
+    let chain = |session: &nfs_world::scoring::interpreter::Session| match scoring
+        .synced_value(which, session, 6)
+    {
+        Some(nfs_world::scoring::value::Value::Integer(chain)) => chain,
+        _ => 0,
+    };
+    let mut peak = 0;
+    let mut walk = 0u32;
+    let mut tick = |session: &mut nfs_world::scoring::interpreter::Session, speed, angle| {
+        let inputs = inputs(speed, angle, start + f64::from(walk) / 30.);
+        before_tick(session, &inputs, walk);
+        session.tick(1. / 30., &inputs).unwrap();
+        walk += 1;
+    };
+    for _ in 0..10 {
+        tick(session, 9., BANKED_SLIDE.1);
+    }
+    for _ in 0..slide {
+        tick(session, BANKED_SLIDE.0, BANKED_SLIDE.1);
+        peak = peak.max(chain(session));
+    }
+    for _ in 0..1_800 {
+        let bank = session.participant_property(key, &result).unwrap_or(0);
+        if bank > before && chain(session) == 0 {
+            return (bank, peak);
+        }
+        tick(session, BANKED_SLIDE.0, 0.);
+    }
+    panic!("no bank within 60 s of straight driving after the slide (chain {peak})");
 }
 
 /// Drive one prepared drift event from the start volume to its result
@@ -3026,6 +3163,7 @@ mod crew01;
 mod crew01_session;
 mod dragrace01_announce;
 mod dragrace01_session;
+mod drift_owner_keys;
 mod drift_trial_opponent_order;
 mod drift_trial_order;
 mod drift_trial_start_order;

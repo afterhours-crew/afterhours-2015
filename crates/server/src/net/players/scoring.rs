@@ -1357,7 +1357,11 @@ fn fail<E: std::fmt::Debug>(stage: &'static str) -> impl Fn(E) -> replication::E
     }
 }
 
-fn idle_inputs(persona: u64, now_ms: u64) -> Inputs {
+/// A session's inputs without a car. `persona` is the key every
+/// participant provider of the session resolves to, so the session writes
+/// its participant's properties under it: the human's persona
+/// (`scoring_inputs`), an opponent's own participant id (`drift`).
+pub(super) fn idle_inputs(persona: u64, now_ms: u64) -> Inputs {
     Inputs {
         participant: persona,
         vehicle: None,
@@ -2940,8 +2944,12 @@ impl PlayerListener {
                 let mut banks = BTreeMap::new();
                 for (&racer, ai) in &state.drift_ai {
                     if ai.owner == participant
-                        && let Some(bank) =
-                            super::events::drift_bank(content, ai.which, &ai.session, racer)
+                        && let Some(bank) = super::events::drift_bank(
+                            content,
+                            ai.which,
+                            &ai.session,
+                            u64::from(racer),
+                        )
                     {
                         banks.insert(racer, bank);
                     }
@@ -2972,17 +2980,18 @@ impl PlayerListener {
                     let imports = super::events::touge::touge_imports(
                         &entity.session,
                         participant,
+                        self.persona,
                         &bank,
                         road.as_ref(),
                         &banks,
                         remaining,
                     );
                     let mut outputs = Vec::with_capacity(imports.len());
-                    for (racer, values) in imports {
+                    for (key, values) in imports {
                         outputs.push(
                             entity
                                 .session
-                                .import_participant_values(u64::from(racer), &values, inputs)
+                                .import_participant_values(key, &values, inputs)
                                 .map_err(fail("touge standings import"))?,
                         );
                     }
@@ -3097,16 +3106,17 @@ impl PlayerListener {
             {
                 let road =
                     super::events::touge::road_property(content.program(ai.which)?.as_ref(), bank);
-                for (racer, values) in super::events::touge::touge_imports(
+                for (key, values) in super::events::touge::touge_imports(
                     &ai.session,
                     *participant,
+                    u64::from(*participant),
                     bank,
                     road.as_ref(),
                     &BTreeMap::new(),
                     remaining,
                 ) {
                     ai.session
-                        .import_participant_values(u64::from(racer), &values, inputs)
+                        .import_participant_values(key, &values, inputs)
                         .map_err(fail("touge opponent road import"))?;
                 }
             }

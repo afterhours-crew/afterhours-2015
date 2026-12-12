@@ -1156,14 +1156,15 @@ fn the_touge_score_logic_ranks_the_imported_banks_and_road_order() {
         let imports = crate::net::players::events::touge::touge_imports(
             session,
             human,
+            u64::from(human),
             &bank,
             Some(&road),
             banks,
             remaining,
         );
-        for (racer, list) in imports {
+        for (key, list) in imports {
             session
-                .import_participant_values(u64::from(racer), &list, &inputs)
+                .import_participant_values(key, &list, &inputs)
                 .unwrap();
         }
         watched
@@ -1204,12 +1205,327 @@ fn the_touge_score_logic_ranks_the_imported_banks_and_road_order() {
         crate::net::players::events::touge::touge_imports(
             &session,
             human,
+            u64::from(human),
             &bank,
             Some(&road),
             &banks,
             &remaining
         )
         .is_empty()
+    );
+}
+
+/// Touge 014 (narrative), four opponents: the driver banks a slide in its
+/// own score session (persona key, as the server starts it) while moving
+/// along the road, whose remaining distance the server's own per-walk import
+/// (`touge_imports`) puts in the session; the first opponent's host session
+/// (its participant key) holds a bank of 100,000. Nothing is put in the
+/// driver's store by hand. The touge's drift core scores only while its
+/// own racer's road position moves (`driftscorerouteenforcinglogicprefab`),
+/// so the driver's position must arrive under its session's key. The
+/// driver's line entry holds the driver's own bank, and the timer places the
+/// opponent first and the driver second with it (#409 r37: the driver's
+/// position arrived under the event participant, its chain never moved, and
+/// its bank was read there too, as 0).
+// Spec: EVT-TOU-001
+#[test]
+fn a_touge_holds_and_places_the_drivers_and_an_opponents_own_banks() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    // The first opponent's bank, in its own session under its own key.
+    const OPPONENT: i32 = 100_000;
+    let id = "gameplay/gamemodes/touge_014_nar";
+    let prepared = installed.prepare(&[id]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = Arc::new(
+        prepared
+            .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
+            .unwrap(),
+    );
+    let mut t = race_touge(
+        &world,
+        touge_content(&prepared, id),
+        scoring.clone(),
+        &DriftScores {
+            human: 0,
+            opponents: vec![OPPONENT, 0, 0, 0],
+        },
+    );
+    let (persona, human_id, car) = (t.h.listener.persona, t.h.participant, t.h.car);
+    let start = t.h.race().start.unwrap();
+    let first = t.members[0].0;
+    let racers: Vec<u16> = std::iter::once(human_id)
+        .chain(t.members.iter().map(|m| m.0))
+        .collect();
+    unseeded_human(&mut t.h, &scoring);
+    let entity =
+        t.h.listener
+            .scoring_state
+            .live
+            .get_mut(&human_id)
+            .unwrap()
+            .entities
+            .iter_mut()
+            .find(|e| matches!(e.which, crate::scoring::Which::EventLogic(_)))
+            .unwrap();
+    let which = entity.which;
+    let bank_property = scoring.drift_result(which).unwrap().clone();
+    let road_property = crate::net::players::events::touge::road_property(
+        scoring.program(which).unwrap().as_ref(),
+        &bank_property,
+    )
+    .unwrap();
+    // Every racer 2 km from the line; the racer whose session walks closes
+    // 0.4 m a walk (12 m/s). The server's import of each walk, on the
+    // session owner's key.
+    let imports = |own: u16, own_key: u64| {
+        let (bank_property, road_property, racers) = (&bank_property, &road_property, &racers);
+        move |session: &mut nfs_world::scoring::interpreter::Session,
+              inputs: &nfs_world::scoring::interpreter::Inputs,
+              walk: u32| {
+            let road: BTreeMap<u16, i32> = racers
+                .iter()
+                .map(|&r| (r, 2_000_000 - if r == own { 400 * walk as i32 } else { 0 }))
+                .collect();
+            for (key, values) in crate::net::players::events::touge::touge_imports(
+                session,
+                own,
+                own_key,
+                bank_property,
+                Some(road_property),
+                &BTreeMap::new(),
+                &road,
+            ) {
+                session
+                    .import_participant_values(key, &values, inputs)
+                    .unwrap();
+            }
+        }
+    };
+    let (human, _) = bank_a_slide_with(
+        &scoring,
+        which,
+        &mut entity.session,
+        persona,
+        car,
+        start,
+        40,
+        imports(human_id, persona),
+    );
+    assert_eq!(
+        entity
+            .session
+            .participant_property(u64::from(human_id), &bank_property),
+        None
+    );
+    assert!(human > 0 && OPPONENT > human, "{OPPONENT} > {human} > 0");
+    let ai = &t.h.listener.scoring_state.drift_ai[&first];
+    assert_eq!(
+        ai.session.participant_property(persona, &bank_property),
+        None,
+        "the opponent's session holds nothing under the driver's key"
+    );
+    let content = t.h.content.clone();
+    assert_eq!(
+        t.h.listener.event_drift_score(&content, human_id),
+        Some(human)
+    );
+    assert_eq!(
+        t.h.listener
+            .event_drift_opponent_scores(&content, human_id)
+            .get(&first),
+        Some(&OPPONENT)
+    );
+    t.cross_all(car);
+    assert_eq!(
+        t.h.race().holding.as_ref().unwrap().entered,
+        [(human_id, human)],
+        "the line entry holds the driver's bank"
+    );
+    t.run_out_timer();
+    let finish = t.h.race().finish.unwrap();
+    assert_eq!((finish.position, finish.score), (2, Some(human)));
+}
+
+/// Touge 014 (narrative) through the server's own scoring pass
+/// (`advance_scoring`, its `scoring_tick` touge imports): the pass starts
+/// the driver's score session (`scoring_inputs`) and the opponents' host
+/// sessions (`advance_drift_ai`) itself, on the world's delay order; the
+/// driver's car reports a slide at 30 Hz while the race grid's remaining
+/// distances fall (the driver's 0.4 m and every opponent's 0.3 m a walk).
+/// The first opponent's host session holds a bank of 100,000 under its own
+/// key (an opponent's own slide is not constructed here). The driver's
+/// persona, the driver's event participant and the opponents' participant
+/// ids are all different numbers, so a key can only be right on purpose.
+/// Each session's own racer goes in under the key its session writes under:
+/// the driver's road position under the persona (so its chain moves and
+/// banks), the opponent's own road row under its participant id in its host
+/// session; the opponent's bank is read under its participant id and
+/// reaches the driver's session there (#409 r37: review mutations of the
+/// three touge keys in `scoring_tick` went uncaught).
+// Spec: EVT-TOU-001
+#[test]
+fn the_scoring_pass_imports_and_banks_each_touge_racer_under_its_own_key() {
+    use nfs_world::replication::vehicle::chassis::Controls;
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    const OPPONENT: i32 = 100_000;
+    let id = "gameplay/gamemodes/touge_014_nar";
+    let prepared = installed.prepare(&[id]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = Arc::new(
+        prepared
+            .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
+            .unwrap(),
+    );
+    let mut t = race_touge(
+        &world,
+        touge_content(&prepared, id),
+        scoring.clone(),
+        &DriftScores {
+            human: 0,
+            opponents: vec![0; 4],
+        },
+    );
+    let (persona, human, car) = (t.h.listener.persona, t.h.participant, t.h.car);
+    // The pass starts every session itself: none installed by hand.
+    t.h.listener.scoring_state.live.remove(&human);
+    t.h.listener.scoring_state.drift_ai.clear();
+    // The scoring pass keeps the sessions of a participant presented in
+    // free roam (`desired_scoring`).
+    let mut lifecycle = PlayerListener::new(persona);
+    enter_free_roam(&mut lifecycle, human);
+    t.h.listener.participants = lifecycle.participants;
+    t.h.listener.free_roam_presented.insert(human);
+    let opponents: Vec<u16> = t.members.iter().map(|m| m.0).collect();
+    let first = opponents[0];
+    // No two keys coincide: persona, driver participant, every opponent.
+    let mut keys: Vec<u64> = [persona, u64::from(human)]
+        .into_iter()
+        .chain(opponents.iter().map(|&o| u64::from(o)))
+        .collect();
+    let count = keys.len();
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), count, "distinct keys: {keys:?}");
+    let which = scoring
+        .event_logic_kind(t.h.content.record_id())
+        .expect("touge score logic attached");
+    let bank = scoring.drift_result(which).unwrap().clone();
+    let road = crate::net::players::events::touge::road_property(
+        scoring.program(which).unwrap().as_ref(),
+        &bank,
+    )
+    .unwrap();
+    let host = HOST_SELECTOR as u8;
+    let remaining =
+        |racer: u16, walk: i32| 2_000_000 - walk * if racer == human { 400 } else { 300 };
+    let start = t.now;
+    let mut walk = 0i32;
+    let mut banked = 0;
+    // 9 m/s for 10 walks, the slide for 40, then straight on at the slide's
+    // speed until the score logic banks (60 s at most).
+    while walk < 10 + 40 + 1_800 {
+        let (speed, angle) = match walk {
+            0..10 => (9., BANKED_SLIDE.1),
+            10..50 => BANKED_SLIDE,
+            _ => (BANKED_SLIDE.0, 0.),
+        };
+        let now = start + (u64::try_from(walk).unwrap() * 1000).div_ceil(30);
+        let grid =
+            t.h.listener
+                .event_state
+                .entries
+                .get_mut(&human)
+                .unwrap()
+                .race
+                .as_mut()
+                .unwrap()
+                .ai
+                .as_mut()
+                .unwrap();
+        grid.remaining = std::iter::once(human)
+            .chain(opponents.iter().copied())
+            .map(|r| (r, remaining(r, walk)))
+            .collect();
+        let players = &mut t.h.listener.players;
+        let previous = players.vehicle_physics(host, persona, car).unwrap();
+        let mut motion = previous.decode([0.; 3]).unwrap();
+        motion.velocity = [speed * angle.sin(), 0., speed * angle.cos()];
+        motion.quaternion = [0., 0., 0., 1.];
+        motion.angular_velocity = [0.; 3];
+        let physics = motion.encode([0.; 3], &Controls::new(0).unwrap()).unwrap();
+        players
+            .set_vehicle_physics(host, persona, car, physics)
+            .unwrap();
+        players.record_pose(car, now).unwrap();
+        t.h.listener.scoring_state.reported.insert(car);
+        t.h.listener.advance_scoring(now).unwrap();
+        t.h.listener.outbound.entries.clear();
+        t.h.listener.outbound.sections.clear();
+        t.h.listener.outbound.rpcs.clear();
+        if walk == 30 {
+            // The opponent's bank, in the host session the pass started,
+            // under the key that session starts on; after that session's
+            // own startup has zeroed it (0.5 s after its start, walk 15).
+            let ai =
+                t.h.listener
+                    .scoring_state
+                    .drift_ai
+                    .get_mut(&first)
+                    .expect("the pass started the opponent's session");
+            let inputs = crate::net::players::scoring::idle_inputs(u64::from(first), now);
+            ai.session
+                .set_participant_properties(&[(bank.clone(), OPPONENT)], &inputs)
+                .unwrap();
+        }
+        walk += 1;
+        if walk > 50 {
+            banked = t.h.listener.event_drift_score(&t.h.content, human).unwrap();
+            if banked > 0 {
+                break;
+            }
+        }
+    }
+    let last = walk - 1;
+    let session = &t.h.listener.scoring_state.live[&human]
+        .entities
+        .iter()
+        .find(|e| e.which == which)
+        .expect("the pass started the driver's score session")
+        .session;
+    assert_eq!(
+        (
+            session.participant_property(persona, &road),
+            session.participant_property(u64::from(human), &road),
+        ),
+        (Some(remaining(human, last)), None),
+        "the driver's road position is imported under its persona"
+    );
+    assert!(banked > 0, "the driver banks its slide: {banked}");
+    let ai = &t.h.listener.scoring_state.drift_ai[&first].session;
+    assert_eq!(
+        ai.participant_property(u64::from(first), &bank),
+        Some(OPPONENT)
+    );
+    assert_eq!(
+        session.participant_property(u64::from(first), &bank),
+        Some(OPPONENT),
+        "the opponent's bank reaches the driver's session under its key"
+    );
+    assert_eq!(
+        (
+            ai.participant_property(u64::from(first), &road),
+            ai.participant_property(persona, &road),
+        ),
+        (Some(remaining(first, last)), None),
+        "the opponent's own road row is under its key in its host session"
     );
 }
 
@@ -1435,4 +1751,155 @@ fn a_touge_race_time_is_the_same_at_any_clock_reading() {
         }
     }
     assert!(cut_short > 0);
+}
+
+/// The route enforcement inside the touge score logic
+/// (driftscorerouteenforcinglogicprefab) starts its two ConditionalInt
+/// latches (#17, #18) at their authored ValueIfTrue 2147483647: the client
+/// binds them at 0 and its activation publishes the selected authored branch
+/// (0x1444eef40, 0x1444ef750 -> 0x1444f2370). Its CompareInt #14 ignores that
+/// change while the road position is still unread (0x1437a7720), so nothing
+/// latches the authored 0. On a forward run (remaining road distance falling,
+/// imported through the production touge_imports under the persona) neither
+/// replicated flag rises: SyncedBool #3 (drifting on the route) stays false
+/// while Bool #9/#10 hold and SyncedBool #7 (wrong way) never rises, as on the
+/// official host's finished forward runs (mro-easy 680, 6259, 1050;
+/// drift-prestige 1559: created false/false, no state update). The human
+/// still banks its slide.
+// Proposal: specs/proposals/touge-route-flags-stay-down-on-a-forward-run.md
+#[test]
+fn the_touge_route_flags_stay_down_on_a_forward_run() {
+    use nfs_world::scoring::{properties::Port, synced, value::Value};
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let id = "gameplay/gamemodes/touge_014_nar";
+    let prepared = installed.prepare(&[id]);
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = Arc::new(
+        prepared
+            .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
+            .unwrap(),
+    );
+    let mut t = race_touge(
+        &world,
+        touge_content(&prepared, id),
+        scoring.clone(),
+        &DriftScores {
+            human: 0,
+            opponents: vec![0, 0, 0, 0],
+        },
+    );
+    let (persona, human_id, car) = (t.h.listener.persona, t.h.participant, t.h.car);
+    let start = t.h.race().start.unwrap();
+    let racers: Vec<u16> = std::iter::once(human_id)
+        .chain(t.members.iter().map(|m| m.0))
+        .collect();
+    unseeded_human(&mut t.h, &scoring);
+    let entity =
+        t.h.listener
+            .scoring_state
+            .live
+            .get_mut(&human_id)
+            .unwrap()
+            .entities
+            .iter_mut()
+            .find(|e| matches!(e.which, crate::scoring::Which::EventLogic(_)))
+            .unwrap();
+    let which = entity.which;
+    let program = scoring.program(which).unwrap();
+    let find = |asset: &str, index: u32| {
+        program
+            .nodes
+            .iter()
+            .position(|n| n.identity.asset == asset && n.identity.index == index)
+            .unwrap() as u16
+    };
+    let (tl, re) = (
+        "gameplay/scoring/tougescorelogic",
+        "gameplay/scoring/driftscorerouteenforcinglogicprefab",
+    );
+    let value = nfs_world::scoring::nodes::FLOAT_VALUE;
+    let output = nfs_world::scoring::nodes::OUTPUT;
+    let read = |session: &nfs_world::scoring::interpreter::Session, node: u16, field: u32| {
+        session.read(Port { node, field }).unwrap()
+    };
+    for latch in [17, 18] {
+        assert_eq!(
+            read(&entity.session, find(re, latch), output),
+            Some(Value::Integer(i32::MAX)),
+            "ConditionalInt #{latch} starts at its authored ValueIfTrue"
+        );
+    }
+    let flags = [
+        (find(tl, 3), synced::OUT, false, "drifting on the route"),
+        (find(tl, 7), synced::OUT, false, "wrong way"),
+        (find(re, 9), value, true, "Bool #9"),
+        (find(re, 10), value, true, "Bool #10 (moving forward)"),
+    ];
+    let bank_property = scoring.drift_result(which).unwrap().clone();
+    let road_property =
+        crate::net::players::events::touge::road_property(program.as_ref(), &bank_property)
+            .unwrap();
+    let mut walks = 0;
+    let (bank_property, road_property, racers, flags) =
+        (&bank_property, &road_property, &racers, &flags);
+    let walks_seen = &mut walks;
+    let (human, _) = bank_a_slide_with(
+        &scoring,
+        which,
+        &mut entity.session,
+        persona,
+        car,
+        start,
+        40,
+        |session, inputs, walk| {
+            for (node, field, expected, name) in flags {
+                assert_eq!(
+                    session
+                        .read(Port {
+                            node: *node,
+                            field: *field
+                        })
+                        .unwrap(),
+                    Some(Value::Boolean(*expected)),
+                    "{name} at walk {walk}"
+                );
+            }
+            // The remaining road distance falls 400 mm a walk: forward.
+            let road: BTreeMap<u16, i32> = racers
+                .iter()
+                .map(|&r| {
+                    (
+                        r,
+                        if r == human_id {
+                            2_000_000 - 400 * walk as i32
+                        } else {
+                            2_000_000
+                        },
+                    )
+                })
+                .collect();
+            for (key, values) in crate::net::players::events::touge::touge_imports(
+                session,
+                human_id,
+                persona,
+                bank_property,
+                Some(road_property),
+                &BTreeMap::new(),
+                &road,
+            ) {
+                session
+                    .import_participant_values(key, &values, inputs)
+                    .unwrap();
+            }
+            *walks_seen = walk;
+        },
+    );
+    assert!(
+        walks > 60,
+        "the run outlasts the 2 s wrong-way delay: {walks}"
+    );
+    assert!(human > 0, "the human banks its slide: {human}");
 }
