@@ -29,6 +29,7 @@ pub fn recover(context: &Context, account_id: &str) -> Result<()> {
         ));
     }
     let _lock = Lock::acquire(&data)?;
+    super::save_data::finish_pending(&data)?;
     let database = data
         .join("artifacts")
         .join("account")

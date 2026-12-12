@@ -192,6 +192,18 @@ impl Envelope {
         )
     }
 
+    /// One local PNG resource in the SDK image collection.
+    pub fn avatar(kind: Kind, sender: &str, id: u64, image_id: &str, path: &str) -> Self {
+        let image = Element::new("Image")
+            .attribute("ImageId", image_id)
+            .attribute("Width", "256")
+            .attribute("Height", "256")
+            .attribute("ResourcePath", path);
+        let mut reply = Self::empty_collection(kind, sender, id, LocalCollection::Images);
+        reply.payload = reply.payload.child(image);
+        reply
+    }
+
     pub fn setting(kind: Kind, sender: &str, id: u64, value: &str) -> Self {
         Self::reply(
             kind,
@@ -261,9 +273,7 @@ impl Envelope {
         )
     }
 
-    /// The local SDK has no remote friends, blocked users, avatar images or
-    /// achievement catalog. Empty collections use the client's ordinary readers;
-    /// no external records or downloaded resources are fabricated.
+    /// Return the ordinary empty collection when the local SDK has no matching records.
     pub fn empty_collection(
         kind: Kind,
         sender: &str,

@@ -147,7 +147,7 @@ fn info<T: Record>() -> RecordInfo {
 }
 
 /// Every record, sorted by name.
-pub fn records() -> [RecordInfo; 21] {
+pub fn records() -> [RecordInfo; 22] {
     let mut all = [
         info::<api::ApiRecord>(),
         info::<api::ApiError>(),
@@ -159,6 +159,7 @@ pub fn records() -> [RecordInfo; 21] {
         info::<profile::Profile>(),
         info::<profile::Listing>(),
         info::<RecoverReport>(),
+        info::<crate::commands::save_data::Report>(),
         info::<Status>(),
         info::<sessions::SessionList>(),
         info::<sessions::file::SessionFileText>(),
@@ -397,10 +398,12 @@ pub enum Capability {
     /// `--mod-pack` on `serve` and `start`: the game started with a Frosty
     /// mod pack from the game's ModData folder.
     ModPacks,
+    /// Copy or delete the selected local career with `save-data`.
+    SaveData,
 }
 
 /// Capabilities of this build, in a fixed order.
-pub const CAPABILITIES: [Capability; 13] = [
+pub const CAPABILITIES: [Capability; 14] = [
     Capability::Profile,
     Capability::Sessions,
     Capability::Events,
@@ -414,6 +417,7 @@ pub const CAPABILITIES: [Capability; 13] = [
     Capability::StoryPreview,
     Capability::StoryRestart,
     Capability::ModPacks,
+    Capability::SaveData,
 ];
 
 /// Identity of the program the launcher library is running in.

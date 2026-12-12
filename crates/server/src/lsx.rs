@@ -11,7 +11,12 @@ use nfs_lsx::{
     message::Profile,
     session::{Config, Event, Launcher, Phase},
 };
-use std::{net::Ipv4Addr, time::Duration};
+use std::{
+    io::{Read, Seek, SeekFrom},
+    net::{IpAddr, Ipv4Addr},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -29,6 +34,44 @@ pub fn profile(identity: &nfs_services::authentication::Identity) -> Profile {
     }
 }
 
+/// The SDK opens ResourcePath on the game's own PC. Only a same-machine
+/// connection can use this file. Image IDs from requests never become paths.
+fn local_avatar(path: &Path) -> Option<String> {
+    let path_text = path.to_str()?;
+    if !path.is_absolute() || path_text.chars().any(char::is_control) {
+        return None;
+    }
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || !(57..=384 * 1024).contains(&meta.len()) {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut header = [0; 24];
+    file.read_exact(&mut header).ok()?;
+    let mut end = [0; 12];
+    file.seek(SeekFrom::End(-12)).ok()?;
+    file.read_exact(&mut end).ok()?;
+    (header == *b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x01\x00\x00\x00\x01\x00"
+        && end == *b"\0\0\0\0IEND\xae\x42\x60\x82")
+        .then(|| path_text.to_owned())
+}
+
+fn config_for_client(
+    profile: &Profile,
+    avatar: Option<&Path>,
+    local: IpAddr,
+    peer: IpAddr,
+) -> Config {
+    let mut config = Config::for_profile(profile.clone());
+    if (peer.is_loopback() || peer == local)
+        && let Some(path) = avatar.and_then(local_avatar)
+    {
+        config.profile.avatar_id = format!("user:{}", profile.user_id);
+        config.avatar_path = Some(path);
+    }
+    config
+}
+
 /// Listen for the game's launcher services on `listen` (`127.0.0.1` unless
 /// the operator chose another address).
 pub async fn bind(listen: Ipv4Addr, port: u16) -> Result<TcpListener, Failure> {
@@ -41,9 +84,19 @@ pub async fn serve(
     listener: TcpListener,
     profile: Profile,
     idle: Duration,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
 ) -> Result<(), Failure> {
-    let config = Config::for_profile(profile);
+    let avatar = std::env::var_os("AFTERHOURS_PLAYER_AVATAR").map(PathBuf::from);
+    serve_with_avatar(listener, profile, idle, shutdown, avatar).await
+}
+
+async fn serve_with_avatar(
+    listener: TcpListener,
+    profile: Profile,
+    idle: Duration,
+    mut shutdown: watch::Receiver<bool>,
+    avatar: Option<PathBuf>,
+) -> Result<(), Failure> {
     let mut tasks = JoinSet::new();
     let mut next_connection = 1u32;
     let local = listener.local_addr().map_err(|_| Failure::Io)?.ip();
@@ -66,7 +119,7 @@ pub async fn serve(
                     Ok(value) => value,
                     Err(error) => break Err(error),
                 };
-                let config = config.clone();
+                let config = config_for_client(&profile, avatar.as_deref(), local, peer.ip());
                 let number = next_connection;
                 next_connection = next_connection.wrapping_add(1);
                 tasks.spawn(async move { connection(stream, config, entropy, idle, number).await; });
@@ -335,6 +388,72 @@ mod tests {
         );
         assert!(TcpListener::bind(address).await.is_ok());
     }
+    // Spec: LCH-AVT-001
+    // Spec: LCH-AVT-002
+    #[tokio::test]
+    async fn local_driver_can_open_the_returned_picture_and_reconnect_after_removal() {
+        let png = include_bytes!("../tests/fixtures/driver-avatar.png");
+        let path =
+            std::env::temp_dir().join(format!("afterhours-picture & {}.png", std::process::id()));
+        std::fs::write(&path, png).unwrap();
+        let profile = Profile {
+            user_id: 202,
+            persona_id: 101,
+            persona: "Driver".into(),
+            avatar_id: String::new(),
+        };
+        let host = IpAddr::from([192, 0, 2, 1]);
+        let remote = config_for_client(&profile, Some(&path), host, IpAddr::from([192, 0, 2, 2]));
+        assert!(remote.avatar_path.is_none() && remote.profile.avatar_id.is_empty());
+
+        let listener = bind(Ipv4Addr::LOCALHOST, 0).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, shutdown) = watch::channel(false);
+        let server = tokio::spawn(serve_with_avatar(
+            listener,
+            profile,
+            Duration::from_secs(2),
+            shutdown,
+            Some(path.clone()),
+        ));
+        let (mut client, cipher) = connect(address).await;
+        let get_profile = || Element::new("GetProfile").attribute("index", "0");
+        let image = |id| {
+            Element::new("QueryImage")
+                .attribute("ImageId", id)
+                .attribute("Width", "64")
+                .attribute("Height", "64")
+        };
+        let player = request(&mut client, &cipher, get_profile(), 2).await;
+        let id = player.payload.attr("AvatarId").unwrap();
+        assert_eq!(id, "user:202");
+        let reply = request(&mut client, &cipher, image(id), 3).await;
+        assert_eq!(reply.payload.name, "QueryImageResponse");
+        assert_eq!(reply.payload.attr("Result"), Some("0"));
+        let resource = reply.payload.first("Image").unwrap();
+        assert_eq!(resource.attr("ImageId"), Some(id));
+        assert_eq!(resource.attr("Width"), Some("256"));
+        assert_eq!(resource.attr("Height"), Some("256"));
+        assert_eq!(resource.attr("ResourcePath"), path.to_str());
+        assert_eq!(
+            std::fs::read(resource.attr("ResourcePath").unwrap()).unwrap(),
+            png
+        );
+        let other = request(&mut client, &cipher, image("user:203"), 4).await;
+        assert!(other.payload.children.is_empty());
+
+        std::fs::write(&path, &png[..24]).unwrap();
+        assert!(local_avatar(&path).is_none());
+        std::fs::remove_file(&path).unwrap();
+        let (mut client, cipher) = connect(address).await;
+        let player = request(&mut client, &cipher, get_profile(), 2).await;
+        assert_eq!(player.payload.attr("AvatarId"), Some(""));
+        let reply = request(&mut client, &cipher, image(id), 3).await;
+        assert!(reply.payload.children.is_empty());
+        stop.send(true).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
     #[tokio::test]
     async fn connection_limit_rejects_excess_clients_and_recovers_closed_slots() {
         let listener = bind(Ipv4Addr::LOCALHOST, 0).await.unwrap();

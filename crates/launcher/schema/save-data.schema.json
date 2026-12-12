@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "properties": {
+    "account_id": {
+      "type": "string"
+    },
+    "copy": {
+      "description": "The standalone copy, or null after deletion.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "const": 1,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "account_id",
+    "copy"
+  ],
+  "title": "Report",
+  "type": "object"
+}

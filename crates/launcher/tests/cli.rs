@@ -197,7 +197,8 @@ fn version_reports_records_and_capabilities_and_schema_prints_each_one() {
             "story",
             "story-preview",
             "story-restart",
-            "mod-packs"
+            "mod-packs",
+            "save-data"
         ])
     );
     assert_eq!(report["os"], std::env::consts::OS);
@@ -532,6 +533,92 @@ fn save_driver(data: &std::path::Path, byte: u8, name: &str) -> PathBuf {
     )
     .unwrap();
     accounts.join(format!("{id}.sqlite"))
+}
+
+// Spec: LCH-SAV-001
+// Spec: LCH-SAV-002
+#[test]
+fn save_data_copies_one_driver_and_deletes_only_the_confirmed_active_career() {
+    let data = scratch("manage-career");
+    let exports = scratch("career-copies");
+    let other = save_driver(&data, 0x11, "Other");
+    let active = save_driver(&data, 0x22, "Main");
+    let id = "22".repeat(16);
+    let manage = |account: &str, operation: &[&str]| {
+        bin()
+            .arg("--data-dir")
+            .arg(&data)
+            .args(["--json", "save-data", "--account-id", account])
+            .args(operation)
+            .output()
+            .unwrap()
+    };
+    assert!(!manage(&"11".repeat(16), &["--delete"]).status.success());
+    assert!(!manage(&id, &[]).status.success());
+    assert!(
+        !manage(&id, &["--copy-to", exports.to_str().unwrap(), "--delete"])
+            .status
+            .success()
+    );
+    assert!(
+        !manage(
+            &id,
+            &["--copy-to", active.parent().unwrap().to_str().unwrap()]
+        )
+        .status
+        .success()
+    );
+    assert!(active.is_file() && other.is_file());
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data.join("launcher.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    assert!(!manage(&id, &["--delete"]).status.success());
+    drop(lock);
+    let copy = json(&manage(&id, &["--copy-to", exports.to_str().unwrap()]));
+    let copy = copy["copy"].as_str().unwrap();
+    assert_ne!(
+        copy,
+        json(&manage(&id, &["--copy-to", exports.to_str().unwrap()]))["copy"]
+            .as_str()
+            .unwrap()
+    );
+    assert_eq!(
+        json(&manage(&id, &["--delete"]))["copy"],
+        serde_json::Value::Null
+    );
+    assert!(!active.exists() && other.is_file());
+    let read = |dir| json(&run(&["--data-dir", dir, "--json", "profile"]));
+    assert_eq!(
+        read(data.to_str().unwrap())["identity"]["display_name"],
+        "Other"
+    );
+    let saved = read(copy);
+    assert_eq!(saved["account_id"], id);
+    assert_eq!(saved["save"]["generation"], 1);
+    assert_eq!(saved["identity"]["display_name"], "Main");
+    assert!(
+        !std::path::Path::new(copy)
+            .join("artifacts/account")
+            .join(other.file_name().unwrap())
+            .exists()
+    );
+    // Simulate process exit immediately after the atomic deletion intent.
+    std::fs::rename(
+        data.join("account.json"),
+        data.join("pending-save-deletion.json"),
+    )
+    .unwrap();
+    json(&manage(&"11".repeat(16), &["--delete"]));
+    assert!(!other.exists() && !data.join("artifacts/account").exists());
+    assert!(!data.join("pending-save-deletion.json").exists());
+    assert_eq!(read(copy)["identity"]["display_name"], "Main");
+    std::fs::remove_dir_all(data).unwrap();
+    std::fs::remove_dir_all(exports).unwrap();
 }
 
 /// A stand-in `nfs-server`: answers `prepare-local` and `create-account`
