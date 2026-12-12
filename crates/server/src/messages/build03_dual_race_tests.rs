@@ -497,7 +497,8 @@ pub(crate) fn installed_build03_completion_fork_reads_936_and_its_badresult() {
 /// `missionchapters/build03` imports 446 or 936 besides the message
 /// catalogs (`gameplay/messages/genesismessages`,
 /// `gameplay_networkregistry_win32`); no Build 01 graph sends 446. The
-/// session's assembled content agrees: 446 is a member of this fork's
+/// start's assembled content (`installed`; the out-driving senders are
+/// added later and are not scanned) agrees: 446 is a member of this fork's
 /// group and of no other sender, threshold, restrictor, counter, reminder,
 /// latch, won-feedback or result fork. So 446 can only be held because
 /// this fork already chose it (restrictor: one member, never two), and a
@@ -518,10 +519,22 @@ pub(crate) fn installed_badresult_446_is_sent_only_by_the_build03_completion_for
         panic!("{:?}", chapters.counters)
     };
     let below = fork.below;
-    let content = Content::prepare(&mut index)
-        .unwrap()
-        .with_chapters(chapters.clone())
-        .unwrap();
+    // The content the server's start assembles (`assembly::installed`), so
+    // every sender plan the scan below reads is filled in (review post309b:
+    // `Content::prepare` alone leaves all of them empty and the scan vacuous).
+    // The out-driving senders are added later by the start and stay empty here.
+    let content = installed(&mut index).unwrap();
+    assert_eq!(content.chapters, chapters);
+    assert!(
+        !content.active.is_empty()
+            && !content.power.is_empty()
+            && !content.result.is_empty()
+            && content.unlocks.is_some()
+            && !content.reminders.is_empty()
+            && !content.result_latches.is_empty()
+            && !content.won_feedback.is_empty()
+            && !content.result_forks.is_empty()
+    );
     assert_eq!(content.catalog.by_hash(below).unwrap().flat, 446);
     // Every decimal number in a Debug rendering, as whole tokens.
     let names = |text: String| -> Vec<u32> {
@@ -544,7 +557,17 @@ pub(crate) fn installed_badresult_446_is_sent_only_by_the_build03_completion_for
             &content.result_forks,
         )
     );
-    assert!(!names(others).contains(&below), "446 has another sender");
+    let others = names(others);
+    // Control: the scan reads the hashes of the other plans (an active
+    // invitation and a won-feedback member are found by the same scan).
+    assert!(others.contains(&content.active[0].hash));
+    assert!(
+        format!("{:?}", content.won_feedback[0])
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|t| t.parse::<u32>().ok())
+            .any(|n| content.catalog.by_hash(n).is_some() && others.contains(&n))
+    );
+    assert!(!others.contains(&below), "446 has another sender");
     let mut chapter_lists = content.chapters.clone();
     let own = chapter_lists
         .counters
