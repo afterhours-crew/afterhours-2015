@@ -1,0 +1,529 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Installed police and pursuit rules extracted from the game's Frostbite
+//! assets (`gameplay/cops/copslogic`, `gameplay/cops/gamemodes/escapegamemode`,
+//! `gameplay/cops/gamemodes/escapegamemodestateprefab`, and `Levels/Genesis01/Cops`).
+//! Runtime pursuit simulation, fine persistence and AI lifecycle belong to
+//! `nfs-world`, `nfs-services` and `nfs-server`.
+use crate::{Error, assets::AssetIndex};
+use nfs_frostbite::ebx::{Object, Value};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+pub const FORMAT: &str = "nfs-police-content";
+pub const VERSION: u64 = 1;
+pub const MAX_FINE_DESCRIPTORS: usize = 64;
+pub const MAX_HEAT_LEVELS: usize = 32;
+pub const MAX_OUTLAW_CAPS: usize = 16;
+pub const MAX_CONTENT_BYTES: u64 = 4 << 20;
+
+const COPS_LOGIC: &str = "gameplay/cops/copslogic";
+const ESCAPE_GAME_MODE: &str = "gameplay/cops/gamemodes/escapegamemode";
+const ESCAPE_STATE_PREFAB: &str = "gameplay/cops/gamemodes/escapegamemodestateprefab";
+const COPS_SUBLEVEL: &str = "Levels/Genesis01/Cops";
+
+fn bad(message: &str) -> Error {
+    Error::Content(format!("police: {message}"))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum FineLimiter {
+    None,
+    Timer,
+    OncePerChase,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FineDescriptor {
+    pub action: u32,
+    pub name: String,
+    pub amount: u32,
+    pub limiter: FineLimiter,
+    pub limit_time: f32,
+    pub is_pursuit_trigger: bool,
+    pub is_no_surrender: bool,
+    pub no_siren_blip: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HeatLevelDef {
+    pub cop_limit: u8,
+    pub allow_ram_maneuvers: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EscapeRules {
+    pub bust_time: f32,
+    pub bust_escape_time: f32,
+    pub bust_min_target_speed: f32,
+    pub bust_max_target_speed: f32,
+    pub busting_multiple_cop_bonus: f32,
+    pub bust_target_begin_max_range: f32,
+    pub bust_target_end_min_range: f32,
+    pub cooldown_dist_threshold: f32,
+    pub time_hidden_until_cooldown: f32,
+    pub time_before_cooldown_allowed: f32,
+    pub surrender_start_speed_mph: f32,
+    pub surrender_end_speed_mph: f32,
+    pub min_surrender_prompt_time: f32,
+    pub surrender_allowed_time_total: f32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Endpoints {
+    pub cops_scene_key: u32,
+    pub pursuit_manager: usize,
+    pub illegal_activity_tracker: usize,
+    pub cop_dispatch_manager: usize,
+    pub cop_spawn_patrol: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Content {
+    pub format: String,
+    pub version: u64,
+    pub build_sha256: String,
+    pub endpoints: Endpoints,
+    pub fine_descriptors: Vec<FineDescriptor>,
+    pub excessive_speeding_extra_fine: u32,
+    pub fine_remember_time: f32,
+    pub cop_hit_remember_time: f32,
+    pub periodic_fine_time: f32,
+    pub heat_levels: Vec<u32>,
+    pub rep_per_heat: Vec<u32>,
+    pub visual_heat_per_heat: Vec<u8>,
+    pub near_cop_radius: f32,
+    pub near_cop_fine_influence: f32,
+    pub far_cop_radius: f32,
+    pub far_cop_fine_influence: f32,
+    pub surrender_heat_level_threshold: u8,
+    pub heat_level_defs: Vec<HeatLevelDef>,
+    pub max_heat_per_outlaw_thread_unlocked: Vec<u8>,
+    pub escape: EscapeRules,
+}
+
+impl Content {
+    pub fn load(path: &Path) -> Result<Self, Error> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?
+            .take(MAX_CONTENT_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_CONTENT_BYTES {
+            return Err(bad("content byte bound"));
+        }
+        let parsed: Self = serde_json::from_slice(&bytes).map_err(|_| bad("JSON"))?;
+        parsed.validate()?;
+        Ok(parsed)
+    }
+
+    pub fn to_json(&self) -> Result<serde_json::Value, Error> {
+        self.validate()?;
+        serde_json::to_value(self).map_err(|_| bad("serialize"))
+    }
+
+    pub fn from_json(v: &serde_json::Value) -> Result<Self, Error> {
+        let parsed: Self = serde_json::from_value(v.clone()).map_err(|_| bad("JSON"))?;
+        parsed.validate()?;
+        Ok(parsed)
+    }
+
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.format != FORMAT || self.version != VERSION {
+            return Err(bad("format or version"));
+        }
+        if self.build_sha256.len() != 64
+            || !self.build_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(bad("build_sha256"));
+        }
+        if self.endpoints.cops_scene_key == 0 {
+            return Err(bad("cops_scene_key"));
+        }
+        if self.fine_descriptors.is_empty() || self.fine_descriptors.len() > MAX_FINE_DESCRIPTORS {
+            return Err(bad("fine_descriptors bound"));
+        }
+        for d in &self.fine_descriptors {
+            if d.name.is_empty()
+                || d.name.len() > 128
+                || !d.limit_time.is_finite()
+                || d.limit_time < 0.0
+            {
+                return Err(bad("fine descriptor field"));
+            }
+        }
+        let n = self.heat_levels.len();
+        if n == 0
+            || n > MAX_HEAT_LEVELS
+            || self.rep_per_heat.len() != n
+            || self.visual_heat_per_heat.len() != n
+        {
+            return Err(bad("heat tables length"));
+        }
+        if self.heat_level_defs.is_empty() || self.heat_level_defs.len() > MAX_HEAT_LEVELS {
+            return Err(bad("heat_level_defs bound"));
+        }
+        if self.max_heat_per_outlaw_thread_unlocked.is_empty()
+            || self.max_heat_per_outlaw_thread_unlocked.len() > MAX_OUTLAW_CAPS
+        {
+            return Err(bad("max_heat_per_outlaw_thread_unlocked bound"));
+        }
+        for f in [
+            self.fine_remember_time,
+            self.cop_hit_remember_time,
+            self.periodic_fine_time,
+            self.near_cop_radius,
+            self.near_cop_fine_influence,
+            self.far_cop_radius,
+            self.far_cop_fine_influence,
+            self.escape.bust_time,
+            self.escape.bust_escape_time,
+            self.escape.bust_min_target_speed,
+            self.escape.bust_max_target_speed,
+            self.escape.busting_multiple_cop_bonus,
+            self.escape.bust_target_begin_max_range,
+            self.escape.bust_target_end_min_range,
+            self.escape.cooldown_dist_threshold,
+            self.escape.time_hidden_until_cooldown,
+            self.escape.time_before_cooldown_allowed,
+            self.escape.surrender_start_speed_mph,
+            self.escape.surrender_end_speed_mph,
+            self.escape.min_surrender_prompt_time,
+            self.escape.surrender_allowed_time_total,
+        ] {
+            if !f.is_finite() || f < 0.0 {
+                return Err(bad("negative or non-finite float"));
+            }
+        }
+        if self.periodic_fine_time <= 0.0
+            || self.escape.bust_time <= 0.0
+            || self.escape.bust_escape_time <= 0.0
+            || self.escape.cooldown_dist_threshold <= 0.0
+        {
+            return Err(bad("non-positive required timer or distance"));
+        }
+        Ok(())
+    }
+}
+
+fn find_object<'a>(objects: &'a [Object], class: &str) -> Result<&'a Object, Error> {
+    objects
+        .iter()
+        .find(|o| o.class == class)
+        .ok_or_else(|| bad(&format!("missing {class}")))
+}
+
+fn f32_field(object: &Object, name: &str) -> Result<f32, Error> {
+    match object.fields.get(name) {
+        Some(Value::Float32(v)) if v.is_finite() && *v >= 0.0 => Ok(*v),
+        _ => Err(bad(&format!("float field {name}"))),
+    }
+}
+
+fn u32_from_i32_field(object: &Object, name: &str) -> Result<u32, Error> {
+    match object.fields.get(name) {
+        Some(Value::Int32(v)) if *v >= 0 => Ok(*v as u32),
+        Some(Value::UInt32(v)) => Ok(*v),
+        _ => Err(bad(&format!("int field {name}"))),
+    }
+}
+
+fn u8_from_i32_field(object: &Object, name: &str) -> Result<u8, Error> {
+    let v = u32_from_i32_field(object, name)?;
+    u8::try_from(v).map_err(|_| bad(&format!("u8 bound {name}")))
+}
+
+fn i32_array(object: &Object, name: &str) -> Result<Vec<u32>, Error> {
+    let Some(Value::Array(items)) = object.fields.get(name) else {
+        return Err(bad(&format!("array field {name}")));
+    };
+    items
+        .iter()
+        .map(|v| match v {
+            Value::Int32(n) if *n >= 0 => Ok(*n as u32),
+            Value::UInt32(n) => Ok(*n),
+            _ => Err(bad(&format!("array element in {name}"))),
+        })
+        .collect()
+}
+
+fn extract_fine_descriptors(tracker: &Object) -> Result<Vec<FineDescriptor>, Error> {
+    let Some(Value::Array(items)) = tracker.fields.get("FineDescriptors") else {
+        return Err(bad("missing FineDescriptors"));
+    };
+    if items.is_empty() || items.len() > MAX_FINE_DESCRIPTORS {
+        return Err(bad("FineDescriptors bound"));
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::Struct(fields) = item else {
+            return Err(bad("FineDescriptor struct"));
+        };
+        let (action, name) = match fields.get("Action") {
+            Some(Value::Enum { value, name }) if *value >= 0 => (
+                *value as u32,
+                name.clone().unwrap_or_else(|| format!("FA_{value}")),
+            ),
+            _ => return Err(bad("FineDescriptor.Action")),
+        };
+        let amount = match fields.get("Amount") {
+            Some(Value::Int32(v)) if *v >= 0 => *v as u32,
+            _ => return Err(bad("FineDescriptor.Amount")),
+        };
+        let limiter = match fields.get("Limiter") {
+            Some(Value::Enum { value: 0, .. }) => FineLimiter::None,
+            Some(Value::Enum { value: 1, .. }) => FineLimiter::Timer,
+            Some(Value::Enum { value: 2, .. }) => FineLimiter::OncePerChase,
+            _ => return Err(bad("FineDescriptor.Limiter")),
+        };
+        let limit_time = match fields.get("LimitTime") {
+            Some(Value::Float32(v)) if v.is_finite() && *v >= 0.0 => *v,
+            _ => return Err(bad("FineDescriptor.LimitTime")),
+        };
+        let bool_field = |k: &str| match fields.get(k) {
+            Some(Value::Bool(b)) => Ok(*b),
+            _ => Err(bad(&format!("FineDescriptor.{k}"))),
+        };
+        out.push(FineDescriptor {
+            action,
+            name,
+            amount,
+            limiter,
+            limit_time,
+            is_pursuit_trigger: bool_field("IsPursuitTrigger")?,
+            is_no_surrender: bool_field("IsNoSurrender")?,
+            no_siren_blip: bool_field("NoSirenBlip")?,
+        });
+    }
+    Ok(out)
+}
+
+fn extract_heat_level_defs(escalation: &Object) -> Result<Vec<HeatLevelDef>, Error> {
+    let Some(Value::Array(items)) = escalation.fields.get("HeatLevelDefs") else {
+        return Err(bad("missing HeatLevelDefs"));
+    };
+    if items.is_empty() || items.len() > MAX_HEAT_LEVELS {
+        return Err(bad("HeatLevelDefs bound"));
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::Struct(fields) = item else {
+            return Err(bad("HeatLevelDef struct"));
+        };
+        let cop_limit = match fields.get("CopLimit") {
+            Some(Value::Int32(v)) if *v >= 0 && *v <= i32::from(u8::MAX) => *v as u8,
+            _ => return Err(bad("HeatLevelDef.CopLimit")),
+        };
+        let allow_ram_maneuvers = match fields.get("AllowRamManeuvers") {
+            Some(Value::Bool(b)) => *b,
+            _ => return Err(bad("HeatLevelDef.AllowRamManeuvers")),
+        };
+        out.push(HeatLevelDef {
+            cop_limit,
+            allow_ram_maneuvers,
+        });
+    }
+    Ok(out)
+}
+
+/// Extract authored police and pursuit configuration from an opened installation.
+pub fn extract(index: &mut AssetIndex) -> Result<Content, Error> {
+    let build_sha256 = index.identity.executable_sha256.clone();
+
+    let cops_bindings = index.scene_bindings(COPS_SUBLEVEL)?;
+    let find_ser = |class: &str| {
+        cops_bindings
+            .iter()
+            .find(|b| b.class == class)
+            .map(|b| b.serializer)
+            .ok_or_else(|| bad(&format!("missing {class} in {COPS_SUBLEVEL}")))
+    };
+    let endpoints = Endpoints {
+        cops_scene_key: crate::assets::scene_key(COPS_SUBLEVEL),
+        pursuit_manager: find_ser("PursuitManagerEntityData")?,
+        illegal_activity_tracker: find_ser("IllegalActivityTrackerEntityData")?,
+        cop_dispatch_manager: find_ser("CopDispatchManagerEntityData")?,
+        cop_spawn_patrol: find_ser("CopSpawnPatrolEntityData")?,
+    };
+
+    let cops_objs = index.assets.objects(COPS_LOGIC)?.to_vec();
+    let tracker = find_object(&cops_objs, "IllegalActivityTrackerEntityData")?;
+    let heat_mgr = find_object(&cops_objs, "PursuitHeatManagerEntityData")?;
+
+    let fine_descriptors = extract_fine_descriptors(tracker)?;
+    let excessive_speeding_extra_fine = u32_from_i32_field(tracker, "ExcessiveSpeedingExtraFine")?;
+    let fine_remember_time = f32_field(tracker, "FineRememberTime")?;
+    let cop_hit_remember_time = f32_field(tracker, "CopHitRememberTime")?;
+    let max_heat_per_outlaw_thread_unlocked =
+        i32_array(heat_mgr, "MaxHeatPerOutlawThreadUnlocked")?
+            .into_iter()
+            .map(|v| u8::try_from(v).map_err(|_| bad("outlaw heat cap u8")))
+            .collect::<Result<Vec<_>, _>>()?;
+
+    let gm_objs = index.assets.objects(ESCAPE_GAME_MODE)?.to_vec();
+    let fine_tracker = find_object(&gm_objs, "CopFineTrackerEntityData")?;
+    let heat_escalation = find_object(&gm_objs, "HeatEscalationEntityData")?;
+
+    let periodic_fine_time = f32_field(fine_tracker, "PeriodicFineTime")?;
+    let heat_levels = i32_array(fine_tracker, "HeatLevels")?;
+    let rep_per_heat = i32_array(fine_tracker, "RepPerHeat")?;
+    let visual_heat_per_heat = i32_array(fine_tracker, "VisualHeatPerHeat")?
+        .into_iter()
+        .map(|v| u8::try_from(v).map_err(|_| bad("visual heat u8")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let near_cop_radius = f32_field(fine_tracker, "NearCopRadius")?;
+    let near_cop_fine_influence = f32_field(fine_tracker, "NearCopFineInfluence")?;
+    let far_cop_radius = f32_field(fine_tracker, "FarCopRadius")?;
+    let far_cop_fine_influence = f32_field(fine_tracker, "FarCopFineInfluence")?;
+
+    let surrender_heat_level_threshold =
+        u8_from_i32_field(heat_escalation, "SurrenderHeatLevelThreshold")?;
+    let heat_level_defs = extract_heat_level_defs(heat_escalation)?;
+
+    let state_objs = index.assets.objects(ESCAPE_STATE_PREFAB)?.to_vec();
+    let escape_state = find_object(&state_objs, "EscapeGameModeStateEntityData")?;
+    let escape = EscapeRules {
+        bust_time: f32_field(escape_state, "BustTime")?,
+        bust_escape_time: f32_field(escape_state, "BustEscapeTime")?,
+        bust_min_target_speed: f32_field(escape_state, "BustMinTargetSpeed")?,
+        bust_max_target_speed: f32_field(escape_state, "BustMaxTargetSpeed")?,
+        busting_multiple_cop_bonus: f32_field(escape_state, "BustingMultipleCopBonus")?,
+        bust_target_begin_max_range: f32_field(escape_state, "BustTargetBeginMaxRange")?,
+        bust_target_end_min_range: f32_field(escape_state, "BustTargetEndMinRange")?,
+        cooldown_dist_threshold: f32_field(escape_state, "CooldownDistThreshold")?,
+        time_hidden_until_cooldown: f32_field(escape_state, "TimeHiddenUntilCooldown")?,
+        time_before_cooldown_allowed: f32_field(escape_state, "TimeBeforeCooldownAllowed")?,
+        surrender_start_speed_mph: f32_field(escape_state, "SurrenderStartSpeedMph")?,
+        surrender_end_speed_mph: f32_field(escape_state, "SurrenderEndSpeedMph")?,
+        min_surrender_prompt_time: f32_field(escape_state, "MinSurrenderPromptTime")?,
+        surrender_allowed_time_total: f32_field(escape_state, "SurrenderAllowedTimeTotal")?,
+    };
+
+    let content = Content {
+        format: FORMAT.into(),
+        version: VERSION,
+        build_sha256,
+        endpoints,
+        fine_descriptors,
+        excessive_speeding_extra_fine,
+        fine_remember_time,
+        cop_hit_remember_time,
+        periodic_fine_time,
+        heat_levels,
+        rep_per_heat,
+        visual_heat_per_heat,
+        near_cop_radius,
+        near_cop_fine_influence,
+        far_cop_radius,
+        far_cop_fine_influence,
+        surrender_heat_level_threshold,
+        heat_level_defs,
+        max_heat_per_outlaw_thread_unlocked,
+        escape,
+    };
+    content.validate()?;
+    Ok(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_content() -> Content {
+        Content {
+            format: FORMAT.into(),
+            version: VERSION,
+            build_sha256: "a".repeat(64),
+            endpoints: Endpoints {
+                cops_scene_key: 0x71d2_b58e,
+                pursuit_manager: 1,
+                illegal_activity_tracker: 5,
+                cop_dispatch_manager: 12,
+                cop_spawn_patrol: 15,
+            },
+            fine_descriptors: vec![
+                FineDescriptor {
+                    action: 4,
+                    name: "FA_CopSmash".into(),
+                    amount: 150,
+                    limiter: FineLimiter::Timer,
+                    limit_time: 5.0,
+                    is_pursuit_trigger: true,
+                    is_no_surrender: false,
+                    no_siren_blip: false,
+                },
+                FineDescriptor {
+                    action: 9,
+                    name: "FA_Speeding".into(),
+                    amount: 50,
+                    limiter: FineLimiter::None,
+                    limit_time: 0.0,
+                    is_pursuit_trigger: true,
+                    is_no_surrender: false,
+                    no_siren_blip: false,
+                },
+            ],
+            excessive_speeding_extra_fine: 20,
+            fine_remember_time: 3.0,
+            cop_hit_remember_time: 3.0,
+            periodic_fine_time: 5.0,
+            heat_levels: vec![100, 500, 1500, 3000],
+            rep_per_heat: vec![0, 100, 1000, 2500],
+            visual_heat_per_heat: vec![1, 1, 1, 2],
+            near_cop_radius: 15.0,
+            near_cop_fine_influence: 0.25,
+            far_cop_radius: 30.0,
+            far_cop_fine_influence: 0.1,
+            surrender_heat_level_threshold: 1,
+            heat_level_defs: vec![
+                HeatLevelDef {
+                    cop_limit: 1,
+                    allow_ram_maneuvers: false,
+                },
+                HeatLevelDef {
+                    cop_limit: 2,
+                    allow_ram_maneuvers: false,
+                },
+            ],
+            max_heat_per_outlaw_thread_unlocked: vec![4, 8, 8, 15, 15, 15],
+            escape: EscapeRules {
+                bust_time: 4.0,
+                bust_escape_time: 2.0,
+                bust_min_target_speed: 10.0,
+                bust_max_target_speed: 20.0,
+                busting_multiple_cop_bonus: 0.2,
+                bust_target_begin_max_range: 15.0,
+                bust_target_end_min_range: 20.0,
+                cooldown_dist_threshold: 250.0,
+                time_hidden_until_cooldown: 4.0,
+                time_before_cooldown_allowed: 5.0,
+                surrender_start_speed_mph: 20.0,
+                surrender_end_speed_mph: 30.0,
+                min_surrender_prompt_time: 4.0,
+                surrender_allowed_time_total: 30.0,
+            },
+        }
+    }
+
+    #[test]
+    fn json_round_trip_and_bounds_validation() {
+        let content = sample_content();
+        let json = content.to_json().unwrap();
+        let decoded = Content::from_json(&json).unwrap();
+        assert_eq!(decoded, content);
+
+        let mut bad_heat = content.clone();
+        bad_heat.rep_per_heat.pop();
+        assert!(bad_heat.validate().is_err());
+
+        let mut bad_timer = content.clone();
+        bad_timer.escape.bust_time = 0.0;
+        assert!(bad_timer.validate().is_err());
+
+        let mut bad_nan = content.clone();
+        bad_nan.near_cop_radius = f32::NAN;
+        assert!(bad_nan.validate().is_err());
+    }
+}

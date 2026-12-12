@@ -26,6 +26,7 @@ pub mod item_unlocks;
 pub mod persistent;
 pub mod progression;
 pub mod purchase;
+pub mod pursuit_outcomes;
 pub mod recommendations;
 pub mod reputation;
 pub mod shared_wraps;

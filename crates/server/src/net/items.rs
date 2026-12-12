@@ -495,6 +495,7 @@ impl Profile {
         let thresholds = request.thresholds.clone();
         let player_index = request.player_index;
         let event = request.event.clone();
+        let pursuit = request.pursuit.clone();
         timeout(JOB_TIMEOUT, async move {
             let permit = service
                 .workers
@@ -524,9 +525,9 @@ impl Profile {
                 };
                 let before = inventory::collection(&snapshot, service.catalog.bindings())
                     .map_err(Error::Inventory)?;
-                let batch = match &event {
+                let batch = match (&event, &pursuit) {
                     // An event completion's rewards commit as one transaction.
-                    Some(event) => {
+                    (Some(event), _) => {
                         let snapshot = nfs_services::awards::ensure_empty(
                             service.repository.as_ref(),
                             account,
@@ -537,7 +538,14 @@ impl Profile {
                         nfs_services::event_rewards::prepare(&policy, &snapshot, event)
                             .map_err(Error::Inventory)?
                     }
-                    None => policy
+                    // A completed police pursuit commits fine deduction or escape
+                    // REP + statistics in one generation-guarded batch.
+                    (None, Some(outcome)) => {
+                        nfs_services::pursuit_outcomes::prepare(&policy, &snapshot, outcome)
+                            .map_err(Error::Inventory)?
+                            .0
+                    }
+                    (None, None) => policy
                         .prepare(&snapshot, credit, batch_id)
                         .map_err(Error::Inventory)?,
                 };

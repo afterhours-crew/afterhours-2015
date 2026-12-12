@@ -1,0 +1,591 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Server-owned police pursuit runtime for one connected player listener:
+//! drives the sans-IO `nfs_world::pursuit::Engine` from live vehicle motion,
+//! cop observations and infractions, mirrors pursuit state into the Outlaw
+//! scoring interpreter (#91), and queues atomic durable fine/REP commits via
+//! `nfs_services::pursuit_outcomes`.
+use super::*;
+#[cfg(test)]
+use nfs_content::police::{Content as PoliceContent, FineLimiter as ContentLimiter};
+#[cfg(test)]
+use nfs_world::pursuit::Snapshot;
+use nfs_world::pursuit::{
+    Config, CopObservation, DEFAULT_COOLDOWN_DURATION, DEFAULT_EXCESSIVE_SPEEDING_MPS,
+    DEFAULT_PERIODIC_BASE_FINE, DEFAULT_SIGHT_RANGE, DEFAULT_SPEEDING_MPS, Engine, Event,
+    FineLimiter, FineRule, Outcome, TickInput, actions,
+};
+
+/// Bit tag reserving pursuit batch IDs in the listener's session batch space
+/// so they never collide with driving-scoring or event-completion batch IDs.
+const PURSUIT_BATCH_TAG: u64 = 1 << 20;
+
+/// Build a `nfs_world::pursuit::Config` from extracted Frostbite police content.
+#[cfg(test)]
+pub fn config_from_content(content: &PoliceContent) -> Config {
+    let fine_rules = content
+        .fine_descriptors
+        .iter()
+        .map(|d| FineRule {
+            action: d.action,
+            amount: d.amount,
+            limiter: match d.limiter {
+                ContentLimiter::None => FineLimiter::None,
+                ContentLimiter::Timer => FineLimiter::Timer,
+                ContentLimiter::OncePerChase => FineLimiter::OncePerChase,
+            },
+            limit_time: d.limit_time,
+            is_pursuit_trigger: d.is_pursuit_trigger,
+            is_no_surrender: d.is_no_surrender,
+        })
+        .collect();
+    let cop_limits = content
+        .heat_level_defs
+        .iter()
+        .map(|d| d.cop_limit.max(1))
+        .collect();
+    let max_heat = content
+        .max_heat_per_outlaw_thread_unlocked
+        .last()
+        .copied()
+        .unwrap_or(10)
+        .min(content.heat_levels.len().saturating_sub(1) as u8);
+    Config {
+        fine_rules,
+        excessive_speeding_extra_fine: content.excessive_speeding_extra_fine,
+        periodic_fine_time: content.periodic_fine_time,
+        periodic_base_fine: DEFAULT_PERIODIC_BASE_FINE,
+        heat_levels: content.heat_levels.clone(),
+        rep_per_heat: content.rep_per_heat.clone(),
+        visual_heat_per_heat: content.visual_heat_per_heat.clone(),
+        cop_limits,
+        near_cop_radius: content.near_cop_radius,
+        near_cop_fine_influence: content.near_cop_fine_influence,
+        far_cop_radius: content.far_cop_radius,
+        far_cop_fine_influence: content.far_cop_fine_influence,
+        surrender_heat_level_threshold: content.surrender_heat_level_threshold,
+        bust_time: content.escape.bust_time,
+        bust_escape_time: content.escape.bust_escape_time,
+        bust_min_target_speed: content.escape.bust_min_target_speed,
+        bust_max_target_speed: content.escape.bust_max_target_speed,
+        busting_multiple_cop_bonus: content.escape.busting_multiple_cop_bonus,
+        bust_target_begin_max_range: content.escape.bust_target_begin_max_range,
+        bust_target_end_min_range: content.escape.bust_target_end_min_range,
+        cooldown_dist_threshold: content.escape.cooldown_dist_threshold,
+        time_hidden_until_cooldown: content.escape.time_hidden_until_cooldown,
+        time_before_cooldown_allowed: content.escape.time_before_cooldown_allowed,
+        cooldown_duration: DEFAULT_COOLDOWN_DURATION,
+        max_heat,
+        speeding_mps: DEFAULT_SPEEDING_MPS,
+        excessive_speeding_mps: DEFAULT_EXCESSIVE_SPEEDING_MPS,
+        sight_range: DEFAULT_SIGHT_RANGE,
+    }
+}
+
+/// Authored Genesis01 baseline configuration used when prepared police content
+/// is not supplied explicitly (e.g. unit fixtures).
+pub fn default_config() -> Config {
+    Config {
+        fine_rules: vec![
+            FineRule {
+                action: actions::SPOTTED,
+                amount: 100,
+                limiter: FineLimiter::None,
+                limit_time: 0.0,
+                is_pursuit_trigger: false,
+                is_no_surrender: false,
+            },
+            FineRule {
+                action: actions::COP_JOIN,
+                amount: 50,
+                limiter: FineLimiter::None,
+                limit_time: 0.0,
+                is_pursuit_trigger: false,
+                is_no_surrender: false,
+            },
+            FineRule {
+                action: actions::COP_SMASH,
+                amount: 150,
+                limiter: FineLimiter::Timer,
+                limit_time: 5.0,
+                is_pursuit_trigger: true,
+                is_no_surrender: false,
+            },
+            FineRule {
+                action: actions::COP_GRIND,
+                amount: 50,
+                limiter: FineLimiter::Timer,
+                limit_time: 5.0,
+                is_pursuit_trigger: false,
+                is_no_surrender: false,
+            },
+            FineRule {
+                action: actions::COP_TAKEDOWN,
+                amount: 2500,
+                limiter: FineLimiter::None,
+                limit_time: 0.0,
+                is_pursuit_trigger: false,
+                is_no_surrender: false,
+            },
+            FineRule {
+                action: actions::VEHICLE_COLLISION,
+                amount: 75,
+                limiter: FineLimiter::Timer,
+                limit_time: 5.0,
+                is_pursuit_trigger: false,
+                is_no_surrender: false,
+            },
+            FineRule {
+                action: actions::SPEEDING,
+                amount: 50,
+                limiter: FineLimiter::Timer,
+                limit_time: 5.0,
+                is_pursuit_trigger: true,
+                is_no_surrender: false,
+            },
+            FineRule {
+                action: actions::EXCESSIVE_SPEEDING,
+                amount: 75,
+                limiter: FineLimiter::Timer,
+                limit_time: 5.0,
+                is_pursuit_trigger: true,
+                is_no_surrender: false,
+            },
+            FineRule {
+                action: actions::HOONING,
+                amount: 25,
+                limiter: FineLimiter::Timer,
+                limit_time: 5.0,
+                is_pursuit_trigger: true,
+                is_no_surrender: false,
+            },
+        ],
+        excessive_speeding_extra_fine: 20,
+        periodic_fine_time: 5.0,
+        periodic_base_fine: DEFAULT_PERIODIC_BASE_FINE,
+        heat_levels: vec![
+            100, 500, 1500, 3000, 5000, 8000, 11000, 14000, 17000, 25000, 1_000_000,
+        ],
+        rep_per_heat: vec![
+            0, 100, 1000, 2500, 5000, 10000, 20000, 40000, 57000, 70000, 100000,
+        ],
+        visual_heat_per_heat: vec![1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5],
+        cop_limits: vec![1, 1, 2, 2, 2, 3, 3, 4, 4, 5],
+        near_cop_radius: 15.0,
+        near_cop_fine_influence: 0.25,
+        far_cop_radius: 30.0,
+        far_cop_fine_influence: 0.1,
+        surrender_heat_level_threshold: 1,
+        bust_time: 4.0,
+        bust_escape_time: 2.0,
+        bust_min_target_speed: 10.0,
+        bust_max_target_speed: 20.0,
+        busting_multiple_cop_bonus: 0.2,
+        bust_target_begin_max_range: 15.0,
+        bust_target_end_min_range: 20.0,
+        cooldown_dist_threshold: 250.0,
+        time_hidden_until_cooldown: 4.0,
+        time_before_cooldown_allowed: 5.0,
+        cooldown_duration: DEFAULT_COOLDOWN_DURATION,
+        max_heat: 10,
+        speeding_mps: DEFAULT_SPEEDING_MPS,
+        excessive_speeding_mps: DEFAULT_EXCESSIVE_SPEEDING_MPS,
+        sight_range: DEFAULT_SIGHT_RANGE,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ParticipantPursuit {
+    engine: Engine,
+    in_pursuit: bool,
+    pending_infractions: Vec<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Runtime {
+    config: Config,
+    pursuits: BTreeMap<u16, ParticipantPursuit>,
+    /// Active cop participants and their latest world positions.
+    cops: BTreeMap<u16, [f32; 3]>,
+    completed_ordinal: u64,
+    disabled: bool,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Self::new(default_config())
+    }
+}
+
+impl Runtime {
+    pub fn new(config: Config) -> Self {
+        Self {
+            config,
+            pursuits: BTreeMap::new(),
+            cops: BTreeMap::new(),
+            completed_ordinal: 0,
+            disabled: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn register_cop(&mut self, participant: u16, position: [f32; 3]) {
+        self.cops.insert(participant, position);
+    }
+
+    pub fn is_cop(&self, participant: u16) -> bool {
+        self.cops.contains_key(&participant)
+    }
+
+    pub fn record_infraction(&mut self, participant: u16, action: u32) {
+        if self.disabled {
+            return;
+        }
+        let config = self.config.clone();
+        let entry = self
+            .pursuits
+            .entry(participant)
+            .or_insert_with(|| ParticipantPursuit {
+                engine: Engine::new(config).expect("validated police config"),
+                in_pursuit: false,
+                pending_infractions: Vec::new(),
+            });
+        if entry.pending_infractions.len() < 32 {
+            entry.pending_infractions.push(action);
+        }
+    }
+
+    pub fn abort(&mut self, participant: u16) -> bool {
+        let Some(entry) = self.pursuits.get_mut(&participant) else {
+            return false;
+        };
+        entry.pending_infractions.clear();
+        entry.in_pursuit = false;
+        entry.engine.abort()
+    }
+
+    #[cfg(test)]
+    pub fn snapshot(&self, participant: u16, now_ms: u64) -> Option<Snapshot> {
+        self.pursuits
+            .get(&participant)
+            .map(|p| p.engine.snapshot(now_ms))
+    }
+
+    fn cop_observations(&self) -> Vec<CopObservation> {
+        self.cops
+            .iter()
+            .map(|(&participant, &position)| CopObservation {
+                participant,
+                position,
+            })
+            .collect()
+    }
+}
+
+impl PlayerListener {
+    pub(in crate::net) fn advance_police(&mut self, now_ms: u64) -> Result<(), replication::Error> {
+        if self.police.disabled {
+            return Ok(());
+        }
+        let focus = self.ai_focus()?;
+        if focus.is_empty() {
+            return Ok(());
+        }
+        let cops = self.police.cop_observations();
+        let mut outcomes: Vec<(u16, Outcome)> = Vec::new();
+        let mut pursuit_toggles: Vec<(u16, bool)> = Vec::new();
+
+        for f in focus {
+            let speed_mps = (f.velocity[0] * f.velocity[0]
+                + f.velocity[1] * f.velocity[1]
+                + f.velocity[2] * f.velocity[2])
+                .sqrt();
+            let config = self.police.config.clone();
+            let entry = self
+                .police
+                .pursuits
+                .entry(f.id)
+                .or_insert_with(|| ParticipantPursuit {
+                    engine: Engine::new(config).expect("validated police config"),
+                    in_pursuit: false,
+                    pending_infractions: Vec::new(),
+                });
+            let infractions = std::mem::take(&mut entry.pending_infractions);
+            let output = match entry.engine.advance(TickInput {
+                now_ms,
+                player_position: f.position,
+                player_speed_mps: speed_mps,
+                cops: &cops,
+                infractions: &infractions,
+            }) {
+                Ok(out) => out,
+                Err(nfs_world::pursuit::Error::ClockReversed) => continue,
+                Err(nfs_world::pursuit::Error::InvalidConfig) => {
+                    self.police.disabled = true;
+                    return Ok(());
+                }
+            };
+            if output.snapshot.in_pursuit != entry.in_pursuit {
+                entry.in_pursuit = output.snapshot.in_pursuit;
+                pursuit_toggles.push((f.id, entry.in_pursuit));
+            }
+            for event in output.events {
+                match event {
+                    Event::Activated {
+                        trigger_action,
+                        fine,
+                        heat,
+                        visual_heat,
+                    } => {
+                        tracing::info!(
+                            participant = f.id,
+                            trigger_action,
+                            fine,
+                            heat,
+                            visual_heat,
+                            "police pursuit activated"
+                        );
+                    }
+                    Event::HeatChanged {
+                        heat,
+                        visual_heat,
+                        desired_cops,
+                    } => {
+                        tracing::info!(
+                            participant = f.id,
+                            heat,
+                            visual_heat,
+                            desired_cops,
+                            "police pursuit heat escalated"
+                        );
+                    }
+                    Event::EnteredCooldown => {
+                        tracing::info!(participant = f.id, "police pursuit entered cooldown");
+                    }
+                    Event::ReturnedToChase => {
+                        tracing::info!(participant = f.id, "police pursuit returned to chase");
+                    }
+                    Event::Completed(outcome) => {
+                        outcomes.push((f.id, outcome));
+                    }
+                }
+            }
+        }
+
+        // Propagate dynamic in-pursuit boolean property into Outlaw scoring (#91).
+        for (participant, active) in pursuit_toggles {
+            self.notify_scoring_pursuit(participant, active);
+        }
+
+        // Enqueue durable outcome commits (escape REP + stat, or bust fine debit + stat).
+        for (participant, outcome) in outcomes {
+            self.enqueue_pursuit_outcome(participant, outcome);
+        }
+        Ok(())
+    }
+
+    pub(super) fn notify_scoring_pursuit(&mut self, participant: u16, active: bool) {
+        let Some(live) = self.scoring_state.live.get_mut(&participant) else {
+            return;
+        };
+        let inputs = super::scoring::idle_inputs(self.persona, self.world_ms);
+        for entity in &mut live.entities {
+            if let Err(error) = entity.session.set_pursuit_active(active, &inputs) {
+                tracing::debug!(
+                    participant,
+                    active,
+                    ?error,
+                    "pursuit property update skipped on scoring entity"
+                );
+            }
+        }
+    }
+
+    pub(super) fn enqueue_pursuit_outcome(&mut self, participant: u16, outcome: Outcome) {
+        let Some(thresholds) = self
+            .logic
+            .as_deref()
+            .and_then(|l| l.reputation_thresholds())
+            .cloned()
+        else {
+            tracing::warn!(
+                participant,
+                ?outcome,
+                "pursuit outcome skipped: reputation thresholds not loaded"
+            );
+            return;
+        };
+        self.police.completed_ordinal = self.police.completed_ordinal.saturating_add(1);
+        let batch_id =
+            self.scoring_state.batch_base | PURSUIT_BATCH_TAG | self.police.completed_ordinal;
+        let player_index = self
+            .players
+            .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
+            .map(u32::from);
+
+        let (credit, service_outcome) = match outcome {
+            Outcome::Escaped { fine, rep, .. } => {
+                let rep_i32 = i32::try_from(rep).unwrap_or(i32::MAX);
+                let scores = nfs_services::reputation::Scores {
+                    total: rep_i32,
+                    build: 0,
+                    crew: 0,
+                    outlaw: rep_i32,
+                    speed: 0,
+                    style: 0,
+                };
+                (
+                    scores,
+                    nfs_services::pursuit_outcomes::Outcome::Escaped {
+                        fine,
+                        rep: scores,
+                        batch_id,
+                    },
+                )
+            }
+            Outcome::Busted { fine, .. } => (
+                nfs_services::reputation::Scores {
+                    total: 0,
+                    build: 0,
+                    crew: 0,
+                    outlaw: 0,
+                    speed: 0,
+                    style: 0,
+                },
+                nfs_services::pursuit_outcomes::Outcome::Busted { fine, batch_id },
+            ),
+            Outcome::Surrendered { fine, .. } => (
+                nfs_services::reputation::Scores {
+                    total: 0,
+                    build: 0,
+                    crew: 0,
+                    outlaw: 0,
+                    speed: 0,
+                    style: 0,
+                },
+                nfs_services::pursuit_outcomes::Outcome::Surrendered { fine, batch_id },
+            ),
+        };
+
+        tracing::info!(
+            participant,
+            batch_id,
+            ?outcome,
+            "queued durable police pursuit outcome"
+        );
+        self.scoring_state.pending_awards.push_back(AwardRequest {
+            participant,
+            credit,
+            batch_id,
+            thresholds,
+            player_index,
+            event: None,
+            pursuit: Some(service_outcome),
+        });
+    }
+
+    pub(super) fn abort_pursuit(&mut self, participant: u16) {
+        if self.police.abort(participant) {
+            self.notify_scoring_pursuit(participant, false);
+            tracing::info!(participant, "aborted active police pursuit");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nfs_world::pursuit::Phase;
+
+    #[test]
+    fn runtime_tracks_escape_and_bust_lifecycle_and_abort() {
+        let mut rt = Runtime::default();
+        rt.register_cop(90, [10.0, 0.0, 0.0]);
+        assert!(rt.is_cop(90));
+
+        // Seed pursuit via cop smash.
+        rt.record_infraction(10, actions::COP_SMASH);
+        let cops = rt.cop_observations();
+        let entry = rt.pursuits.get_mut(&10).unwrap();
+        let inf = std::mem::take(&mut entry.pending_infractions);
+        let out = entry
+            .engine
+            .advance(TickInput {
+                now_ms: 1000,
+                player_position: [0.0, 0.0, 0.0],
+                player_speed_mps: 35.0,
+                cops: &cops,
+                infractions: &inf,
+            })
+            .unwrap();
+        assert_eq!(out.snapshot.phase, Phase::Chasing);
+        assert!(out.snapshot.in_pursuit);
+
+        // Abort resets pursuit cleanly.
+        assert!(rt.abort(10));
+        assert_eq!(rt.snapshot(10, 2000).unwrap().phase, Phase::Idle);
+    }
+
+    #[test]
+    fn config_from_content_maps_authored_rules() {
+        let content = PoliceContent {
+            format: nfs_content::police::FORMAT.into(),
+            version: nfs_content::police::VERSION,
+            build_sha256: "a".repeat(64),
+            endpoints: nfs_content::police::Endpoints {
+                cops_scene_key: 0x71d2_b58e,
+                pursuit_manager: 1,
+                illegal_activity_tracker: 5,
+                cop_dispatch_manager: 12,
+                cop_spawn_patrol: 15,
+            },
+            fine_descriptors: vec![nfs_content::police::FineDescriptor {
+                action: actions::COP_SMASH,
+                name: "FA_CopSmash".into(),
+                amount: 150,
+                limiter: ContentLimiter::Timer,
+                limit_time: 5.0,
+                is_pursuit_trigger: true,
+                is_no_surrender: false,
+                no_siren_blip: false,
+            }],
+            excessive_speeding_extra_fine: 20,
+            fine_remember_time: 3.0,
+            cop_hit_remember_time: 3.0,
+            periodic_fine_time: 5.0,
+            heat_levels: vec![100, 500],
+            rep_per_heat: vec![0, 100],
+            visual_heat_per_heat: vec![1, 1],
+            near_cop_radius: 15.0,
+            near_cop_fine_influence: 0.25,
+            far_cop_radius: 30.0,
+            far_cop_fine_influence: 0.1,
+            surrender_heat_level_threshold: 1,
+            heat_level_defs: vec![nfs_content::police::HeatLevelDef {
+                cop_limit: 2,
+                allow_ram_maneuvers: false,
+            }],
+            max_heat_per_outlaw_thread_unlocked: vec![4, 8],
+            escape: nfs_content::police::EscapeRules {
+                bust_time: 4.0,
+                bust_escape_time: 2.0,
+                bust_min_target_speed: 10.0,
+                bust_max_target_speed: 20.0,
+                busting_multiple_cop_bonus: 0.2,
+                bust_target_begin_max_range: 15.0,
+                bust_target_end_min_range: 20.0,
+                cooldown_dist_threshold: 250.0,
+                time_hidden_until_cooldown: 4.0,
+                time_before_cooldown_allowed: 5.0,
+                surrender_start_speed_mph: 20.0,
+                surrender_end_speed_mph: 30.0,
+                min_surrender_prompt_time: 4.0,
+                surrender_allowed_time_total: 30.0,
+            },
+        };
+        let cfg = config_from_content(&content);
+        assert!(Engine::new(cfg).is_ok());
+    }
+}

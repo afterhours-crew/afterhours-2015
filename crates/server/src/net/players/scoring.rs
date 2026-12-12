@@ -102,6 +102,9 @@ pub(in crate::net) struct AwardRequest {
     /// An owned event completion paid with this credit: its cash, earned-cash
     /// statistic and race-event record join the same transaction.
     pub event: Option<nfs_services::event_rewards::Completion>,
+    /// A completed police pursuit outcome (escape REP + stat, or busted/surrender
+    /// durable fine deduction + stat), committed atomically.
+    pub pursuit: Option<nfs_services::pursuit_outcomes::Outcome>,
 }
 
 /// A committed credit: the refreshed account view and item collection.
@@ -652,7 +655,7 @@ fn fail<E: std::fmt::Debug>(stage: &'static str) -> impl Fn(E) -> replication::E
     }
 }
 
-fn idle_inputs(persona: u64, now_ms: u64) -> Inputs {
+pub(super) fn idle_inputs(persona: u64, now_ms: u64) -> Inputs {
     Inputs {
         participant: persona,
         vehicle: None,
@@ -1427,6 +1430,15 @@ impl PlayerListener {
         // reported movement since the last advance, in fixed engine steps.
         let reports = std::mem::take(&mut state.reports);
         for queued in reports {
+            if let Report::Collision {
+                reference: Some(target),
+                ..
+            } = queued.report
+                && self.police.is_cop(target)
+            {
+                self.police
+                    .record_infraction(queued.participant, nfs_world::pursuit::actions::COP_SMASH);
+            }
             let Some(live) = state.live.get(&queued.participant) else {
                 continue;
             };
@@ -1651,6 +1663,7 @@ impl PlayerListener {
                     .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
                     .map(u32::from),
                 event: None,
+                pursuit: None,
             });
         }
         if collected.replies.len()
@@ -1835,8 +1848,9 @@ impl PlayerListener {
                 );
             }
         }
-        // An event completion also paid cash: present the committed balance.
-        if request.event.is_some()
+        // An event completion or police pursuit outcome also updated cash:
+        // present the committed balance.
+        if (request.event.is_some() || request.pursuit.is_some())
             && let Some(bank) = self.bank_notification(credited.loaded.balance().0)?
         {
             if self.pending_rpcs.len() >= nfs_world::session::MAX_RPC_QUEUE {

@@ -1447,6 +1447,9 @@ pub async fn run_world<I: WorldIo>(
                 "owned rivals rejected; spawning disabled for this session"
             );
         }
+        if let Err(error) = listener.advance_police(io.now_ms()) {
+            warn!(connection, ?error, "owned police pursuit update failed");
+        }
         if let Err(error) = listener.advance_scoring(io.now_ms()) {
             // Scoring is best effort: a fault disables it for this session
             // and never closes the world host.
