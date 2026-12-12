@@ -188,8 +188,13 @@ fn run(case: Case) {
         }],
         "{case:?}"
     );
+    // Queued once: a later tick before the commit queues nothing more.
+    listener
+        .advance_objective_timers(armed + case.completes + 50)
+        .unwrap();
+    assert_eq!(jobs(&listener, REP_LULL).len(), 1, "{case:?}");
     commit(&mut listener, &save, REP_LULL);
-    let t = armed + case.completes + 50;
+    let t = armed + case.completes + 100;
     for tick in [t, t + 9_950] {
         listener.advance_objective_timers(tick).unwrap();
         assert!(jobs(&listener, OBJ02_DELAY).is_empty(), "early at {tick}");
