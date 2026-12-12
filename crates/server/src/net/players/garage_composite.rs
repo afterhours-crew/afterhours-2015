@@ -311,4 +311,4 @@ pub(super) fn is_completion(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -266,9 +266,9 @@ fn the_main_root_completion_needs_a_played_composite_and_is_claimed_once() {
 /// completed), its gate field 8 = And(read OTHER, 31 active), and the
 /// invitation OTHER as its out-driving sender (build02's shape: field 169,
 /// completion entity 71; #409 round 37 `garage-bindings.log`).
-const SECOND: u64 = 31;
-const SECOND_GATE: usize = 8;
-fn two_chapters() -> crate::progression::Content {
+pub(in crate::net::players) const SECOND: u64 = 31;
+pub(in crate::net::players) const SECOND_GATE: usize = 8;
+pub(in crate::net::players) fn two_chapters() -> crate::progression::Content {
     let mut v = gated::gated();
     v["restoration"]["branches"][0]["objectives"]
         .as_array_mut()

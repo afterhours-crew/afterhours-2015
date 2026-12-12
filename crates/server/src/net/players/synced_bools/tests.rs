@@ -961,6 +961,144 @@ async fn a_selected_garage_composite_holds_composite_state_and_completes_once() 
     assert_eq!(listener.story_pending.len(), 1);
 }
 
+/// Two chapters' garage composites on one listener (#409 round 37: build01
+/// field 150, build02 field 169; `garage-dual-registration.log`), attached
+/// with the closed chapter first: the boot load selects the open chapter
+/// (index 1), the waiting sequence's completion starts that chapter's
+/// composite, not the first attached, and only that chapter's completion
+/// EventSync queues its objective.
+// Spec: STY-GVD-001 (partly: the hold starts the chapter selected at the garage entry)
+#[tokio::test]
+async fn the_hold_starts_the_composite_of_the_chapter_selected_at_the_entry() {
+    use crate::net::players::garage_composite::tests::{SECOND, SECOND_GATE, two_chapters};
+    use crate::net::players::prologue::tests::{drain, native_completion, send};
+    use nfs_world::participants::Stage;
+    let (listener, _, _) = crate::net::players::prologue::tests::setup();
+    let opening = listener.prologue.as_ref().unwrap().opening.clone();
+    let logic = listener.logic.clone();
+    let (mut listener, participant) = fresh_participant(listener);
+    opening_parent(&mut listener, participant);
+    let mut s = session_with(listener, participant).await;
+    let parent = s
+        .progression
+        .construction
+        .blueprint(Branch::Main)
+        .unwrap()
+        .asset();
+    let chapter = |objective, entity, gate| {
+        crate::prologue::composite::Content::for_test(
+            nfs_content::prologue::composite::Composite {
+                objective,
+                sequence: nfs_content::prologue::movies::Sequence {
+                    blueprint: "test/garage".into(),
+                    reference: nfs_content::scoring::events::Identity {
+                        asset: "test/garage".into(),
+                        index: 1,
+                        instances: vec![],
+                    },
+                    state: (909, 89),
+                },
+                completion: nfs_world::scoring::event_sync::Binding {
+                    entity,
+                    event: 21_758_796,
+                    node: 0,
+                },
+                enabled: Some(fixture::node(gate)),
+            },
+            opening.clone(),
+            parent,
+        )
+    };
+    s.progression = Arc::new(
+        two_chapters()
+            .with_garage_composite(chapter(SECOND, 71, SECOND_GATE))
+            .unwrap()
+            .with_garage_composite(chapter(OBJECTIVE, 64, GATE))
+            .unwrap(),
+    );
+    s.listener.progression = Some(s.progression.clone());
+    s.adopt(Session::read(INVITE)).await;
+    s.listener.logic = logic;
+    let root = s.create();
+    assert_eq!(s.bools(root)[&GATE], Some(true));
+    assert_eq!(s.bools(root)[&SECOND_GATE], Some(false));
+    assert_eq!(
+        s.listener.participants.selected_composite(participant),
+        Some(1)
+    );
+    let progression = s.progression.clone();
+    let listener = &mut s.listener;
+    let mut sequences = listener.sequences.take().unwrap();
+    PlayerListener::start_sequences(
+        &mut listener.players,
+        &listener.participants,
+        Some(&mut sequences),
+        listener.persona,
+    )
+    .unwrap();
+    let waiting = sequences.ghost(participant).unwrap();
+    listener.world_ms += 300_000;
+    assert_eq!(sequences.poll(listener.world_ms, 1).unwrap().len(), 1);
+    listener.sequences = Some(sequences);
+    drain(listener);
+    let waited = native_completion(Completed {
+        sequence: waiting,
+        participant,
+    });
+    assert!(send(listener, 0, 47, waited.span()));
+    assert_eq!(
+        listener.participants.stage(participant),
+        Some(Stage::GarageComposite)
+    );
+    // The held composite is the selected chapter's, not the first attached.
+    let active = &listener.garage_composites[&participant];
+    assert!(active.is_of(&progression.garage_composites[1].0));
+    assert!(!active.is_of(&progression.garage_composites[0].0));
+    let sequence = active.ghost();
+    let slot = listener
+        .players
+        .local_slot(HOST_SELECTOR as u8, listener.persona, participant)
+        .unwrap();
+    assert!(send(listener, 1, 82, reached(sequence, 1, 37, slot).span()));
+    drain(listener);
+    let ack = native_completion(Completed {
+        sequence,
+        participant,
+    });
+    assert!(send(listener, 2, 47, ack.span()));
+    assert_eq!(
+        listener.participants.stage(participant),
+        Some(Stage::Customization)
+    );
+    drain(listener);
+    let world_ms = listener.world_ms;
+    // The other chapter's completion (entity 71) queues nothing.
+    let (_, warnings) = crate::net::players::test_wire::warnings(|| {
+        send(listener, 3, 82, reached(root, 71, 21_758_796, slot).span());
+        listener.advance_garage_composites(world_ms).unwrap();
+    });
+    assert!(listener.story_pending.is_empty(), "{warnings}");
+    assert!(send(
+        listener,
+        4,
+        82,
+        reached(root, 64, 21_758_796, slot).span()
+    ));
+    listener.advance_garage_composites(world_ms).unwrap();
+    let queued: Vec<_> = listener
+        .story_pending
+        .iter()
+        .map(|r| r.action.clone())
+        .collect();
+    assert_eq!(
+        queued,
+        [Action::Complete {
+            objective: OBJECTIVE
+        }]
+    );
+    assert!(listener.garage_composites.is_empty());
+}
+
 // Executes: STY-SYN-001
 // Spec: STY-SYN-001
 #[test]
