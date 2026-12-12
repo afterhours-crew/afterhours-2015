@@ -2057,7 +2057,7 @@ fn the_build02_time_attack_family_follows_its_official_creations() {
 // Spec: EVT-GYM-001
 // Spec: EVT-GYM-002
 #[test]
-fn the_build03_gymkhana_family_follows_its_official_creations() {
+pub(crate) fn the_build03_gymkhana_family_follows_its_official_creations() {
     let family = Family::of(request::GYMKHANA_MODE).unwrap();
     assert_eq!(family, Family::Gymkhana);
     assert_eq!(

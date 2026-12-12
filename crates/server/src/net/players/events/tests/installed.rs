@@ -791,6 +791,29 @@ pub(super) fn drive_drift_to_report(
     progression: Option<Arc<crate::progression::Content>>,
     persistent: Option<Arc<crate::persistent::Loaded>>,
 ) -> (Harness, DriftRun, u64) {
+    drive_drift_to_report_with(
+        world,
+        content,
+        scoring,
+        scores,
+        progression,
+        persistent,
+        |_| {},
+    )
+}
+
+/// `drive_drift_to_report`, calling `racing` once the race runs with the
+/// given scores installed, before the route or the timer ends it (a test
+/// drives the score sessions there, e.g. a constructed slide's chain).
+pub(super) fn drive_drift_to_report_with(
+    world: &World,
+    content: Arc<event_logic::Content>,
+    scoring: Arc<crate::scoring::Content>,
+    scores: &DriftScores,
+    progression: Option<Arc<crate::progression::Content>>,
+    persistent: Option<Arc<crate::persistent::Loaded>>,
+    racing: impl FnOnce(&mut Harness),
+) -> (Harness, DriftRun, u64) {
     let id = content.event().game_mode_id.clone();
     let mut h = harness(world, content);
     h.listener.scoring = Some(scoring.clone());
@@ -877,6 +900,7 @@ pub(super) fn drive_drift_to_report(
     step(&mut h, vec![], &mut run, &mut now);
     assert_eq!(h.race().phase, Phase::Racing, "{id}: racing");
     install_scores(&mut h, &scoring, scores);
+    racing(&mut h);
     let start = h.race().start.unwrap();
     let event = h.content.event().clone();
     // A gymkhana's authored EventTime does not end it: it finishes at its

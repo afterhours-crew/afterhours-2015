@@ -1128,7 +1128,8 @@ fn the_build02_time_attack_014_variants_prepare_as_the_timed_family_with_their_o
 // Spec: EVT-GYM-001
 // Spec: EVT-GYM-002
 #[test]
-fn the_build03_gymkhana_022_variants_prepare_as_the_gymkhana_family_with_their_own_records() {
+pub(crate) fn the_build03_gymkhana_022_variants_prepare_as_the_gymkhana_family_with_their_own_records()
+ {
     use nfs_world::scoring::program::Behavior;
     let Some(mut installed) = installed() else {
         return;

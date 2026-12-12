@@ -73,6 +73,7 @@ These files cover the remaining released server operations and the underlying ru
 - [Offer road starts for available events](events/availability-and-start-areas.feature)
 - [Stage drag races and pay the driver’s finishing place](events/drag-races.feature)
 - [Score drift trials and rank drift contests](events/drift-trials-and-contests.feature)
+- [Drive a gymkhana for score to its finish](events/gymkhana.feature) (draft awaiting owner approval)
 - [Leave a race or resume it after a crash](events/leaving-timeout-crash.feature)
 - [Populate the event grid with the event’s opponents](events/opponents.feature)
 - [Award a payout on each completed race](events/payouts.feature)
@@ -157,6 +158,7 @@ These files cover the remaining released server operations and the underlying ru
 
 ### Story
 
+- [Open Build 03 with the story gymkhana](story/build-03-gymkhana.feature) (draft awaiting owner approval)
 - [Play and complete an earned chapter-end garage sequence](story/chapter-end-garage-video.feature)
 - [Open Crew 01 after the Style Diner mission](story/crew-01-chapter-start.feature)
 - [Advance only eligible story objectives](story/objectives-and-timed-steps.feature)

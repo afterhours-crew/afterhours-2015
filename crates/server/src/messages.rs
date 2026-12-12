@@ -1022,7 +1022,7 @@ impl Content {
 #[cfg(test)]
 mod build02_fmv_delay_tests;
 #[cfg(test)]
-mod build03_opening_tests;
+pub(crate) mod build03_opening_tests;
 #[cfg(test)]
 mod chapter_list_copy_tests;
 #[cfg(test)]

@@ -38,7 +38,7 @@ fn open() -> Option<AssetIndex> {
 // Spec: STY-B03-001
 // Spec: STY-B03-003
 #[test]
-fn installed_build03_runs_its_opening_and_follow_up_timers() {
+pub(crate) fn installed_build03_runs_its_opening_and_follow_up_timers() {
     // The runtime story timers run both delays (they were missing: Build 03
     // never sent 444 after the garage movie).
     let run: BTreeSet<u64> = runtime_story_delays()
@@ -117,7 +117,7 @@ fn installed_build03_runs_its_opening_and_follow_up_timers() {
 
 // Spec: STY-B03-002
 #[test]
-fn installed_build03_gymkhana_completes_only_on_the_narrative_first_place() {
+pub(crate) fn installed_build03_gymkhana_completes_only_on_the_narrative_first_place() {
     use crate::event_logic::request::OPENING_STORY_EVENTS;
     // The narrative Gymkhana is offered as Obj01_Gymkhana's story event.
     assert!(OPENING_STORY_EVENTS.contains(&(OBJ01_EVENT, OBJ01_GYMKHANA)));
