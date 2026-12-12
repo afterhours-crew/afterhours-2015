@@ -116,6 +116,56 @@ fn request(items: &Collection) -> Request<'_> {
     }
 }
 
+/// Only a police car fills the slots its items leave open: officially
+/// non-police cars do leave slots unselected (469 of 6,172 slots of the
+/// outlaw-drag rivals and racers are -1), so a player's or rival's car keeps
+/// -1 where no installed part names a variant.
+// Proposal: police-car-body-meshes.md PUR-CAR-MESH-001
+#[test]
+fn a_car_outside_the_police_keeps_its_unnamed_mesh_slots_open() {
+    let (mut document, classes, items) = fixture();
+    let vehicle = &mut document["vehicles"][0];
+    for field in vehicle["profile"].as_array_mut().unwrap() {
+        if field["kind"] == "mesh" {
+            field["entries"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"index_bits":2,"extra":"none"}));
+        }
+    }
+    vehicle["meshes"].as_array_mut().unwrap().push(
+        json!({"index_bits":2,"extra":"none","variants":[{"guid":guid(22),"bundle":"body/test"}]}),
+    );
+    let content = Content::from_json(&document, &classes).unwrap();
+    for placement in [
+        Placement::Garage,
+        Placement::IntroGarage,
+        Placement::PlayerWorld,
+        Placement::IntroWorld,
+        Placement::Rival,
+    ] {
+        let mut input = request(&items);
+        input.placement = placement;
+        let body = content
+            .construct(input, &mut authority::Registry::default(), |_| Some(12))
+            .unwrap();
+        let mesh = body
+            .updates
+            .iter()
+            .flatten()
+            .find_map(|u| match u {
+                Update::Mesh(Some(mesh)) => Some(mesh.clone()),
+                _ => None,
+            })
+            .expect("the car's meshes");
+        assert_eq!(
+            mesh.meshes.iter().map(|m| m.index).collect::<Vec<_>>(),
+            [0, -1],
+            "{placement:?}"
+        );
+    }
+}
+
 #[test]
 fn opening_car_uses_world_motion_with_separate_nitrous_and_audio_state() {
     let (document, classes, items) = fixture();
