@@ -68,7 +68,14 @@ impl PlayerListener {
             .iter()
             .filter(|(_, ai)| ai.owner == owner)
             .filter_map(|(&p, ai)| {
-                drift_total(scoring, content.family(), ai.which, &ai.session, p).map(|s| (p, s))
+                drift_total(
+                    scoring,
+                    content.family(),
+                    ai.which,
+                    &ai.session,
+                    u64::from(p),
+                )
+                .map(|s| (p, s))
             })
             .collect()
     }
@@ -401,7 +408,7 @@ impl PlayerListener {
             let racer = member.ids.participant;
             if let Some(ai) = self.scoring_state.drift_ai.get(&racer)
                 && ai.owner == participant
-                && let Some(bank) = drift_bank(scoring, ai.which, &ai.session, racer)
+                && let Some(bank) = drift_bank(scoring, ai.which, &ai.session, u64::from(racer))
             {
                 banks.push((racer, bank));
             }
@@ -411,7 +418,7 @@ impl PlayerListener {
                 .entities
                 .iter()
                 .find(|e| matches!(e.which, crate::scoring::Which::EventLogic(_)))?;
-            drift_bank(scoring, entity.which, &entity.session, participant)
+            drift_bank(scoring, entity.which, &entity.session, self.persona)
         });
         if let Some(bank) = human {
             banks.push((participant, bank));

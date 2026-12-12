@@ -1199,7 +1199,9 @@ impl PlayerListener {
                 family,
                 entity.which,
                 &entity.session,
-                participant,
+                // The human's session writes under its inputs' participant,
+                // the persona (`scoring_inputs`), not the event participant.
+                self.persona,
             )
         })();
         Some(total.unwrap_or(0))
@@ -5502,34 +5504,37 @@ impl PlayerListener {
 #[cfg(test)]
 pub(super) mod tests;
 
-/// A drift score session's total: its banked `driftscoreresult` plus the
-/// running chain it has not banked yet.
 /// The banked score (`driftscoreresult`) a drift score logic holds for a
-/// participant, without the running chain.
+/// participant, without the running chain. `scoring_owner` is the key the
+/// session writes that participant's properties under, its inputs'
+/// participant: the human's persona (`scoring_inputs`), an opponent's own
+/// participant id (its host session, `scoring::drift`).
 pub(super) fn drift_bank(
     content: &crate::scoring::Content,
     which: crate::scoring::Which,
     session: &nfs_world::scoring::interpreter::Session,
-    participant: u16,
+    scoring_owner: u64,
 ) -> Option<i32> {
     let result = content.drift_result(which)?;
     Some(
         session
-            .participant_property(u64::from(participant), result)
+            .participant_property(scoring_owner, result)
             .unwrap_or(0),
     )
 }
 
+/// A drift score session's total: its banked `driftscoreresult` plus the
+/// running chain it has not banked yet (`scoring_owner` as `drift_bank`).
 pub(super) fn drift_total(
     content: &crate::scoring::Content,
     family: event_logic::Family,
     which: crate::scoring::Which,
     session: &nfs_world::scoring::interpreter::Session,
-    participant: u16,
+    scoring_owner: u64,
 ) -> Option<i32> {
     let result = content.drift_result(which)?;
     let bank = session
-        .participant_property(u64::from(participant), result)
+        .participant_property(scoring_owner, result)
         .unwrap_or(0);
     let (asset, index) = (family.score_logic()?, family.score_chain()?);
     let chain = session

@@ -129,11 +129,14 @@ const SLIDE: (f32, f32) = (10.973_022, 0.462_644_43);
 fn slide_score_session(h: &mut Harness, walks: u32) -> (i32, i32) {
     use nfs_world::scoring::interpreter::{Inputs, Vehicle};
     let (participant, car) = (h.participant, h.car);
+    // The driver's session runs on the key the server starts it with, the
+    // persona (`scoring_inputs`), and banks under it.
+    let persona = h.listener.persona;
     let scoring = h.listener.scoring.clone().unwrap();
     let family = h.content.family();
     assert_eq!(family, event_logic::Family::Gymkhana);
     let inputs = |speed: f32, now: f64| Inputs {
-        participant: u64::from(participant),
+        participant: persona,
         vehicle: Some({
             let mut vehicle = Vehicle::from_motion(
                 u32::from(car),
@@ -175,13 +178,9 @@ fn slide_score_session(h: &mut Harness, walks: u32) -> (i32, i32) {
             .tick(1. / 30., &inputs(speed, 5.0 + f64::from(walk) / 30.))
             .unwrap();
     }
-    let bank = crate::net::players::events::drift_bank(
-        &scoring,
-        entity.which,
-        &entity.session,
-        participant,
-    )
-    .unwrap();
+    let bank =
+        crate::net::players::events::drift_bank(&scoring, entity.which, &entity.session, persona)
+            .unwrap();
     // The running chain read from the score logic's own replicated field 6
     // (object 7, `event_logic::GYMKHANA_SCORE_CHAIN`), not through the
     // server's bank-plus-chain total.
