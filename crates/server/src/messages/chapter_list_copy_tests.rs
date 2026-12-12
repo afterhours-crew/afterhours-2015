@@ -235,13 +235,15 @@ const EXPECTED: &[Chapter] = &[
     // The REP lull (lane lull, DRAFT STY-B02-004..006): `Rep lull Delay`
     // and `Obj02 Delay` (10 s each; official telemetry 1727 s and 2674 s)
     // and `Obj02 Time Trial + target speed`'s invitation (flat 396, flow 21
-    // row 17269).
+    // row 17269). `FMV Delay` (30 s; official telemetry 3293 s -> 3323 s,
+    // flat 804 at +30,001 ms, flow 21 row 53974) before BuildFMV03.
     Chapter {
         delays: &[
             2_630_848_869_652_559_346,
             2_789_926_376_615_505_061,
             2_749_273_244_013_949_143,
             2_391_498_941_278_400_520,
+            2_877_808_324_770_427_796,
         ],
         invitations: &["gameplay/progression/messages/build_02_obj02_pho_invite_01"],
         // Its garage FMV invitation (#409 round 37, lane garage: official

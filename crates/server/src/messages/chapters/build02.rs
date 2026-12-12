@@ -86,6 +86,16 @@ pub const OBJ02_DELAY: u64 = 2_391_498_941_278_400_520;
 /// `Obj02 Time Trial + target speed` (#137): its activation sends the
 /// invitation [`OBJ02_INVITATION`].
 pub const OBJ02_TIME_TRIAL: u64 = 2_790_938_272_479_611_464;
+/// `FMV Delay` (0x27f0076c919a7394): the installed 30 s timer that the TT042
+/// objective's completion activates; its completion activates BuildFMV03, the
+/// garage-movie objective of the out-driving invitation (flat 804).
+/// OBSERVED official Amy Medium: TT042 objective at 3293 s, FMV Delay at 3323 s
+/// (telemetry); world row 52468 creates owner 253's Alive state at
+/// 1,018,586 ms and row 53974 sends 804 at 1,048,587 ms (+30,001 ms). Without
+/// it in the delays the active objective is never dispatched (reviewer probe
+/// r37/build02-next/check_movie_delay.rs: +29,999 ms empty, +30,000 ms due,
+/// +30,001 ms no duplicate).
+pub const FMV_DELAY: u64 = 2_877_808_324_770_427_796;
 /// UniqueMessageSender #168 (official flat 396, flow 21 row 17269).
 pub const OBJ02_INVITATION: &str = "gameplay/progression/messages/build_02_obj02_pho_invite_01";
 
@@ -112,7 +122,13 @@ pub const POWER_LATCHED_MEMBER: usize = 1;
 pub const OBJ01B_EVENT: &str = "gameplay/gamemodes/timeattack_014_nar";
 
 pub const CHAPTER: Chapter = Chapter {
-    delays: &[OBJ01_DELAY, OBJ01B_DELAY, REP_LULL_DELAY, OBJ02_DELAY],
+    delays: &[
+        OBJ01_DELAY,
+        OBJ01B_DELAY,
+        REP_LULL_DELAY,
+        OBJ02_DELAY,
+        FMV_DELAY,
+    ],
     invitations: &[OBJ02_INVITATION],
     // The garage FMV invitation, registered only with build02's composite
     // video mission (`messages::OUT_DRIVING_COMPOSITES`; installed sequence
