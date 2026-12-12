@@ -31,6 +31,8 @@ pub const MAX_CARS: usize = ai::MAX_AI - crate::ai_settings::RIVAL_CAR_RESERVE;
 /// Disjoint host identity ranges for ambient traffic and roaming rivals.
 /// These are server bookkeeping keys, never client object IDs.
 pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
+/// Disjoint host identity range for server-owned police patrol/pursuit units.
+pub(crate) const POLICE_KEY_START: u64 = 1 << 41;
 
 pub struct Input<'a> {
     pub now: u64,
@@ -462,6 +464,267 @@ impl Population {
         *self.road_counts.entry(placement.spline).or_default() += 1;
         Ok(())
     }
+
+    /// Spawn a police vehicle on a nearby road spline and attach its initial
+    /// pursuit/patrol AI goal and siren/search-light state. Returns `Ok(None)`
+    /// if the loaded traffic catalog has no police vehicle (e.g. minimal test
+    /// fixtures) or no suitable road point is in range.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_police_car(
+        &mut self,
+        world: &mut Players,
+        connection: u8,
+        persona: u64,
+        content: &Content,
+        key: u64,
+        focus_pos: [f32; 3],
+        target_participant: u16,
+        goal: nfs_world::pursuit::CopGoal,
+        siren: bool,
+        search_light: bool,
+    ) -> Result<Option<(ai::Ids, [f32; 3], Changes)>, Error> {
+        let Some(selected) = content.personas.iter().find(|p| {
+            content.vehicles.get(&p.vehicle).is_some_and(|def| {
+                def.profile
+                    .kinds()
+                    .iter()
+                    .any(|k| matches!(k, vehicle::Kind::Siren))
+            })
+        }) else {
+            return Ok(None);
+        };
+        let definition = content
+            .vehicles
+            .get(&selected.vehicle)
+            .ok_or(Error::Shape)?;
+        let Some((position, basis)) = pick_police_spawn_pose(content, focus_pos) else {
+            return Ok(None);
+        };
+        let content_key = name_key(definition.bundle.as_bytes()).map_err(|_| Error::Shape)?;
+        let registration = self
+            .bindings
+            .root_child(content_key)
+            .map_err(|_| Error::Shape)?;
+        let parent = world
+            .objects()
+            .scene(content_key)
+            .ok_or(Error::UnknownObject)?;
+        let blueprint = world
+            .objects()
+            .scene(content.managers.scene)
+            .ok_or(Error::UnknownObject)?;
+        let components = definition
+            .profile
+            .kinds()
+            .iter()
+            .enumerate()
+            .filter(|(_, kind)| matches!(kind, vehicle::Kind::FourBit))
+            .map(|(i, _)| {
+                key.checked_mul(512)
+                    .and_then(|v| v.checked_add(i as u64 + 1))
+                    .ok_or(Error::Bound)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let pose = vehicle::initialize::Pose {
+            position,
+            basis,
+            origin: [0.; 3],
+        };
+        let body = super::construct(
+            definition,
+            super::Request {
+                pose,
+                speed: 0.,
+                authority_group: key,
+                authority_components: &components,
+            },
+            &mut self.authority,
+        )?;
+        let asset = Asset {
+            bundle: asset_bundle(registration.bundle_id)?,
+            type_id: definition.asset_type,
+            local_index: definition.asset_index,
+        };
+        let entity_content = EntityContent::new(
+            vec![Catalog::new(asset.bundle, &definition.catalog)?],
+            vec![],
+        )?
+        .with_vehicles(vec![(asset, definition.profile.clone())])?;
+        let mut changes = Changes::default();
+        let spawned = world
+            .spawn_ai_vehicle(
+                connection,
+                persona,
+                ai::Request {
+                    key,
+                    name: selected.name.as_bytes().to_vec(),
+                    flags: [true, true],
+                    words: [selected.index, u16::MAX],
+                    mode: 0,
+                },
+                vehicle::EntityCreation {
+                    prefix: Prefix {
+                        parent: Some(Parent {
+                            reference: Some(parent),
+                        }),
+                        blueprint,
+                        sub_id: 2,
+                        owner: None,
+                        asset,
+                    },
+                    body,
+                },
+                &entity_content,
+            )?
+            .ok_or(Error::DuplicateObject)?;
+        changes.records.extend(spawned.records);
+        let bound = world.bind_ai_managers(connection, persona, key, content.managers)?;
+        changes.calls.extend(bound.add.map(HostRpc::Participant));
+        changes.calls.extend(bound.bind.map(HostRpc::Actor));
+        changes.calls.extend(bound.enter.map(HostRpc::Participant));
+        changes
+            .calls
+            .extend(bound.tracked.map(HostRpc::WorldActivation));
+        let goal_changes = world.replace_ai_goals(
+            connection,
+            persona,
+            key,
+            vec![police_goal_record(goal, target_participant)],
+            None,
+        )?;
+        changes.records.extend(goal_changes.records);
+        changes.deleted.extend(goal_changes.deleted);
+        if (siren || search_light)
+            && let Some(lights) =
+                world.set_ai_police_lights(connection, persona, key, siren, search_light)?
+        {
+            changes.records.push(lights);
+        }
+        changes.spawned = Some(spawned.ids);
+        Ok(Some((spawned.ids, position, changes)))
+    }
+
+    /// Update an existing police vehicle's AI goal and siren/search-light state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_police_car(
+        &self,
+        world: &mut Players,
+        connection: u8,
+        persona: u64,
+        key: u64,
+        target_participant: u16,
+        goal: nfs_world::pursuit::CopGoal,
+        siren: bool,
+        search_light: bool,
+    ) -> Result<Changes, Error> {
+        let mut changes = Changes::default();
+        let goal_changes = world.replace_ai_goals(
+            connection,
+            persona,
+            key,
+            vec![police_goal_record(goal, target_participant)],
+            None,
+        )?;
+        changes.records.extend(goal_changes.records);
+        changes.deleted.extend(goal_changes.deleted);
+        if let Some(lights) =
+            world.set_ai_police_lights(connection, persona, key, siren, search_light)?
+        {
+            changes.records.push(lights);
+        }
+        Ok(changes)
+    }
+
+    /// Retire and delete a spawned police vehicle cleanly.
+    pub fn remove_police_car(
+        &mut self,
+        world: &mut Players,
+        connection: u8,
+        persona: u64,
+        key: u64,
+    ) -> Result<Changes, Error> {
+        let removed = world.remove_ai_vehicle(connection, persona, key)?;
+        self.authority.remove_group(key);
+        let mut changes = Changes::default();
+        changes.records.extend(removed.records);
+        changes
+            .leave
+            .extend(removed.leave.into_iter().map(HostRpc::Participant));
+        changes
+            .leave
+            .extend(removed.untracked.into_iter().map(HostRpc::WorldActivation));
+        changes.deleted.extend(removed.deleted);
+        Ok(changes)
+    }
+}
+
+fn police_goal_record(
+    goal: nfs_world::pursuit::CopGoal,
+    target_participant: u16,
+) -> (
+    nfs_world::replication::Initial,
+    nfs_world::replication::Update,
+) {
+    use nfs_world::replication::{Initial, Update, target_goal, wander};
+    match goal {
+        nfs_world::pursuit::CopGoal::Patrol => (
+            Initial::LookForLawbreakersGoal(target_goal::LookForLawbreakers {
+                allocation_serial: 0,
+                target: target_participant,
+                flag: false,
+            }),
+            Update::LookForLawbreakersGoal,
+        ),
+        nfs_world::pursuit::CopGoal::Chase => (
+            Initial::ChaseTargetGoal(target_goal::Chase {
+                allocation_serial: 0,
+                target: target_participant,
+            }),
+            Update::ChaseTargetGoal,
+        ),
+        nfs_world::pursuit::CopGoal::Search => (
+            Initial::WanderGoal(wander::Initial {
+                allocation_serial: 0,
+                flags: [false, false, true],
+            }),
+            Update::WanderGoal,
+        ),
+    }
+}
+
+fn pick_police_spawn_pose(content: &Content, focus: [f32; 3]) -> Option<([f32; 3], [[f32; 3]; 3])> {
+    let preferred_min_sq = 120.0 * 120.0;
+    let preferred_max_sq = 280.0 * 280.0;
+    let fallback_max_sq = 650.0 * 650.0;
+    let mut best_preferred: Option<(f32, [f32; 3], [[f32; 3]; 3])> = None;
+    let mut best_fallback: Option<(f32, [f32; 3], [[f32; 3]; 3])> = None;
+
+    for spline in &content.splines {
+        for segment in &spline.segments {
+            if segment.points.len() < 2 {
+                continue;
+            }
+            for pair in segment.points.windows(2) {
+                let d2 = horizontal_distance_squared(focus, pair[0]);
+                if d2 > fallback_max_sq {
+                    continue;
+                }
+                let Some(basis) = road_basis(pair[0], pair[1]) else {
+                    continue;
+                };
+                if d2 >= preferred_min_sq && d2 <= preferred_max_sq {
+                    if best_preferred.as_ref().is_none_or(|b| d2 < b.0) {
+                        best_preferred = Some((d2, pair[0], basis));
+                    }
+                } else if d2 >= 60.0 * 60.0 && best_fallback.as_ref().is_none_or(|b| d2 < b.0) {
+                    best_fallback = Some((d2, pair[0], basis));
+                }
+            }
+        }
+    }
+    best_preferred
+        .or(best_fallback)
+        .map(|(_, pos, basis)| (pos, basis))
 }
 
 fn asset_bundle(stream: u16) -> Result<u16, Error> {

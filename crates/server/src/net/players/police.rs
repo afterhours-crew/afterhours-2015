@@ -13,10 +13,18 @@ use nfs_content::police::{Content as PoliceContent, FineLimiter as ContentLimite
 #[cfg(test)]
 use nfs_world::pursuit::Snapshot;
 use nfs_world::pursuit::{
-    Config, CopObservation, DEFAULT_COOLDOWN_DURATION, DEFAULT_EXCESSIVE_SPEEDING_MPS,
+    Config, CopGoal, CopObservation, DEFAULT_COOLDOWN_DURATION, DEFAULT_EXCESSIVE_SPEEDING_MPS,
     DEFAULT_PERIODIC_BASE_FINE, DEFAULT_SIGHT_RANGE, DEFAULT_SPEEDING_MPS, Engine, Event,
-    FineLimiter, FineRule, Outcome, TickInput, actions,
+    FineLimiter, FineRule, Outcome, Phase, TickInput, actions,
 };
+use nfs_world::replication::players::ai;
+
+/// Maximum distance (meters) before a delegated police car is retired.
+const COP_RETIRE_DIST_SQ: f32 = 850.0 * 850.0;
+/// Grace period (ms) after spawn before distance retirement applies.
+const COP_SPAWN_GRACE_MS: u64 = 2_000;
+/// Hard cap on simultaneously active police cars per session.
+const MAX_ACTIVE_COPS: usize = 5;
 
 /// Bit tag reserving pursuit batch IDs in the listener's session batch space
 /// so they never collide with driving-scoring or event-completion batch IDs.
@@ -204,11 +212,24 @@ struct ParticipantPursuit {
 }
 
 #[derive(Clone, Debug)]
+struct CopUnit {
+    ids: ai::Ids,
+    goal: CopGoal,
+    siren: bool,
+    search_light: bool,
+    born_ms: u64,
+    position: [f32; 3],
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct Runtime {
     config: Config,
     pursuits: BTreeMap<u16, ParticipantPursuit>,
-    /// Active cop participants and their latest world positions.
+    /// Active cop participants/vehicles and their latest world positions.
     cops: BTreeMap<u16, [f32; 3]>,
+    /// Spawned police AI vehicles keyed by host spawn key (`POLICE_KEY_START..`).
+    units: BTreeMap<u64, CopUnit>,
+    next_key: u64,
     completed_ordinal: u64,
     disabled: bool,
 }
@@ -225,9 +246,22 @@ impl Runtime {
             config,
             pursuits: BTreeMap::new(),
             cops: BTreeMap::new(),
+            units: BTreeMap::new(),
+            next_key: crate::traffic_content::population::POLICE_KEY_START,
             completed_ordinal: 0,
             disabled: false,
         }
+    }
+
+    pub fn delegated(&self, world: &Players, connection: u8, persona: u64) -> BTreeMap<u16, u64> {
+        self.units
+            .keys()
+            .filter_map(|&key| {
+                world
+                    .ai_ids(connection, persona, key)
+                    .map(|ids| (ids.vehicle, key))
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -290,14 +324,35 @@ impl PlayerListener {
             return Ok(());
         }
         let focus = self.ai_focus()?;
-        if focus.is_empty() {
-            return Ok(());
+        let connection = HOST_SELECTOR as u8;
+
+        // Refresh live positions of any spawned police vehicles from client physics.
+        let mut live_cops = BTreeMap::new();
+        for (&key, unit) in &mut self.police.units {
+            if let Ok(physics) = self
+                .players
+                .ai_vehicle_physics(connection, self.persona, key)
+                && let Ok(motion) = physics.decode([0.; 3])
+            {
+                unit.position = motion.position;
+            }
+            live_cops.insert(unit.ids.participant, unit.position);
+            live_cops.insert(unit.ids.vehicle, unit.position);
         }
+        if !self.police.units.is_empty() {
+            self.police.cops = live_cops;
+        }
+
         let cops = self.police.cop_observations();
         let mut outcomes: Vec<(u16, Outcome)> = Vec::new();
         let mut pursuit_toggles: Vec<(u16, bool)> = Vec::new();
+        let mut desired_cops: usize = if focus.is_empty() { 0 } else { 1 };
+        let mut target_goal = CopGoal::Patrol;
+        let mut target_siren = false;
+        let mut target_light = false;
+        let mut primary_target: Option<(u16, [f32; 3])> = focus.first().map(|f| (f.id, f.position));
 
-        for f in focus {
+        for f in &focus {
             let speed_mps = (f.velocity[0] * f.velocity[0]
                 + f.velocity[1] * f.velocity[1]
                 + f.velocity[2] * f.velocity[2])
@@ -327,6 +382,15 @@ impl PlayerListener {
                     return Ok(());
                 }
             };
+            if output.snapshot.in_pursuit {
+                desired_cops = desired_cops
+                    .max(usize::from(output.snapshot.desired_cops))
+                    .min(MAX_ACTIVE_COPS);
+                target_goal = output.snapshot.cop_goal;
+                target_siren = output.snapshot.siren_active;
+                target_light = output.snapshot.phase != Phase::Idle;
+                primary_target = Some((f.id, f.position));
+            }
             if output.snapshot.in_pursuit != entry.in_pursuit {
                 entry.in_pursuit = output.snapshot.in_pursuit;
                 pursuit_toggles.push((f.id, entry.in_pursuit));
@@ -382,6 +446,158 @@ impl PlayerListener {
         // Enqueue durable outcome commits (escape REP + stat, or bust fine debit + stat).
         for (participant, outcome) in outcomes {
             self.enqueue_pursuit_outcome(participant, outcome);
+        }
+
+        // Spawn, update or retire live police Crown Victoria vehicles when the
+        // session has traffic content and outbound queue room.
+        if !self.ai_busy()
+            && let (Some(content), Some(population)) =
+                (&self.traffic_content, &self.traffic_population)
+        {
+            let mut population = population.clone();
+            let mut players = self.players.clone();
+            let mut police = self.police.clone();
+            let mut combined = crate::traffic_content::population::Changes::default();
+
+            // 1. Retire distant or excess cops (or all cops when focus is empty).
+            let retire_keys: Vec<u64> = police
+                .units
+                .iter()
+                .filter(|(_, u)| {
+                    focus.is_empty()
+                        || (now_ms.saturating_sub(u.born_ms) > COP_SPAWN_GRACE_MS
+                            && !focus.iter().any(|f| {
+                                let dx = f.position[0] - u.position[0];
+                                let dy = f.position[1] - u.position[1];
+                                let dz = f.position[2] - u.position[2];
+                                dx * dx + dy * dy + dz * dz <= COP_RETIRE_DIST_SQ
+                            }))
+                })
+                .map(|(&k, _)| k)
+                .collect();
+            for key in retire_keys {
+                if let Ok(removed) =
+                    population.remove_police_car(&mut players, connection, self.persona, key)
+                {
+                    combined.leave.extend(removed.leave);
+                    combined.records.extend(removed.records);
+                    combined.deleted.extend(removed.deleted);
+                    if let Some(unit) = police.units.remove(&key) {
+                        police.cops.remove(&unit.ids.participant);
+                        police.cops.remove(&unit.ids.vehicle);
+                    }
+                }
+            }
+
+            // 2. Update goals and siren/search-light state on active cops when phase changes.
+            if let Some((target_id, focus_pos)) = primary_target {
+                let to_update: Vec<u64> = police
+                    .units
+                    .iter()
+                    .filter(|(_, u)| {
+                        u.goal != target_goal
+                            || u.siren != target_siren
+                            || u.search_light != target_light
+                    })
+                    .map(|(&k, _)| k)
+                    .collect();
+                for key in to_update {
+                    if let Ok(changed) = population.update_police_car(
+                        &mut players,
+                        connection,
+                        self.persona,
+                        key,
+                        target_id,
+                        target_goal,
+                        target_siren,
+                        target_light,
+                    ) {
+                        combined.records.extend(changed.records);
+                        combined.deleted.extend(changed.deleted);
+                        if let Some(unit) = police.units.get_mut(&key) {
+                            unit.goal = target_goal;
+                            unit.siren = target_siren;
+                            unit.search_light = target_light;
+                        }
+                    }
+                }
+
+                // 3. Spawn at most one new police vehicle per tick until desired_cops is met.
+                if police.units.len() < desired_cops
+                    && players.ai_count() < ai::MAX_AI
+                    && combined.deleted.is_empty()
+                {
+                    let key = police.next_key;
+                    if let Ok(Some((ids, pos, spawned))) = population.spawn_police_car(
+                        &mut players,
+                        connection,
+                        self.persona,
+                        content,
+                        key,
+                        focus_pos,
+                        target_id,
+                        target_goal,
+                        target_siren,
+                        target_light,
+                    ) {
+                        police.next_key = key.saturating_add(1);
+                        police.units.insert(
+                            key,
+                            CopUnit {
+                                ids,
+                                goal: target_goal,
+                                siren: target_siren,
+                                search_light: target_light,
+                                born_ms: now_ms,
+                                position: pos,
+                            },
+                        );
+                        police.cops.insert(ids.participant, pos);
+                        police.cops.insert(ids.vehicle, pos);
+                        combined.records.extend(spawned.records);
+                        combined.calls.extend(spawned.calls);
+                        combined.deleted.extend(spawned.deleted);
+                        tracing::info!(
+                            participant = ids.participant,
+                            actor = ids.actor,
+                            vehicle = ids.vehicle,
+                            ?target_goal,
+                            siren = target_siren,
+                            count = police.units.len(),
+                            "owned police vehicle spawned"
+                        );
+                    }
+                }
+            }
+
+            if !combined.leave.is_empty()
+                || !combined.records.is_empty()
+                || !combined.calls.is_empty()
+                || !combined.deleted.is_empty()
+            {
+                let mut entries: Vec<_> = split_scenes(
+                    combined.records,
+                    nfs_world::application::OUTBOUND_FRAME_BITS - 104,
+                )?
+                .into_iter()
+                .map(|mut section| {
+                    section.setup = Some(Setup::RawEscape([0; 3]));
+                    (section, Vec::new())
+                })
+                .collect();
+                entries.splice(0..0, super::traffic::ai_departures(&combined.leave));
+                if !combined.calls.is_empty() || !combined.deleted.is_empty() {
+                    let mut section = returning::empty_section();
+                    section.deleted = combined.deleted;
+                    entries.push((section, combined.calls));
+                }
+                if entries.len() <= MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+                    self.players = players;
+                    self.traffic_population = Some(population);
+                    self.police = police;
+                    self.queue_entries(entries);
+                }
+            }
         }
         Ok(())
     }

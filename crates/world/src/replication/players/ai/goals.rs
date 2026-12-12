@@ -129,6 +129,12 @@ impl Players {
                 Initial::TrafficGoal(g) => {
                     g.allocation_serial = serial;
                 }
+                Initial::ChaseTargetGoal(g) => {
+                    g.allocation_serial = serial;
+                }
+                Initial::LookForLawbreakersGoal(g) => {
+                    g.allocation_serial = serial;
+                }
                 _ => return Err(Error::Unsupported),
             }
             let record = next.spawn(initial, update)?;

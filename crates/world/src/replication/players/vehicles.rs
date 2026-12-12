@@ -522,6 +522,56 @@ impl Players {
         )
     }
 
+    /// Update the siren and search-light components of an owned police AI vehicle.
+    pub fn set_ai_police_lights(
+        &mut self,
+        connection: u8,
+        persona: u64,
+        key: u64,
+        siren: bool,
+        search_light: bool,
+    ) -> Result<Option<Record>, Error> {
+        let id = self
+            .ai_ids(connection, persona, key)
+            .ok_or(Error::UnknownObject)?
+            .vehicle;
+        let Some(state::Object {
+            current: Update::Vehicle { binding, fields },
+            ..
+        }) = self.objects.get(id)
+        else {
+            return Err(Error::TypeMismatch);
+        };
+        let mut any = false;
+        let updates = fields
+            .iter()
+            .map(|f| match f {
+                Some(vehicle::Update::Siren { .. }) => {
+                    any = true;
+                    Some(vehicle::Update::Siren {
+                        flags: [Some(siren), Some(siren)],
+                        trigger: false,
+                    })
+                }
+                Some(vehicle::Update::SearchLight(_)) => {
+                    any = true;
+                    Some(vehicle::Update::SearchLight(Some(search_light)))
+                }
+                _ => None,
+            })
+            .collect();
+        if !any {
+            return Ok(None);
+        }
+        self.objects.change(
+            id,
+            Update::Vehicle {
+                binding: binding.clone(),
+                fields: updates,
+            },
+        )
+    }
+
     pub(super) fn participant_has_vehicle(&self, participant: u16, vehicle: u16) -> bool {
         self.vehicles
             .iter()

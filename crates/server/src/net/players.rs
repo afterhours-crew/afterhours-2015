@@ -957,6 +957,10 @@ impl PlayerListener {
             cars.extend(rivals.delegated(players, HOST_SELECTOR as u8, self.persona));
         }
         cars.extend(self.event_state.delegated(players, self.persona));
+        cars.extend(
+            self.police
+                .delegated(players, HOST_SELECTOR as u8, self.persona),
+        );
         for (active, _, _) in self.intro_modes.values() {
             cars.extend(active.delegated(players));
         }
