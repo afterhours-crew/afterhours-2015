@@ -82,6 +82,7 @@ impl PlayerListener {
             && progression.gated_delays.is_empty()
             && progression.level_gated_delays.is_empty()
             && progression.power_gates.is_empty()
+            && progression.rep_lulls.is_empty()
         {
             return Ok(());
         }
@@ -102,6 +103,14 @@ impl PlayerListener {
                     .evaluate(scores)
                     .get(nfs_services::reputation::Field::Level)
             });
+        // The participant's committed total REP, which a REP lull caches
+        // when it arms and compares on every tick (installed
+        // `repmintimelull`: CompareInt #4 on the REP score); unreadable:
+        // only the timeout completes it.
+        let rep = (!progression.rep_lulls.is_empty())
+            .then(|| nfs_services::reputation::Scores::load(loaded).ok())
+            .flatten()
+            .map(|scores| scores.total);
         let owners: Vec<_> = self
             .players
             .player_participants()
@@ -146,7 +155,8 @@ impl PlayerListener {
             } else {
                 self.timer_car_power(participant)
             };
-            let due = timers.entry(participant).or_default().advance_from(
+            let state = timers.entry(participant).or_default();
+            let mut due = state.advance_from(
                 &definitions,
                 loaded.generation(),
                 committed_ms,
@@ -163,6 +173,29 @@ impl PlayerListener {
                 },
                 capacity,
             )?;
+            // A REP lull completes before its timeout once the REP is
+            // strictly above the REP at its activation plus the margin and
+            // the minimum has passed (`RepLull::early`).
+            for lull in &progression.rep_lulls {
+                let room = due.len() < capacity;
+                if state.advance_early(
+                    lull.objective,
+                    lull.timeout,
+                    rep,
+                    world_ms,
+                    room,
+                    |a, b, c| lull.early(a, b, c),
+                ) {
+                    tracing::info!(
+                        participant,
+                        objective = lull.objective,
+                        rep = ?rep,
+                        margin = lull.margin,
+                        "REP lull completed by REP earned after its minimum"
+                    );
+                    due.push(lull.objective);
+                }
+            }
             if due.is_empty() {
                 continue;
             }

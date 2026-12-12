@@ -232,8 +232,18 @@ const EXPECTED: &[Chapter] = &[
     // BuildFMV02, 866 s completions, 876.246 s flat 906 (flow 9 row 41291).
     // Its story event (lane timeattack, DRAFT EVT-TAK-001): `Obj01b Circuit
     // Race`'s TimeAttack_014_NAR (official flow 9 root 6413, row 74674).
+    // The REP lull (lane lull, DRAFT STY-B02-004..006): `Rep lull Delay`
+    // and `Obj02 Delay` (10 s each; official telemetry 1727 s and 2674 s)
+    // and `Obj02 Time Trial + target speed`'s invitation (flat 396, flow 21
+    // row 17269).
     Chapter {
-        delays: &[2_630_848_869_652_559_346, 2_789_926_376_615_505_061],
+        delays: &[
+            2_630_848_869_652_559_346,
+            2_789_926_376_615_505_061,
+            2_749_273_244_013_949_143,
+            2_391_498_941_278_400_520,
+        ],
+        invitations: &["gameplay/progression/messages/build_02_obj02_pho_invite_01"],
         story_events: &[(
             "gameplay/gamemodes/timeattack_014_nar",
             2_646_352_708_348_953_195,

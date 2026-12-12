@@ -268,6 +268,11 @@ pub struct Content {
     /// (`messages::chapters::build02::POWER_GATES`): timed as zero-length
     /// delays that run only while the car is at or above the power.
     pub power_gates: Vec<nfs_content::progression::delays::power::PowerGate>,
+    /// Selected objectives a REP lull completes
+    /// (`messages::chapters::build02::REP_LULLS`): timed by their timeout,
+    /// completed earlier by REP earned after the minimum
+    /// (`net/players/objective_timers.rs`).
+    pub rep_lulls: Vec<nfs_content::progression::delays::rep_lull::RepLull>,
     /// Unique senders behind their objective's `IsActive` and a participant
     /// context guard (`messages::chapters::dragrace01::GUARDED_INVITATIONS`).
     pub guarded_invitations: Vec<nfs_content::messages::context_guarded::Guarded>,
@@ -419,6 +424,33 @@ impl Content {
         self.power_gates = gates;
         Ok(self)
     }
+    /// Attach REP lulls: each names a distinct main objective that no
+    /// other timer times, a minimum not above its timeout. Call after
+    /// [`Self::with_power_gates`].
+    pub fn with_rep_lulls(
+        mut self,
+        lulls: Vec<nfs_content::progression::delays::rep_lull::RepLull>,
+    ) -> Result<Self, Failure> {
+        let known = self.catalog.objective_ids(Branch::Main);
+        let mut ids: BTreeSet<u64> = self
+            .timer_definitions()
+            .iter()
+            .map(|d| d.objective)
+            .collect();
+        if lulls.len() > 16
+            || lulls.iter().any(|l| {
+                !known.contains(&l.objective)
+                    || !ids.insert(l.objective)
+                    || l.margin < 0
+                    || l.minimum > l.timeout
+                    || l.timeout > std::time::Duration::from_secs(4800)
+            })
+        {
+            return Err(Failure::ProfileConfig);
+        }
+        self.rep_lulls = lulls;
+        Ok(self)
+    }
     /// Attach context-guarded invitations: each on a distinct main
     /// objective, with at least one guarding category.
     pub fn with_guarded_invitations(
@@ -487,6 +519,17 @@ impl Content {
                     .map(|g| nfs_content::progression::delays::Delay {
                         objective: g.objective,
                         duration: std::time::Duration::ZERO,
+                    }),
+            )
+            // Installed `repmintimelull`: the timeout Delay completes the
+            // objective; the early completion is the session's
+            // (`timers::State::advance_early`).
+            .chain(
+                self.rep_lulls
+                    .iter()
+                    .map(|l| nfs_content::progression::delays::Delay {
+                        objective: l.objective,
+                        duration: l.timeout,
                     }),
             )
             .collect()
@@ -760,6 +803,7 @@ impl Content {
             gated_delays: Vec::new(),
             level_gated_delays: Vec::new(),
             power_gates: Vec::new(),
+            rep_lulls: Vec::new(),
             guarded_invitations: Vec::new(),
             objective_results: Vec::new(),
             pursuit_completions: Vec::new(),

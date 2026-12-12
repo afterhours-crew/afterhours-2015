@@ -26,3 +26,37 @@ Feature: Start Build 02 with a car that already has the power Amy asks for
     And the driver's car has less than 350 horsepower, or no car can be read
     When any amount of world time passes
     Then the server completes neither power objective and sends no Build 02 race invitation
+
+  # Evidence [TRACED]: the installed build02 chapter (research gap-grounding/briefs/g2-build02.txt; the server's reader `nfs_content::progression::delays::rep_lull` refuses any other shape) activates `Rep lull Delay` (Delay #90, 10 s) when `Obj01b Circuit Race` completes and `Rep lull` when that delay completes. `Rep lull` is completed by the `missionprefabs/repmintimelull` instance #1 with margin Int #114 = 25,000. On the objective's activation edge the prefab caches the total REP (IntCache #8; TRACED to the `repscoreprogressionchannel` total) and starts a 180 s and a 1,200 s world-time Delay. CompareInt #4 `A>B` (current REP greater than cached REP + 25,000) and the 180 s Delay meet at EventAndGate #7. The gate or the 1,200 s Delay completes the objective. Evidence [OBSERVED]: official Amy Medium telemetry: the Time Attack objective at 1717 s, `Rep lull Delay` at 1727 s and `Rep lull` at 2664 s.
+  @STY-B02-004
+  Scenario: After Amy's first Build 02 race, the REP lull completes once the driver has earned more than 25,000 REP and three minutes have passed
+    Given the driver has finished in the top two of the first Build 02 race
+    And 10 seconds of world time have passed since then, so the REP lull is active and the server has noted the driver's REP at that moment
+    When the driver's total REP is more than 25,000 above the noted REP
+    And at least 180 seconds of world time have passed since the REP lull became active
+    Then the server completes the REP lull
+    And exactly 25,000 more REP does not complete it
+
+  # Evidence [TRACED]: the same prefab's 1,200 s Delay #6 completes the objective through CompareBool #3 with no REP condition.
+  @STY-B02-005
+  Scenario: Without enough REP, the REP lull completes after twenty minutes
+    Given the REP lull is active
+    And the driver has not earned more than 25,000 REP since it became active
+    When 1,200 seconds of world time have passed since it became active
+    Then the server completes the REP lull
+
+  # Evidence [OBSERVED]: official Amy Medium telemetry `Obj02 Delay` at 2674 s, 10 s after `Rep lull` (2664 s); flow 21 adds build_02_obj02_pho_invite_01 (flat 396, selector 106 method 2) at row 17269 (2674.249 s) and the client reads it at row 17523. Evidence [TRACED]: `Obj02 Delay` (#134, Delay #97, 10 s) is activated by the REP lull's completion. Its completion activates `Obj02 Time Trial + target speed` (#137), whose IsActive sends UniqueMessageSender #168 (no restrictor).
+  @STY-B02-006
+  Scenario: Ten seconds after the REP lull, Amy invites the driver to the next time trial
+    Given the server has completed the REP lull
+    When 10 more seconds of world time have passed
+    Then the server activates the Build 02 time trial objective
+    And Amy's invitation build_02_obj02_pho_invite_01 arrives in the phone, once, with the activation, and is saved
+
+  # Evidence [OBSERVED]: official Amy Medium, all 84 local REP total-keeper calls across three lobbies (research r37/build02-next/check_lull.py): the REP when the lull became active was 1,725,772 and 25,000 more was already crossed at 2466.742 s, yet the objective completed at 2664 s; from the last lobby's starting REP, 1,750,035, the first crossing is exactly 2664.249 s (flow 21 row 16740, a +12,000 race reward), and invitation 396 followed 10 s later. Evidence [INFERRED]: the installed prefab's IntCache #8 has LoadOnCreate and is loaded on the activation edge, so the lull notes the REP again, and starts its 180 s and 1,200 s again, each time it becomes active in a new session; which client or host hook resets it on a rejoin was not traced.
+  @STY-B02-007
+  Scenario: A REP lull that is active when the driver joins a new session starts again from the driver's REP then
+    Given the REP lull was active in the driver's previous session
+    When the driver joins a new session with the REP lull still active
+    Then the server notes the driver's REP at that moment and counts the 180 and 1,200 seconds from then
+    And REP earned before the new session does not count toward the 25,000
