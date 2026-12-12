@@ -67,7 +67,7 @@ pub fn is_link(meta: &std::fs::Metadata) -> bool {
     }
 }
 
-fn same_or_inside(candidate: &Path, container: &Path) -> bool {
+pub(crate) fn same_or_inside(candidate: &Path, container: &Path) -> bool {
     #[cfg(windows)]
     {
         // Windows paths compare case-insensitively.

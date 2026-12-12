@@ -521,3 +521,40 @@ async fn each_family_records_its_own_completion_value() {
         .into()
     );
 }
+
+// Spec: LCH-DIA-003
+#[test]
+fn executes_lch_dia_003() {
+    use crate::diagnostics::testing::{capture, records};
+    let c = case();
+    let award = c
+        .listener
+        .event_completion(&content(true), c.participant, 1, finish(1), 0, None)
+        .unwrap()
+        .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let output = capture(|| {
+        rt.block_on(async {
+            for t in [10, 11] {
+                c.profile
+                    .credit_for_test(&award, Timestamp(t))
+                    .await
+                    .unwrap();
+            }
+        })
+    });
+    let events = records(&output, "reward.committed");
+    assert_eq!(events.len(), 2, "{output}");
+    for (i, event) in events.iter().enumerate() {
+        let r = &event["fields"];
+        assert_eq!(r["replayed"], i > 0);
+        assert_eq!(r["batch_id"], award.batch_id);
+        assert_eq!(r["event_id"], STANDARD);
+        assert_eq!(r["cash"], award.event.as_ref().unwrap().cash);
+        assert_eq!(r["rep"], award.credit.total);
+        assert_eq!(r["total_rep_after"], events[0]["fields"]["total_rep_after"]);
+    }
+}

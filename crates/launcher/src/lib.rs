@@ -119,3 +119,5 @@ pub(crate) mod testing {
         }
     }
 }
+
+mod startup_diagnostics;

@@ -48,8 +48,10 @@ use nfs_world::{
 };
 
 mod ai;
+mod diagnostics;
 pub(super) mod discovery;
 mod drag_race;
+use nfs_diagnostics::Diagnostic as _;
 mod drift;
 mod finish;
 mod instance_mode;
@@ -167,7 +169,8 @@ struct Held {
     presence: Vec<u16>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Phase {
     Intro,
     /// A drag's lane choice, approaches and start states (`drag_race`).
@@ -183,7 +186,8 @@ enum Pass {
     Full,
     Busts,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Exit {
     Completed,
     Restart,
@@ -711,6 +715,8 @@ impl State {
 /// One frame's event output.
 #[derive(Default)]
 struct Out {
+    finished: Vec<diagnostics::Finished>,
+    retired: Vec<diagnostics::Retired>,
     records: Vec<replication::Record>,
     deleted: Vec<u16>,
     /// Deleted one host frame after the pass's section, ahead of the pass's
@@ -2089,6 +2095,12 @@ impl PlayerListener {
             None => None,
         };
         self.event_state = state;
+        for record in out.finished {
+            record.emit();
+        }
+        for record in out.retired {
+            record.emit();
+        }
         // A new race's driving-style logic may reuse the ghost of the last
         // event's retired one; its banked totals must not stand in for the
         // new session's (`event_banked_properties`) when that session has not
@@ -2423,6 +2435,15 @@ impl PlayerListener {
                 );
             }
             if let Some(mut race) = entry.race.take() {
+                let reason = if state.failed {
+                    diagnostics::Retirement::StateFailed
+                } else if relocating {
+                    diagnostics::Retirement::RestartRelocation
+                } else {
+                    diagnostics::Retirement::ParticipantInactive
+                };
+                out.retired
+                    .push(diagnostics::Retired::capture(participant, &race, reason));
                 let content = catalog
                     .get(race.event_id)
                     .ok_or(replication::Error::UnknownObject)?;
@@ -4630,6 +4651,7 @@ impl PlayerListener {
             .get_mut(&participant)
             .and_then(|e| e.race.as_mut())
             .ok_or(replication::Error::Shape)?;
+        let prior_phase = race.phase;
         race.finish = Some(finish);
         race.phase = Phase::Outro;
         race.deadline = None;
@@ -4736,6 +4758,16 @@ impl PlayerListener {
                 "owned event completion without reputation thresholds; rewards dropped"
             ),
         }
+        out.finished.push(diagnostics::Finished {
+            participant,
+            event_id: race.event_id,
+            standard_event_id: content.standard_event(),
+            prior_phase,
+            position: finish.position,
+            race_ms: finish.race_ms,
+            score: finish.score,
+            reward_batch: race.credit_batch,
+        });
         tracing::info!(
             participant,
             race_ms = finish.race_ms,
@@ -5390,6 +5422,11 @@ impl PlayerListener {
             .get_mut(&participant)
             .ok_or(replication::Error::Shape)?;
         let mut race = entry.race.take().ok_or(replication::Error::Shape)?;
+        let retired = diagnostics::Retired::capture(
+            participant,
+            &race,
+            diagnostics::Retirement::LeaveProcessed,
+        );
         if race.exit == Some(Exit::Restart) {
             // The relocation was recorded at the choice; it starts now, and
             // keeps the old mode's course until it has left free roam
@@ -5519,6 +5556,7 @@ impl PlayerListener {
         // Departed racers exist only after a Restart (above); kept complete.
         let deleted = gone.iter().chain(&departed).copied().collect();
         out.entries.push((packed(Vec::new(), deleted), tail));
+        out.retired.push(retired);
         tracing::info!(participant, game_mode, deleted = ?gone, exit = ?race.exit, "owned event game mode left");
         Ok(())
     }

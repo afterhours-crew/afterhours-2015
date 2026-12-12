@@ -539,3 +539,29 @@ fn links_are_never_followed_into_or_inside_a_session() {
     );
     std::fs::remove_dir_all(base).unwrap();
 }
+
+// Spec: LCH-DIA-004
+#[test]
+fn executes_lch_dia_004() {
+    let data = scratch("retained-summary");
+    let dir = session(&data, &id('b'), t0());
+    std::fs::write(dir.join(SERVER_LOG), b"").unwrap();
+    let older = dir.join("server.stderr.segments");
+    std::fs::create_dir(&older).unwrap();
+    std::fs::write(
+        older.join("server.stderr.000001.log"),
+        b"2026-10-18T08:00:00Z WARN example
+",
+    )
+    .unwrap();
+    let list = listed(&data, &options());
+    let summary = &list.sessions[0];
+    assert_eq!(summary.server_log.as_ref().unwrap().levels.warn, 0);
+    assert!(
+        summary
+            .warnings
+            .iter()
+            .any(|w| w.contains("only the active") && w.contains("server.stderr.segments"))
+    );
+    std::fs::remove_dir_all(data).unwrap();
+}

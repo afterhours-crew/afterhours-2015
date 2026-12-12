@@ -421,6 +421,9 @@ pub fn storage_failure(error: nfs_storage::Error) -> Failure {
             "This database belongs to a different account than its file name; it was not changed.",
         ),
         E::Busy => Failure::internal("The save stayed locked by another process; try again."),
+        E::Database(cause) => {
+            Failure::internal(format!("Cannot inspect the account database: {cause}."))
+        }
         E::Storage => Failure::internal("The account database could not be read."),
         _ => Failure::refused(
             "The account database is damaged or exceeds its bounds; it was not changed.",

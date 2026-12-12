@@ -356,6 +356,7 @@ dependencies = [
  "httparse",
  "miniz_oxide",
  "nfs-afterhours-sys",
+ "nfs-diagnostics",
  "nfs-frostbite",
  "nfs-services",
  "nfs-storage",
@@ -397,6 +398,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "nfs-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
@@ -442,6 +452,7 @@ version = "0.1.0"
 dependencies = [
  "httparse",
  "nfs-content",
+ "nfs-diagnostics",
  "nfs-fire2",
  "nfs-heat2",
  "nfs-lsx",

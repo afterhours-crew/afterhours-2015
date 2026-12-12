@@ -711,3 +711,63 @@ fn narrative_progress_is_keyed_by_the_standard_event_the_client_holds() {
         "reference harnesses without inventory send no progress"
     );
 }
+
+// Spec: LCH-DIA-002
+#[test]
+fn executes_lch_dia_002() {
+    use crate::diagnostics::testing::{capture, records};
+    let mut ids = None;
+    let output = capture(|| {
+        let mut h = finished();
+        ids = Some((h.participant, h.race().event_id));
+        h.run(8300, vec![]);
+        h.listener
+            .event_credit_committed(h.participant, h.race().credit_batch.unwrap());
+        h.run(8500, vec![]);
+        assert!(h.listener.pending_speedwalls.pop_front().is_some());
+        assert!(h.race().awaiting_leave);
+        h.run(8600, vec![h.leave()]);
+        h.run(8700, vec![]);
+    });
+    let (participant, event) = ids.unwrap();
+    let finished = records(&output, "race.finished");
+    let retired = records(&output, "race.retired");
+    assert_eq!((finished.len(), retired.len()), (1, 1), "{output}");
+    for record in [&finished[0], &retired[0]] {
+        assert_eq!(record["fields"]["participant"], participant);
+        assert_eq!(record["fields"]["event_id"], event);
+    }
+    assert_eq!(finished[0]["fields"]["prior_phase"], "racing");
+    assert!(finished[0]["fields"]["race_ms"].as_i64().unwrap() > 0);
+    assert_eq!(retired[0]["fields"]["prior_phase"], "outro");
+    assert_eq!(retired[0]["fields"]["reason"], "leave_processed");
+}
+
+// Spec: LCH-DIA-003
+#[test]
+fn also_lch_dia_003() {
+    use crate::diagnostics::testing::{capture, records};
+    let mut h = finished();
+    let progress = h.race().speedwall.as_ref().unwrap().clone();
+    let (mut host, _) = session(&h);
+    h.listener.pending_speedwalls.push_back(progress.clone());
+    let output = capture(|| {
+        crate::net::queue_speedwalls(&mut h.listener, &mut host, 1).unwrap();
+    });
+    assert!(h.listener.pending_speedwalls.is_empty());
+    let rows = records(&output, "leaderboard.queued");
+    assert_eq!(rows.len(), 1, "{output}");
+    let row = &rows[0]["fields"];
+    assert_eq!(row["event_id"], progress.event_id);
+    assert_eq!(row["position"], progress.position);
+    for (field, bits) in [
+        ("time_ms", progress.time_ms_bits),
+        ("score", progress.score_bits),
+        ("rep", progress.rep_bits),
+    ] {
+        assert_eq!(
+            row[field].as_f64().unwrap(),
+            f64::from(f32::from_bits(bits))
+        );
+    }
+}

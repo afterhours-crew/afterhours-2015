@@ -49,6 +49,8 @@ The regression run also checks [Amy's Build 02 with a car that already has the p
 | Selecting the correct server, driver and world | [Session API](launcher/session-api.feature) · [Profiles and session history](launcher/profile-story-view-sessions.feature) · [Live map](launcher/live-map.feature) · [Playing through a relay](launcher/server-on-another-pc.feature) |
 | Desktop app | [First run, server picker and updater](launcher/updater-and-server-picker.feature) · [Discord activity](freeroam/rich-presence.feature) |
 
+The [tester diagnostics scenarios](launcher/preview-diagnostics.feature) cover early refusals, race results, paid rewards, phone saves and retained output. The draft awaits owner review.
+
 The server and desktop launcher have independent version histories. The Windows terminal bundle shipped as `Afterhours.exe` in server v0.3.0–v0.5.0. The relay run used two roles on one physical PC. The desktop first-run receipts and update-preference checks name the app version or preview they exercised.
 
 ## More settled server contracts

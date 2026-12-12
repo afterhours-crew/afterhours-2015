@@ -5,6 +5,7 @@
 //! Loopback listeners, per-connection tasks, bounded queues and deadlines.
 //! Blocking storage and compatibility TLS work run on bounded blocking workers.
 //! The control edge persists staged settings before writing their acknowledgement.
+use crate::diagnostics::gameplay::LeaderboardQueued;
 use crate::{
     Failure,
     control::{ControlSession, Outcome, PhaseName},
@@ -13,6 +14,7 @@ use crate::{
     seeds::{OsRandom, OsSeeds, fresh},
 };
 use crate::{world_handshake, world_readiness};
+use nfs_diagnostics::Diagnostic as _;
 use nfs_server_support::{discovery, qos_tls};
 use nfs_world::{
     application::{self, Policy},
@@ -1072,6 +1074,7 @@ fn queue_speedwalls(
         match host.queue_content_after_replication(nfs_world::speedwall::CONTENT_TARGET, &bytes) {
             Ok(chunks) => {
                 let (sent, queued) = host.content_progress();
+                LeaderboardQueued::from_progress(connection, progress).emit();
                 info!(
                     connection,
                     chunks,
@@ -1304,6 +1307,7 @@ fn flush_owned(
                             if let Some((stamp, progress)) = result {
                                 let (sent, queued) = host.content_progress();
                                 listener.speedwall_unsent = Some(sent + queued);
+                                LeaderboardQueued::from_progress(connection, progress).emit();
                                 info!(
                                     connection,
                                     event = progress.event_id,
@@ -2004,7 +2008,9 @@ pub async fn run_world<I: WorldIo>(
                     );
                 }
                 Event::Application(application::Event::Queued { .. })
-                | Event::Application(application::Event::Duplicate) => {
+                | Event::Application(
+                    application::Event::Duplicate | application::Event::EmptyControl,
+                ) => {
                     debug!(connection, ?event, "world")
                 }
                 Event::FileStartReleased {

@@ -231,6 +231,21 @@ pub enum Sight {
     Sees,
 }
 
+/// Conditions that hold the hidden-time countdown at its full value.
+#[derive(Clone, Copy, serde::Serialize)]
+pub(crate) struct EscapeHolds {
+    pub initial_delay: bool,
+    pub roadblock: bool,
+    pub spotter: bool,
+    pub close_pursuer: bool,
+}
+
+impl EscapeHolds {
+    fn any(self) -> bool {
+        self.initial_delay || self.roadblock || self.spotter || self.close_pursuer
+    }
+}
+
 /// The crash detector's record of one cop (map `+0x68` entry: `+0x28` the
 /// time upside down, `+0x2c` the flag).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -404,6 +419,10 @@ impl Host {
     pub fn hidden(&self) -> f32 {
         self.hidden
     }
+    /// World time in seconds of the most recent committed host simulation frame.
+    pub(crate) fn last_frame(&self) -> Option<f64> {
+        self.frame_clock
+    }
     /// Whether the crash detector flagged this cop.
     pub fn crashed(&self, cop: u16) -> bool {
         self.crashes.crashed(cop)
@@ -561,27 +580,8 @@ impl Host {
         }
     }
 
-    /// The escape update for one frame of `dt` (module docs, TRACED
-    /// 0x14466c3e0): the hidden time after it.
-    fn escape(&mut self, dt: f32) {
+    pub(crate) fn escape_holds(&self) -> EscapeHolds {
         let l = self.timings.lost_sight;
-        let mut full = false;
-        // 1. The allowed time (0x14466c57a).
-        if self.allowed > 0.0 {
-            self.allowed -= dt;
-            full = true;
-        }
-        // 2. A blocking roadblock near the racer (`r13b`).
-        if self
-            .roadblock
-            .is_some_and(|d| l.cooldown_visible_radius_to_roadblocks >= d)
-        {
-            full = true;
-        }
-        // 3. A spotter that has not crashed (`r12b`).
-        if self.spotter.is_some_and(|s| !self.crashed(s)) {
-            full = true;
-        }
         // 4. A near chasing cop (`dl`) while a cop sees or none reported
         //    (`r15b`).
         // TRACED (lane escape, proposal `pursuit-lost-sight-cops-without-a-car`):
@@ -600,10 +600,31 @@ impl Host {
         });
         let reported = self.listed.values().any(|s| *s != Sight::Added);
         let visible = self.seeing.iter().any(|c| !self.crashed(*c));
-        if near && (!reported || visible) {
-            full = true;
+        EscapeHolds {
+            initial_delay: self.allowed > 0.0,
+            roadblock: self
+                .roadblock
+                .is_some_and(|d| l.cooldown_visible_radius_to_roadblocks >= d),
+            spotter: self.spotter.is_some_and(|s| !self.crashed(s)),
+            close_pursuer: near && (!reported || visible),
         }
-        self.hidden = if full {
+    }
+
+    pub(crate) fn spotter(&self) -> Option<u16> {
+        self.spotter
+    }
+
+    pub(crate) fn cop_distance(&self, cop: u16) -> Option<f32> {
+        self.distances.get(&cop).copied()
+    }
+
+    /// The escape update for one frame of `dt` (0x14466c3e0).
+    fn escape(&mut self, dt: f32) {
+        let holds = self.escape_holds();
+        if holds.initial_delay {
+            self.allowed -= dt;
+        }
+        self.hidden = if holds.any() {
             self.timings.time_hidden_until_cooldown
         } else {
             let left = self.hidden - dt;

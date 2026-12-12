@@ -3355,3 +3355,125 @@ fn the_pursuit_keeps_a_cop_whose_car_has_recorded_host_motion() {
         }
     );
 }
+
+// Spec: LCH-DIA-006 (partly: checks the traced diagnostic fields and their timing)
+#[test]
+fn live_escape_samples_explain_a_held_timer_and_a_loss_of_sight_without_flooding_the_log() {
+    let (mut driver, _, racer, cops) = hosted(1);
+    let officer = cops[0];
+    let output = crate::diagnostics::testing::capture(|| {
+        trigger_after_smashes(&mut driver, 1000, officer, racer, 4);
+        driver.advance_pursuit(1000).unwrap();
+        unseen(&mut driver, 1100, officer);
+        for walk in 33..360 {
+            publish_walk(&mut driver, walk);
+        }
+        // Sample again without stepping the simulation. Its clock must keep the last walk.
+        driver.pursuit.log_escape(15_000, Vec::new());
+    });
+    let records = crate::diagnostics::testing::records(&output, "pursuit.escape_sample");
+    assert!((3..=10).contains(&records.len()), "{}", records.len());
+    let first = &records[0]["fields"];
+    assert_eq!(first["participant"], racer);
+    assert_eq!(first["holds"]["initial_delay"], true);
+    assert!(records.iter().any(|r| {
+        r["fields"]["officers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cop| cop["id"] == officer && cop["sight"] == "lost")
+    }));
+    let cooldown = records
+        .iter()
+        .find(|r| r["fields"]["phase"] == "cooldown")
+        .unwrap();
+    assert_eq!(cooldown["fields"]["hidden_seconds_left"], 0.0);
+    assert_eq!(cooldown["fields"]["mode"], first["mode"]);
+    let last = &records.last().unwrap()["fields"];
+    assert_eq!(last["world_ms"], 15_000);
+    assert_eq!(
+        last["host_frame_ms"],
+        (359_f64 * 1000.0 / 30.0).round() as u64
+    );
+    assert!(
+        cooldown["fields"]["host_frame_ms"].as_u64().unwrap()
+            < last["host_frame_ms"].as_u64().unwrap()
+    );
+}
+
+/// A full set and clear can arrive between two periodic escape samples.
+// Spec: LCH-DIA-008
+#[test]
+fn executes_lch_dia_008() {
+    let (mut driver, _, racer, cops) = hosted(1);
+    let officer = cops[0];
+    trigger_after_smashes(&mut driver, 1000, officer, racer, 4);
+    driver.advance_pursuit(1000).unwrap();
+    let mode = driver.pursuit.session.as_ref().unwrap().1.ids[&Ghost::Mode];
+    let reports = [
+        (1100, 2, officer, "sees", "applied"),
+        (1105, 4, officer, "spotter_set", "applied"),
+        (1171, 4, 0, "spotter_clear", "applied"),
+        (1200, 3, u16::MAX, "lost", "not_listed"),
+        (1210, 7, officer, "unknown", "refused"),
+    ];
+    let output = crate::diagnostics::testing::capture(|| {
+        for (at, method, participant, _, _) in reports {
+            driver.pursuit.inputs.push((
+                at,
+                Claim::Input(ClientInput::Visibility {
+                    method,
+                    participant,
+                }),
+            ));
+        }
+        driver.advance_pursuit(1250).unwrap();
+        driver.advance_pursuit(1300).unwrap();
+    });
+    let rows = crate::diagnostics::testing::records(&output, "pursuit.visibility_report");
+    assert_eq!(rows.len(), reports.len());
+    for (row, (at, method, target, report, outcome)) in rows.iter().zip(reports) {
+        let fields = &row["fields"];
+        assert_eq!(fields["participant"], racer);
+        assert_eq!(fields["mode"], mode);
+        assert_eq!(fields["method"], method);
+        assert_eq!(fields["world_ms"], at);
+        assert_eq!(
+            fields["officer"].as_u64(),
+            (target != 0).then_some(u64::from(target))
+        );
+        assert_eq!(fields["report"], report);
+        assert_eq!(fields["outcome"], outcome);
+    }
+    assert_eq!(rows.last().unwrap()["fields"]["reason"], "range");
+}
+
+/// A deferred publication must produce its visibility decisions exactly once on retry.
+// Spec: LCH-DIA-008
+#[test]
+fn also_lch_dia_008() {
+    let (mut driver, _, racer, cops) = hosted(2);
+    trigger_after_smashes(&mut driver, 1000, cops[0], racer, 4);
+    driver.advance_pursuit(1000).unwrap();
+    // A due publication cannot fit, so this pass will be retried.
+    let queued = driver.outbound.entries.front().unwrap().clone();
+    while driver.outbound.entries.len() < MAX_PENDING {
+        driver.outbound.push_entry(queued.clone());
+    }
+    // Joining the second officer needs outbound space for the new chase roster.
+    sighting(&mut driver, 1900, cops[1], racer);
+    unseen(&mut driver, 1950, cops[0]);
+    let deferred = crate::diagnostics::testing::capture(|| driver.advance_pursuit(2000).unwrap());
+    assert_eq!(driver.pursuit.inputs.len(), 2);
+    assert!(
+        crate::diagnostics::testing::records(&deferred, "pursuit.visibility_report").is_empty()
+    );
+
+    driver.outbound.entries.clear();
+    let committed = crate::diagnostics::testing::capture(|| driver.advance_pursuit(2000).unwrap());
+    assert!(driver.pursuit.inputs.is_empty());
+    let rows = crate::diagnostics::testing::records(&committed, "pursuit.visibility_report");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["fields"]["report"], "lost");
+    assert_eq!(rows[0]["fields"]["world_ms"], 1950);
+}

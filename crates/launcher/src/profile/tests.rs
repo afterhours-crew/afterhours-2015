@@ -1047,3 +1047,25 @@ fn decoded_car_images_appear_on_cars_and_garage_slots() {
     std::fs::remove_dir_all(data).unwrap();
     std::fs::remove_dir_all(game).unwrap();
 }
+
+// Spec: LCH-DIA-005
+#[test]
+fn executes_lch_dia_005() {
+    let data = crate::testing::scratch("save-error-class");
+    let db = accounts(&data).join(format!("{}.sqlite", id(1)));
+    let invalid = [0x5a; 4096];
+    std::fs::write(&db, invalid).unwrap();
+    let failure = Saves::open(&data)
+        .unwrap()
+        .profile(&id(1), &Content::default())
+        .unwrap_err();
+    assert_eq!(failure.exit, crate::exit::Exit::Internal);
+    assert!(
+        failure.message.contains("inspect the account database")
+            && failure.message.contains("not a SQLite database"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(std::fs::read(db).unwrap(), invalid);
+    std::fs::remove_dir_all(data).unwrap();
+}

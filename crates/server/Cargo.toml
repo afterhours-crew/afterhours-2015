@@ -16,6 +16,7 @@ workspace = true
 network-test = ["tokio/fs"]
 
 [dependencies]
+nfs-diagnostics = { path = "../diagnostics" }
 nfs-lsx = { path = "../lsx" }
 httparse = "=1.10.1"
 nfs-fire2 = { path = "../fire2" }
