@@ -551,8 +551,107 @@ fn opening_story_events_prepare_with_their_own_result_reporters() {
     // touge (touge_014_nar, behind filter #69) make 12 (#409, gap 6);
     // speed01's sprint_race_001_nar (Obj2, reporter #173, any result) makes 13
     // (#409, gap 3); build02's `Obj01b Circuit Race` (timeattack_014_nar,
-    // DRAFT EVT-TAK-001; official flow 9 root 6413) makes 14.
-    assert_eq!(rules.len(), 14);
+    // DRAFT EVT-TAK-001; official flow 9 root 6413) makes 14; build02's
+    // `Obj02 Time Trial + target speed` (time_trial_041_nar, speed-gated
+    // EventAndGate #103, any result) and `Obj03 Time Trial`
+    // (time_trial_042_nar) make 16 (#409 round 37 trials). The exact
+    // (event, objective) pairs, so that a missing or an unintended reporter
+    // fails by name; a new chapter event adds its own pair here.
+    let mut pairs = selected.to_vec();
+    pairs.sort_unstable();
+    let mut expected = [
+        (
+            "gameplay/gamemodes/circuitrace_005_nar",
+            2_740_464_867_844_456_122,
+        ),
+        (
+            "gameplay/gamemodes/driftcontest_027_nar",
+            2_518_890_563_418_756_813,
+        ),
+        (
+            "gameplay/gamemodes/driftcontest_029_nar",
+            2_838_912_880_632_049_317,
+        ),
+        (
+            "gameplay/gamemodes/drifttrial_007_nar",
+            2_866_680_567_972_885_865,
+        ),
+        (
+            "gameplay/gamemodes/drifttrial_023_nar",
+            2_690_550_489_176_281_482,
+        ),
+        (
+            "gameplay/gamemodes/drifttrial_024_nar",
+            2_493_080_601_309_776_656,
+        ),
+        (
+            "gameplay/gamemodes/sprint_race_001_nar",
+            2_710_825_135_862_089_248,
+        ),
+        (
+            "gameplay/gamemodes/sprint_race_007_nar",
+            2_320_741_721_389_474_841,
+        ),
+        (
+            "gameplay/gamemodes/sprint_race_034_nar",
+            2_879_990_053_341_782_397,
+        ),
+        (
+            "gameplay/gamemodes/sprint_race_035_nar",
+            2_727_428_630_761_356_406,
+        ),
+        (
+            "gameplay/gamemodes/time_trial_020_nar",
+            2_357_013_514_779_745_870,
+        ),
+        (
+            "gameplay/gamemodes/time_trial_027_nar",
+            2_654_792_359_488_378_079,
+        ),
+        (
+            "gameplay/gamemodes/time_trial_041_nar",
+            2_790_938_272_479_611_464,
+        ),
+        (
+            "gameplay/gamemodes/time_trial_042_nar",
+            2_872_098_137_033_055_154,
+        ),
+        (
+            "gameplay/gamemodes/timeattack_014_nar",
+            2_646_352_708_348_953_195,
+        ),
+        (
+            "gameplay/gamemodes/touge_014_nar",
+            2_675_938_798_991_808_773,
+        ),
+    ];
+    expected.sort_unstable();
+    assert_eq!(pairs, expected);
+    let mut reporters: Vec<_> = rules.iter().map(|r| r.objective).collect();
+    reporters.sort_unstable();
+    let mut objectives: Vec<_> = expected.iter().map(|&(_, o)| o).collect();
+    objectives.sort_unstable();
+    assert_eq!(reporters, objectives, "one result rule per story event");
+    // The two trials' reporters: TT041 completes on any result once the
+    // car reached 67.056 m/s inside its event; TT042 only on a won result
+    // (position score 1), with no speed gate.
+    let rule = |objective| rules.iter().find(|r| r.objective == objective).unwrap();
+    let tt041 = rule(crate::messages::chapters::build02::OBJ02_TIME_TRIAL);
+    eprintln!("build02 Obj02 result rule: {tt041:?}");
+    assert_eq!(
+        tt041.speed.as_ref().map(|g| g.threshold()),
+        Some(67.056_f32)
+    );
+    assert!(tt041.requirement.is_none());
+    let tt042 = rule(crate::messages::chapters::build02::OBJ03_TIME_TRIAL);
+    eprintln!("build02 Obj03 result rule: {tt042:?}");
+    assert!(tt042.speed.is_none());
+    let won = tt042.requirement.as_ref().unwrap();
+    assert_eq!(won.tag, "gameplay/scoring/scoretags/positionscoretag");
+    assert_eq!(
+        won.any,
+        [(nfs_content::progression::results::Compare::Equal, 1)]
+    );
     let obj01b = rules
         .iter()
         .find(|r| r.objective == crate::messages::chapters::build02::OBJ01B_RACE)
