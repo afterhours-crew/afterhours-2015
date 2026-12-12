@@ -91,14 +91,9 @@ pub(crate) fn installed_race_leg_bools_follow_their_saved_integers_after_a_reope
         &serde_json::from_slice(&std::fs::read(&generated.persistent_content).unwrap()).unwrap(),
     )
     .unwrap();
-    let root = std::env::temp_dir().join(format!(
-        "afterhours-race-leg-matrix-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    // Also run by executes_sty_b3m_004 and _007 in the same process: each
+    // call needs its own save.
+    let root = crate::progression::tests::fresh_directory("afterhours-race-leg-matrix");
     let repo = SqliteRepository::open_owned_directory(&root).unwrap();
     let who = AccountId::from_owned_config([0x5a; 16]).unwrap();
     repo.open(who).unwrap();

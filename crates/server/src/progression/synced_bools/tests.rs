@@ -377,14 +377,9 @@ fn race_leg_flag_closes_only_on_a_positive_saved_value() {
 // Spec: STY-B3M-005
 #[test]
 fn race_leg_flags_are_restored_from_a_reopened_save() {
-    let root = std::env::temp_dir().join(format!(
-        "afterhours-race-legs-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    // Also run by executes_sty_b3m_004 in the same process: each call needs
+    // its own save.
+    let root = crate::progression::tests::fresh_directory("afterhours-race-legs");
     let content = Content::from_json(&race_legs())
         .unwrap()
         .with_messages(messages());
