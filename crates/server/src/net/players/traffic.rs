@@ -110,27 +110,56 @@ impl PlayerListener {
                 _ if arriving.contains(&participant) => {}
                 _ => continue,
             }
-            let Some((&car, _)) = self
-                .world_cars
-                .iter()
-                .find(|(_, (owner, ready))| *owner == participant && *ready)
-            else {
+            let Some(car) = self.ready_world_car(participant) else {
                 continue;
             };
-            let motion = self
-                .players
-                .vehicle_physics(HOST_SELECTOR as u8, self.persona, car)?
-                .decode([0.; 3])?;
-            focus.push(Focus {
-                id: participant,
-                position: motion.position,
-                velocity: motion.velocity,
-                forward: replication::vehicle::orientation::basis_from_quaternion(
-                    motion.quaternion,
-                )?[2],
-            });
+            focus.push(self.car_focus(participant, car)?);
         }
         Ok(focus)
+    }
+    fn ready_world_car(&self, participant: u16) -> Option<u16> {
+        self.world_cars
+            .iter()
+            .find(|(_, (owner, ready))| *owner == participant && *ready)
+            .map(|(&car, _)| car)
+    }
+    fn car_focus(&self, participant: u16, car: u16) -> Result<Focus, replication::Error> {
+        let motion = self
+            .players
+            .vehicle_physics(HOST_SELECTOR as u8, self.persona, car)?
+            .decode([0.; 3])?;
+        Ok(Focus {
+            id: participant,
+            position: motion.position,
+            velocity: motion.velocity,
+            forward: replication::vehicle::orientation::basis_from_quaternion(motion.quaternion)?
+                [2],
+        })
+    }
+    /// The pursued racer's own car for its pursuit while [`Self::ai_focus`]
+    /// leaves it out only because its free-roam presentation is pending:
+    /// in free roam with its ready world car, not yet (or not again)
+    /// presented, and not leaving for a Restart. A crash recovery goes
+    /// back to free roam before the world activation presents the driver
+    /// again (#409 round 37 join4: a full pass in between); the racer
+    /// drives that car meanwhile, and the escape and cooldown updates
+    /// measure the cops against it (`pursuit::host`, from the racer's
+    /// vehicle). Without it the host kept the distances of the last pose
+    /// it was given (lane copdist: a racer relocated 400 m from a seeing
+    /// cop at the recovery stayed hidden-time full until the
+    /// presentation).
+    pub(super) fn pursued_car_focus(&self, participant: u16) -> Option<Focus> {
+        if self.free_roam_presented.contains(&participant)
+            || self.event_state.restart_leaving().any(|p| p == participant)
+            || !matches!(
+                self.participants.stage(participant),
+                Some(Stage::FreeRoam | Stage::ReturnPrompted)
+            )
+        {
+            return None;
+        }
+        let car = self.ready_world_car(participant)?;
+        self.car_focus(participant, car).ok()
     }
     /// The next world tick at or before `now` that the time-driven state has
     /// not advanced to, and records it as done. Ticks lie on the world

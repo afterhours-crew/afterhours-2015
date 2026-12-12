@@ -2964,6 +2964,7 @@ mod arrest_meter;
 mod cooldown_progress;
 pub(in crate::net::players) mod course_focus;
 mod distance;
+mod escape_distance;
 mod event_bust;
 mod event_release;
 mod instance_patrol_resume;

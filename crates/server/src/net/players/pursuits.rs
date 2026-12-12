@@ -1689,12 +1689,21 @@ impl PlayerListener {
         // none known without one (the prompt then runs on its caps alone,
         // and nothing is chased or busted).
         #[cfg(test)]
-        let focus = match &self.pursuit.focus {
+        let mut focus = match &self.pursuit.focus {
             Some(focus) => focus.clone(),
             None => self.ai_focus().unwrap_or_default(),
         };
         #[cfg(not(test))]
-        let focus = self.ai_focus().unwrap_or_default();
+        let mut focus = self.ai_focus().unwrap_or_default();
+        // The pursued racer drives its world car while its free-roam
+        // presentation is pending (`pursued_car_focus`): its pursuit
+        // measures that car, not the last pose the focus gave.
+        if let Some((_, _, pursued)) = &self.pursuit.session
+            && !focus.iter().any(|f| f.id == *pursued)
+            && let Some(own) = self.pursued_car_focus(*pursued)
+        {
+            focus.push(own);
+        }
         let speeds: BTreeMap<u16, f32> = focus.iter().map(|f| (f.id, length(f.velocity))).collect();
         let positions: BTreeMap<u16, [f32; 3]> = focus.iter().map(|f| (f.id, f.position)).collect();
         // The cops' poses from their latest reports. The traffic advance
