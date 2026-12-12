@@ -64,6 +64,9 @@ pub(crate) struct State {
     /// story callback. Other accounts and restored sessions have no such origin.
     result_origin: Option<(u64, ResultOrigin)>,
     timers: BTreeMap<u64, Timer>,
+    /// Per early-completing timer (`advance_early`): the deadline it was
+    /// armed with and the value cached then (None: unreadable).
+    cached: BTreeMap<u64, (u64, Option<i32>)>,
 }
 impl State {
     pub(crate) fn generation(&self) -> Option<u64> {
@@ -173,9 +176,58 @@ impl State {
                 due.push(id);
             }
         }
+        let armed = &next.timers;
+        next.cached.retain(|id, _| armed.contains_key(id));
         next.last_ms = Some(now_ms);
         *self = next;
         Ok(due)
+    }
+    /// An objective whose timer is its `timeout` and which may complete
+    /// earlier on a value read when the timer armed (installed
+    /// `repmintimelull`: IntCache #8 loads the REP on the activation edge
+    /// that starts both Delays). Call after [`Self::advance_from`] on the
+    /// same tick. The first call after the timer arms caches `value`; a
+    /// later call queues the objective, once, when `early(cached, value,
+    /// elapsed since the timer armed)` holds and `room` allows. A queued
+    /// early completion is due now, not held to the timeout's deadline.
+    /// Without an armed timer (inactive, completed) it does nothing.
+    pub(crate) fn advance_early(
+        &mut self,
+        objective: u64,
+        timeout: std::time::Duration,
+        value: Option<i32>,
+        now_ms: u64,
+        room: bool,
+        early: impl Fn(i32, i32, std::time::Duration) -> bool,
+    ) -> bool {
+        let Some(timer) = self.timers.get_mut(&objective) else {
+            self.cached.remove(&objective);
+            return false;
+        };
+        let start = match self.cached.get(&objective) {
+            Some(&(deadline, start)) if deadline == timer.deadline_ms => start,
+            _ => {
+                self.cached.insert(objective, (timer.deadline_ms, value));
+                value
+            }
+        };
+        if timer.queued || !room {
+            return false;
+        }
+        let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        let armed_ms = timer.deadline_ms.saturating_sub(timeout_ms);
+        let elapsed = std::time::Duration::from_millis(now_ms.saturating_sub(armed_ms));
+        let (Some(start), Some(current)) = (start, value) else {
+            return false;
+        };
+        if !early(start, current, elapsed) {
+            return false;
+        }
+        timer.queued = true;
+        timer.deadline_ms = now_ms;
+        timer.dispatch_ms = now_ms;
+        self.cached.insert(objective, (now_ms, Some(start)));
+        true
     }
 }
 

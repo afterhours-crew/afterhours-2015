@@ -310,3 +310,128 @@ async fn an_account_read_folds_legacy_corner_rows_into_the_score_walls() {
     profile.current_speedwall(Timestamp(8)).await.unwrap();
     assert_eq!(c.repository.snapshot(c.account).unwrap(), after);
 }
+
+/// A time attack's speed wall records the driver's best lap, the lap its
+/// results present as field 24, not the 180 s EventTime the race lasted.
+/// OBSERVED (official Amy Medium after the narrative `timeattack_014`):
+/// registry 93 at row 85850 names the standard event 3837778086 with time
+/// 24934 ms and position 1, which is result field 24 at row 85283; the
+/// official E1288 amy-medium wall then shows 25,203 -> 24,934 -> 24,823, the
+/// best laps. Both installed variants report under the standard wall, on the
+/// wire (the Speedwall progress) and in the stored best row; a slower later
+/// lap keeps the best. A lapless finish keeps the race time (open: no
+/// official lapless sample). Installed content (`AFTERHOURS_GAME_DIR`).
+// Proposal: specs/proposals/time-attack-wall-time-and-lap-board.md, TAK-WALL-001.
+#[tokio::test]
+async fn a_time_attack_s_speed_wall_records_the_best_lap_on_the_wire_and_in_the_stored_row() {
+    let Some(mut installed) = crate::event_logic::installed_tests::installed() else {
+        return;
+    };
+    const STORY: &str = "gameplay/gamemodes/timeattack_014_nar";
+    const ORDINARY: &str = "gameplay/gamemodes/timeattack_014";
+    const STANDARD: u32 = 3_837_778_086;
+    let prepared = installed.prepare(&[STORY, ORDINARY]);
+    let content = |id: &str| {
+        prepared
+            .contents()
+            .find(|c| c.event().game_mode_id == id)
+            .unwrap_or_else(|| panic!("{id} prepared"))
+            .clone()
+    };
+    let c = case();
+    let (raced, car) = crate::net::players::events::tests::speedwall::raced_listener();
+    // (variant, opponents + 1, best lap, stored best time afterwards)
+    for (ordinal, (id, joined, lap, best)) in [
+        (STORY, 4, 25_203, 25_203.),
+        (ORDINARY, 3, 24_934, 24_934.),
+        (STORY, 4, 26_000, 24_934.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let content = content(id);
+        let finish = run(1, 180_000, None);
+        let finish = crate::event_logic::Finish {
+            participants: joined,
+            ..finish
+        };
+        let property = content
+            .presented_lap()
+            .expect("a time attack presents its lap");
+        let properties: BTreeMap<_, _> = [(property.clone(), lap)].into();
+        let results = crate::event_logic::Results {
+            finish,
+            properties: &properties,
+            awards: None,
+        };
+        assert_eq!(content.wall_time_ms(results), lap, "{id}");
+        let progress = raced
+            .event_speedwall(&content, &raced.players, car, results)
+            .unwrap()
+            .expect("a raced car reports progress");
+        assert_eq!(
+            f32::from_bits(progress.time_ms_bits),
+            lap as f32,
+            "{id}: wire time"
+        );
+        assert_eq!(progress.score_bits, 0, "{id}");
+        assert_eq!(
+            (progress.event_id, progress.position),
+            (STANDARD, 1),
+            "{id}"
+        );
+        let award = c
+            .listener
+            .event_completion(
+                &content,
+                c.participant,
+                ordinal as u64 + 1,
+                finish,
+                0,
+                Some(&progress),
+            )
+            .unwrap()
+            .unwrap();
+        let event = award.event.as_ref().unwrap();
+        assert_eq!(event.event_id, STANDARD, "{id}");
+        assert_eq!(
+            event.speedwall,
+            Some(
+                nfs_services::speedwall::Circuit {
+                    time_ms: lap as u32,
+                    rep: f32::from_bits(progress.rep_bits) as i32,
+                    position: 1,
+                    vehicle: "ID_CAR_CONSTRUCTED_SHORT_NAME".into(),
+                }
+                .into()
+            ),
+            "{id}: the completion's row"
+        );
+        c.profile
+            .credit_for_test(&award, Timestamp(100 + ordinal as u64))
+            .await
+            .unwrap();
+        let (ints, floats) = &c.walls()[&STANDARD];
+        assert_eq!(
+            ints,
+            &[
+                ("Attempts".to_owned(), ordinal as i32 + 1),
+                ("Position".to_owned(), 1)
+            ],
+            "{id}"
+        );
+        assert_eq!(
+            floats.iter().find(|(k, _)| k == "Time").map(|(_, v)| *v),
+            Some(best),
+            "{id}: the stored best time"
+        );
+        // Without a completed lap the race time stays (open).
+        let empty = BTreeMap::new();
+        let lapless = crate::event_logic::Results {
+            properties: &empty,
+            ..results
+        };
+        assert_eq!(content.wall_time_ms(lapless), 180_000, "{id}");
+    }
+    assert_eq!(c.walls().len(), 1, "one standard wall for both variants");
+}

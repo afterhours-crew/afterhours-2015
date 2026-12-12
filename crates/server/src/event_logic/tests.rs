@@ -2002,6 +2002,51 @@ fn a_time_trial_is_judged_against_its_authored_target() {
     assert_eq!(race.record_completion(), RecordCompletion::Position);
 }
 
+/// The time-attack family (official Amy Medium flow 9, story root 6413):
+/// the race sound logic with the mode (row 74661), the race intro, its own
+/// result tracking (row 75383) and result analysis (row 85283), no score
+/// logic, not ranked by crossing order, ended by its timer, award before REP
+/// (INFERRED: every result analysis of the census) and COMP 1 (INFERRED).
+/// The other families keep their end: only drift contests share the timer.
+// Spec: EVT-TAK-001
+// Spec: EVT-TAK-002
+#[test]
+fn the_build02_time_attack_family_follows_its_official_creations() {
+    let family = Family::of(request::TIME_ATTACK_MODE).unwrap();
+    assert_eq!(family, Family::TimeAttack);
+    assert!(request::PLAYABLE_MODES.contains(&request::TIME_ATTACK_MODE));
+    assert_eq!(family.sound(), Some(request::SOUND));
+    assert_eq!(family.intro_sequence(), request::INTRO_SEQUENCE);
+    assert_eq!(family.intro_ready(), RACE_INTRO_READY);
+    assert_eq!((family.score_logic(), family.score_chain()), (None, None));
+    assert_eq!(
+        family.result_tracking(),
+        Some("gameplay/scoring/timeattackresulttrackinglogic")
+    );
+    assert_eq!(
+        family.results_logic(),
+        "gameplay/scoring/timeattackresultanalysislogic"
+    );
+    assert!(!family.ongoing_score() && !family.ranked());
+    assert!(!family.holds_at_line() && !family.scores_opponents());
+    assert!(family.ends_on_timer() && Family::DriftContest.ends_on_timer());
+    for other in [
+        Family::Sprint,
+        Family::Circuit,
+        Family::TimeTrial,
+        Family::DriftTrial,
+        Family::Touge,
+        Family::Drag,
+    ] {
+        assert!(!other.ends_on_timer(), "{other:?}");
+    }
+    assert_eq!(
+        ScoreOrder::resolve(family.results_logic(), "SpeedWall_TimeAttack").unwrap(),
+        ScoreOrder::AwardFirst
+    );
+    assert_eq!(family.record_completion(), RecordCompletion::Constant(1));
+}
+
 /// The touge family (grounding 2026-12-03): no sound logic (official touge
 /// 002 at 80.498 s), the drift intro, the touge score logic with its chain
 /// at object 8, the contest's result analysis (award before REP), placement

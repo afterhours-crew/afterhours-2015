@@ -1044,13 +1044,15 @@ impl AssetIndex {
         // reward channels; extraction refuses a circuit whose channels are not
         // bound or whose first tier disagrees with the start area. Drift
         // contests and touges place by score through their own cash channel
-        // and the same REP channel. Other families have no placement tiers.
+        // and the same REP channel; time attacks place by lap through theirs
+        // (`rewards::cash_channel`). Other families have no placement tiers.
         let placement_rewards = matches!(
             gm_name.as_str(),
             "gameplay/gamemodes/racegamemode"
                 | "gameplay/gamemodes/circuitracegamemode"
                 | "gameplay/gamemodes/driftcontestgamemode"
                 | "gameplay/gamemodes/tougegamemode"
+                | "gameplay/gamemodes/timeattackgamemode"
         )
         .then(|| {
             rewards::extract(

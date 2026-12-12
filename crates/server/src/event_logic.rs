@@ -148,6 +148,12 @@ pub enum Family {
     /// `dragracegamemode`, drag_race_001..005 (E1285, outlaw-drag, robyn,
     /// amy-hard and outlaw-medium-long official decodes).
     Drag,
+    /// `timeattackgamemode`: laps of a circuit until the authored event timer
+    /// runs out, then everyone is placed (DRAFT `specs/events/time-attack.feature`;
+    /// OBSERVED official Amy Medium flow 9: story root 6413, tracking at row
+    /// 75383, result analysis and awards at row 85283, 180.006 s later, the
+    /// installed 180 s EventTime of `timeattack_014_nar`).
+    TimeAttack,
 }
 impl Family {
     pub fn of(game_mode: &str) -> Option<Self> {
@@ -159,6 +165,7 @@ impl Family {
             "gameplay/gamemodes/driftcontestgamemode" => Self::DriftContest,
             "gameplay/gamemodes/tougegamemode" => Self::Touge,
             "gameplay/gamemodes/dragracegamemode" => Self::Drag,
+            request::TIME_ATTACK_MODE => Self::TimeAttack,
             _ => return None,
         })
     }
@@ -167,7 +174,9 @@ impl Family {
     /// official touge_002 at 80.498 s: the touge creates none).
     pub fn sound(self) -> Option<&'static str> {
         match self {
-            Self::Sprint | Self::Circuit => Some(request::SOUND),
+            // OBSERVED: the story Time Attack creates `gamemodesoundplb` 6415
+            // with its root 6413 (flow 9 row 74661).
+            Self::Sprint | Self::Circuit | Self::TimeAttack => Some(request::SOUND),
             Self::DriftContest => Some("gameplay/gamemodes/gamemodesoundunrulyplb"),
             // No sound logic among the official drag creations (outlaw-drag
             // 001 1046.503-1046.683 s, E1285 4094.739-4096.038 s).
@@ -182,7 +191,7 @@ impl Family {
             Self::DriftTrial => Some("gameplay/scoring/drifttrialscorelogic"),
             Self::DriftContest => Some("gameplay/scoring/driftcontestscorelogic"),
             Self::Touge => Some("gameplay/scoring/tougescorelogic"),
-            Self::Sprint | Self::Circuit | Self::TimeTrial | Self::Drag => None,
+            Self::Sprint | Self::Circuit | Self::TimeTrial | Self::Drag | Self::TimeAttack => None,
         }
     }
     /// The score logic's synchronized running chain (official ghost field 6):
@@ -196,14 +205,16 @@ impl Family {
             Self::DriftTrial => Some(5),
             Self::DriftContest => Some(6),
             Self::Touge => Some(8),
-            Self::Sprint | Self::Circuit | Self::TimeTrial | Self::Drag => None,
+            Self::Sprint | Self::Circuit | Self::TimeTrial | Self::Drag | Self::TimeAttack => None,
         }
     }
     /// The intro sequence (drift modes and touges play the drift intro,
     /// E1284; official touge 002 at 80.699 s).
     pub fn intro_sequence(self) -> &'static str {
         match self {
-            Self::Sprint | Self::Circuit | Self::TimeTrial => request::INTRO_SEQUENCE,
+            Self::Sprint | Self::Circuit | Self::TimeTrial | Self::TimeAttack => {
+                request::INTRO_SEQUENCE
+            }
             Self::DriftTrial | Self::DriftContest | Self::Touge => {
                 "gameplay/sequences/driftintrosequence"
             }
@@ -217,7 +228,7 @@ impl Family {
     /// after the creation and the host's Stop follows 0.1-0.4 s later.
     pub fn intro_ready(self) -> u32 {
         match self {
-            Self::Sprint | Self::Circuit | Self::TimeTrial => RACE_INTRO_READY,
+            Self::Sprint | Self::Circuit | Self::TimeTrial | Self::TimeAttack => RACE_INTRO_READY,
             Self::DriftTrial | Self::DriftContest | Self::Touge => DRIFT_INTRO_READY,
             Self::Drag => DRAG_INTRO_READY,
         }
@@ -229,6 +240,8 @@ impl Family {
             // 001 #4062 at 1091.287 s).
             Self::Sprint | Self::Circuit | Self::Drag => Some(request::RESULT_TRACKING),
             Self::TimeTrial => Some("gameplay/scoring/timetrialeventresulttrackinglogic"),
+            // OBSERVED: 6478 at flow 9 row 75383, with the driving style.
+            Self::TimeAttack => Some(TIME_ATTACK_TRACKING),
             Self::DriftTrial | Self::DriftContest | Self::Touge => None,
         }
     }
@@ -247,6 +260,8 @@ impl Family {
             // (outlaw-drag 001 #4149 at 1109.493 s).
             Self::Sprint | Self::Circuit | Self::Drag => request::OUTRO,
             Self::TimeTrial => "gameplay/scoring/timetrialeventresultanalysislogic",
+            // OBSERVED: 7484 at flow 9 row 85283, beside the awards 7483.
+            Self::TimeAttack => TIME_ATTACK_ANALYSIS,
             Self::DriftTrial => "gameplay/scoring/drifttrialeventresultanalysislogic",
             Self::DriftContest | Self::Touge => {
                 "gameplay/scoring/driftcontesteventresultanalysislogic"
@@ -268,6 +283,24 @@ impl Family {
     pub fn holds_at_line(self) -> bool {
         self == Self::Touge
     }
+    /// Whether the participant set is created in the mode's start frame and
+    /// goes with the intro in the countdown frame, which creates none:
+    /// touges (official touge 002) and time attacks (OBSERVED flow 9: set
+    /// 6417 created with root 6413 at row 74661, deleted with the intro
+    /// participant logic 6418 at row 75383, where only the tracking 6478 and
+    /// the driving style 6472 are created).
+    pub fn set_with_intro(self) -> bool {
+        matches!(self, Self::Touge | Self::TimeAttack)
+    }
+    /// Whether the event ends for everyone when its authored EventTime runs
+    /// out after the start, not at the route's end: drift contests (official
+    /// 029: the Waypoints state lasts the 120 s EventTime) and time attacks
+    /// (official flow 9: tracking 1,493.224 s, result analysis 1,673.230 s =
+    /// 180.006 s, the installed 180 s EventTime; the mode authors no
+    /// FinishLine transition, Waypoints leaves to the outro on its timer).
+    pub fn ends_on_timer(self) -> bool {
+        matches!(self, Self::DriftContest | Self::TimeAttack)
+    }
     /// Whether the family's opponents run their own copy of the score logic
     /// on the host (drift contests, E1026 029; touges, official touge 002:
     /// AI scores beside the player's in the standings slots).
@@ -285,7 +318,10 @@ impl Family {
     pub fn record_completion(self) -> RecordCompletion {
         match self {
             Self::Sprint => RecordCompletion::Position,
-            Self::Circuit | Self::DriftContest => RecordCompletion::Constant(1),
+            // INFERRED from the per-kind constant above: the ordinary
+            // `timeattack_014` shares the time-attack wall kind (no official
+            // 2050/71 row of it was censused).
+            Self::Circuit | Self::DriftContest | Self::TimeAttack => RecordCompletion::Constant(1),
             // DragRace COMP 0 in all 5 rows of the same census.
             Self::TimeTrial | Self::DriftTrial | Self::Touge | Self::Drag => {
                 RecordCompletion::Constant(0)
@@ -309,6 +345,10 @@ pub enum ScoreOrder {
 }
 /// The SpeedWall category of drag events.
 pub const DRAG_WALL: &str = "SpeedWall_DragRace";
+/// The time attack's result-tracking logic (official 6478, flow 9 row 75383).
+pub const TIME_ATTACK_TRACKING: &str = "gameplay/scoring/timeattackresulttrackinglogic";
+/// The time attack's result analysis (official 7484, flow 9 row 85283).
+pub const TIME_ATTACK_ANALYSIS: &str = "gameplay/scoring/timeattackresultanalysislogic";
 impl ScoreOrder {
     /// The order for an event whose finish creates `finish_logic`, in the
     /// SpeedWall `category`. No suffix match: `raceeventresultanalysislogic`
@@ -323,6 +363,10 @@ impl ScoreOrder {
             "gameplay/scoring/driftcontesteventresultanalysislogic"
             | "gameplay/scoring/drifttrialeventresultanalysislogic"
             | "gameplay/scoring/timetrialeventresultanalysislogic" => Self::AwardFirst,
+            // INFERRED: every result-analysis finish logic of the census sends
+            // the award first (20 of 20 named); no official time-attack
+            // keeper pair was censused.
+            TIME_ATTACK_ANALYSIS => Self::AwardFirst,
             _ => return Err(Error::Unsupported),
         };
         Ok(if category == DRAG_WALL {
@@ -950,8 +994,24 @@ enum Presented {
     TargetScore,
     /// A bonus or multiplier this host does not offer [0].
     Zero,
+    /// A time attack's best completed lap in milliseconds: the participant
+    /// property the field mirrors, written at the timer (official flow 9 row
+    /// 85283: result analysis 7484 field 24 = 24934, the human's last
+    /// first-slot sorter value on tracking 6478).
+    Lap,
 }
-const RESULTS: [(&str, usize, Presented); 38] = [
+const RESULTS: [(&str, usize, Presented); 43] = [
+    // The time attack's own result analysis fields (OBSERVED official Amy
+    // Medium flow 9, `timeattack_014_nar` human win, analysis 7484 at row
+    // 85283: field 3 (object 1) = 1, field 4 (object 8) = 7000, the first
+    // tier's cash, field 24 (object 4) = 24934 the best lap, fields 25
+    // (object 6) and 32 (object 3) = 0). Its score, REP and group-play
+    // fields come from the shared prefabs below.
+    (TIME_ATTACK_ANALYSIS, 1, Presented::Position),
+    (TIME_ATTACK_ANALYSIS, 8, Presented::Cash),
+    (TIME_ATTACK_ANALYSIS, 4, Presented::Lap),
+    (TIME_ATTACK_ANALYSIS, 6, Presented::Zero),
+    (TIME_ATTACK_ANALYSIS, 3, Presented::Zero),
     // Drift result analyses, from full decodes of the official creations
     // (contest 027 E1026 manu and 029_nar lost/won, trial 023_nar mro).
     (
@@ -1376,7 +1436,10 @@ impl Content {
             .game_mode_logics
             .iter()
             .flat_map(|l| &l.fields)
-            .any(|f| presented(f) == Some(Presented::Category) && f.mirrors.is_none())
+            .any(|f| {
+                matches!(presented(f), Some(Presented::Category | Presented::Lap))
+                    && f.mirrors.is_none()
+            })
         {
             return Err(Error::Shape);
         }
@@ -1702,6 +1765,31 @@ impl Content {
             .filter_map(|f| f.mirrors.as_ref())
             .collect()
     }
+    /// The participant property a time attack's results present as the best
+    /// lap (`Presented::Lap`); None for other families.
+    pub fn presented_lap(&self) -> Option<&Property> {
+        self.logic(Owner::GameMode, self.family.results_logic(), 0)
+            .ok()?
+            .fields
+            .iter()
+            .find(|f| presented(f) == Some(Presented::Lap))
+            .and_then(|f| f.mirrors.as_ref())
+    }
+    /// The time a finish's speed wall records, in ms: the best lap the
+    /// results present ([`Self::presented_lap`]) where the event presents
+    /// one and the driver completed a lap, else the race time. OBSERVED
+    /// (official Amy Medium after the narrative `timeattack_014`): registry
+    /// 93 at row 85850 names the standard event 3837778086 with time 24934
+    /// ms and position 1, the winner's own best lap, which the result
+    /// analysis presents as field 24 at row 85283; the 180 s EventTime is
+    /// never a wall time. A time attack without a completed lap keeps the
+    /// race time (no official lapless sample; open).
+    pub fn wall_time_ms(&self, results: Results<'_>) -> i32 {
+        self.presented_lap()
+            .and_then(|lap| results.properties.get(lap))
+            .copied()
+            .unwrap_or(results.finish.race_ms)
+    }
     pub fn category(&self) -> &str {
         &self.category
     }
@@ -2012,7 +2100,7 @@ impl Content {
                     .unwrap_or(0)
             };
             let number = match presented(field)? {
-                Presented::Category => category(field),
+                Presented::Category | Presented::Lap => category(field),
                 // Driving categories were banked during the event; the final
                 // credit contains placement REP plus the selected award bonus.
                 Presented::TotalRep => total_rep?,

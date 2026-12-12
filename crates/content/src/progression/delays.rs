@@ -340,3 +340,5 @@ pub(crate) fn gated<S: Source>(
 mod tests;
 
 pub mod level;
+pub mod power;
+pub mod rep_lull;

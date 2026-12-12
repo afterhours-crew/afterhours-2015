@@ -143,6 +143,10 @@ impl PlayerListener {
                 Logic::Awards,
                 Logic::Outro,
             ]
+        } else if content.family() == event_logic::Family::TimeAttack {
+            // OBSERVED time attack (flow 9 row 85283): participant set 7482,
+            // awards 7483, result analysis 7484.
+            &[Logic::AddSet(1), Logic::Awards, Logic::Outro]
         } else {
             &[Logic::AddSet(1), Logic::Outro, Logic::Awards]
         };

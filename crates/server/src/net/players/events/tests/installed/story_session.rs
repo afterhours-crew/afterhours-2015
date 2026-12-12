@@ -63,19 +63,17 @@ fn build_story(installed: &mut Installed) -> Arc<crate::progression::Content> {
                 .collect(),
         )
         .unwrap();
-    // dragrace01's lists and the attach chain: the functions `cli.rs` calls.
-    let (level_gated_delays, guarded_invitations) =
-        crate::progression::story_timers::level_gated_and_guarded(index);
-    let progression = crate::progression::story_timers::StoryTimers {
-        objective_delays: delays,
-        gated_delays: gated,
-        level_gated_delays: level_gated_delays.unwrap(),
-        guarded_invitations: guarded_invitations.unwrap(),
-    }
-    .attach(crate::progression::Content::load(&installed.generated.progression_content).unwrap())
-    .unwrap()
-    .with_objective_results(results)
-    .unwrap();
+    // The installed reads and the attach chain: the functions `cli.rs`
+    // calls (`story_timers::reads`, `Reads::timers`, `StoryTimers::attach`).
+    let progression = crate::progression::story_timers::reads(index)
+        .timers(delays, gated)
+        .unwrap()
+        .attach(
+            crate::progression::Content::load(&installed.generated.progression_content).unwrap(),
+        )
+        .unwrap()
+        .with_objective_results(results)
+        .unwrap();
     progression
         .check_result_latches(&messages.result_latches)
         .unwrap();

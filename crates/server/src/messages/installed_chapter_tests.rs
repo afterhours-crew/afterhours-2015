@@ -186,8 +186,13 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
     // touge invitation and video message (gap 6) make 14; speed01's sprint
     // invitation (#409, gap 3) makes 15; style01's StyleFMV02 invitation and
     // eddie01's TravisIntro invitation (round 35, proposal mro-account-threads-
-    // in-the-narrative-windows sections 1 and 2) make 17.
-    assert_eq!(sent.len(), 17);
+    // in-the-narrative-windows sections 1 and 2) make 17; build02's
+    // `Obj02 Time Trial + target speed` invitation (flat 396, lane lull,
+    // DRAFT STY-B02-006) makes 18.
+    assert!(sent.iter().any(
+        |&(_, objective, manager)| objective == 2_790_938_272_479_611_464 && manager == normal
+    ));
+    assert_eq!(sent.len(), 18);
     // The gated reminders: unconnected overrides, RandomFloat(1200, 1800),
     // gate = objective active and one of its invitations read.
     let reminders = index

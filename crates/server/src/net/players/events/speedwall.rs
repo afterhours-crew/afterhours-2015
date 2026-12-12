@@ -4,7 +4,7 @@
 use super::*;
 
 impl PlayerListener {
-    pub(super) fn event_speedwall(
+    pub(in crate::net::players) fn event_speedwall(
         &self,
         content: &event_logic::Content,
         players: &Players,
@@ -27,15 +27,17 @@ impl PlayerListener {
             .and_then(|d| d.info.as_ref())
             .ok_or(replication::Error::Unsupported)?;
         let total = content.result_rep(results)?;
-        if results.finish.race_ms < 0 || total < 0 {
+        let wall_ms = content.wall_time_ms(results);
+        if wall_ms < 0 || total < 0 {
             return Err(replication::Error::Bound);
         }
         // A wall reports the stat its layout ranks and 0 in the other field
         // (E1288, 40 of 40 official registry-93 entries: time families score
         // 0 and the total race time; Score families time 0 and the final
-        // score, E1026 D3 52,970 = the contest's final player score).
+        // score, E1026 D3 52,970 = the contest's final player score). A time
+        // attack's time is the presented best lap (`wall_time_ms`).
         let (score, time_ms) = if content.wall_layout().timed() {
-            (0., results.finish.race_ms as f32)
+            (0., wall_ms as f32)
         } else {
             (results.finish.score.unwrap_or(0) as f32, 0.)
         };
