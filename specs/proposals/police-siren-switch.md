@@ -102,7 +102,7 @@ police car's only Siren record is its creation `[Some(false), Some(false)]` with
 the chase start, no flag 0 at the activation, none afterwards (also
 `r37/followups/spike-drag-siren-all-rows.json`, 18 cars).
 
-## The host's setter (TRACED, partly)
+## The host's setter (TRACED)
 
 Callers of turnOnSirens 0x144737c60:
 
@@ -120,9 +120,10 @@ Callers of turnOnSirens 0x144737c60:
   - setSiren(false) on a cop's removal from the group (0x144609dd0).
 - turnOffSirens is also called at 0x1446162c5 (a per-cop list tick 0x1446161a0).
 
-INFERRED: drag ep2 fits the group path. 2259 joined at the mode's creation while the Boolean was
-true (no siren), and the Boolean went false on the activation walk, which turned on the one listed
-cop in the activation datagram. 3576 joined a group whose Boolean was already false.
+Drag ep2 fits the group path: 2259 joined at the mode's creation while the Boolean was true (no
+siren); field 12 went true on the activation walk, the Boolean false, and the tick turned on the one
+listed cop in the activation datagram. 3576 joined a group whose Boolean was already false
+(INFERRED: its pursuit, of player 93, is not replicated to this client).
 
 ## The gate (TRACED by the integrator's lane, `r37/followups/pursuit-siren-activation.md`)
 
@@ -134,13 +135,8 @@ starting `+0x1b0` at 1, getter 0x1433ca9f0, tick 0x144615d20, add 0x1446018c0.
 
 ## Still open
 
-1. Earlier reading of this lane, kept for the record. The identity of the group's Boolean. TRACED so far: the group's constructor 0x1445f9200
-   (vtable 0x1422b90a0) stores at `+0x1a0` a data-bound property returned by 0x14557b190 from the
-   entity data, and starts `+0x1b0` at 1; the getter 0x1433ca9f0 returns the connected source's
-   value when a property connection is present (flag 0x40), else the data default. Not traced:
-   the group's class and data field name, and what connection drives it. If it is the
-   pursuit's activation, the rule below holds for host-simulated cops.
-   Closed by the trace above.
+1. The group's class name and the data field behind its Boolean were not read by this lane; the
+   integrator's trace above names the input and its source.
 2. Why the host never switches 4515, 797 and 1162 in activated pursuits: no flag 0 true at the
    activation, and no `[Some(false), None]` when 797 left the chase for wandering (1942.190),
    though the setter marks the value dirty unconditionally. Both fit the suppression byte
