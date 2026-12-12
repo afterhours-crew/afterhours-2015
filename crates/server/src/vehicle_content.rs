@@ -337,7 +337,7 @@ impl Content {
         request: Request<'_>,
         overrides: customization::SpawnOverrides,
         authority: &mut authority::Registry,
-        resolve_level: impl FnMut(&str) -> Option<u16>,
+        mut resolve_level: impl FnMut(&str) -> Option<u16>,
     ) -> Result<Body, Error> {
         let item = request
             .items
@@ -426,14 +426,20 @@ impl Content {
             &d.appearance,
             request.owner,
         )?;
-        let mesh = mesh::State::from_vehicle(
+        let mut mesh = mesh::State::from_vehicle(
             request.items,
             &self.meshes,
             request.vehicle,
             &d.meshes,
             wheels.tire_indices(),
-            resolve_level,
+            &mut resolve_level,
         )?;
+        // A police car's body meshes are fixed variants no item names: the
+        // official host selects variant 0 in every slot (proposal
+        // `police-car-body-meshes.md` PUR-CAR-MESH-001).
+        if request.placement == Placement::Police {
+            mesh.select_first_variants(&d.meshes, &mut resolve_level)?;
+        }
         let mut nitrous = nos::Runtime::new(1.)?;
         if matches!(
             request.placement,
