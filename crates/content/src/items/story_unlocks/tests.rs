@@ -395,7 +395,11 @@ fn installed_tanels_leap_grants_the_intake_manifold_for_1520() {
         .filter(|r| r.objective == 2_872_098_137_033_055_154)
         .collect();
     assert_eq!(tt042.len(), 1, "{rows:?}");
-    assert!(tt042[0].chapter.ends_with("/build02"), "{}", tt042[0].chapter);
+    assert!(
+        tt042[0].chapter.ends_with("/build02"),
+        "{}",
+        tt042[0].chapter
+    );
     let guid = "918f58f9a6b08c585faf8041195743ed";
     assert_eq!(nfs_frostbite::hex(&tt042[0].definition), guid);
     let document: serde_json::Value =
@@ -416,4 +420,3 @@ fn installed_tanels_leap_grants_the_intake_manifold_for_1520() {
             .contains(&serde_json::json!(guid))
     );
 }
-
