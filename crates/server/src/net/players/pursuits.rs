@@ -3031,6 +3031,22 @@ impl PlayerListener {
                     }
                 }
             }
+            // The CopAudioInterface's tick after this send's carriers: the
+            // activation's field 12 switches every listed cop's siren on in
+            // the activation's own send (drag ep2 row 41887), beside the
+            // add and removal switches the session queued
+            // (`pursuit::session::Session::audio_tick`).
+            session.audio_tick();
+            for (cop, on) in session.take_siren_switches() {
+                let Some(key) = population.and_then(|p| p.cop_key(cop)) else {
+                    continue;
+                };
+                if let Some(record) =
+                    players.set_ai_siren(HOST_SELECTOR as u8, self.persona, key, on)?
+                {
+                    out.records.push(record);
+                }
+            }
             if session.finished() {
                 tracing::info!("pursuit ghosts deleted");
                 // A busted racer's event ends with the mode's deletion
