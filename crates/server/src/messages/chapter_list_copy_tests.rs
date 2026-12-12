@@ -304,6 +304,13 @@ const EXPECTED: &[Chapter] = &[
             "gameplay/progression/messages/build_03_obj03_pho_invite01_01",
         ],
         out_driving: &["gameplay/progression/messages/build_03_pho_invitefmv_01"],
+        // Lane post309conn (DRAFT STY-B3D-009): fork #9 on the combined
+        // objective's completion edge (below: Build 01 badresult asset #61;
+        // at or above: flat 936, #67).
+        counters: &[[
+            "gameplay/progression/messages/build_01_obj03_pho_feedback02_badresult_01",
+            "gameplay/progression/messages/build_03_obj03_pho_feedback02_01",
+        ]],
         story_events: &[(
             "gameplay/gamemodes/gymkhana_022_nar",
             2_781_668_627_929_327_988,
