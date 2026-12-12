@@ -280,10 +280,10 @@ fn the_opening_is_sampled_at_the_creations_own_send() {
     }
 }
 
+// Proposal: pursuit-opening-sampled-by-the-next-official-packet (TT020 ep6: the Racing fine of
+// +0.398 s is not in the official creation snapshot).
 // Spec: PUR-FIN-OPEN-001 (partly: the activation charge made before the creation leaves is in its snapshot once)
 // Spec: PUR-FIN-OPEN-002 (partly: a charge made after the opening was sampled arrives once, as its own call)
-// Proposal: pursuit-opening-sampled-by-the-next-official-packet (TT020 ep6: the Racing fine of
-// +0.398 s is not in the official creation snapshot)
 #[test]
 fn a_charge_after_one_official_packet_is_not_folded_into_a_held_creation() {
     // Four unrelated sections hold the creation (queued 20,250) until the
