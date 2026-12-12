@@ -18,7 +18,7 @@
 //! Spec: DRAFT specs/story/build-03-gymkhana.feature (STY-B03-001..003).
 use super::*;
 use chapters::build03::{
-    OBJ01_DELAY, OBJ01_EVENT, OBJ01_GYMKHANA, OBJ01_INVITATION, OBJ03, OBJ03_DELAY,
+    FMV_DELAY, OBJ01_DELAY, OBJ01_EVENT, OBJ01_GYMKHANA, OBJ01_INVITATION, OBJ03, OBJ03_DELAY,
     OBJ03_INVITATION,
 };
 use nfs_content::{Options, assets::AssetIndex};
@@ -40,25 +40,30 @@ fn open() -> Option<AssetIndex> {
 #[test]
 pub(crate) fn installed_build03_runs_its_opening_and_follow_up_timers() {
     // The runtime story timers run both delays (they were missing: Build 03
-    // never sent 444 after the garage movie).
+    // never sent 444 after the garage movie), and since lane dualrace the
+    // 120 s `FMV Delay` after the combined objective (STY-B3D-005).
     let run: BTreeSet<u64> = runtime_story_delays()
         .filter(|(chapter, _)| *chapter == CHAPTER)
         .flat_map(|(_, ids)| ids.iter().copied())
         .collect();
-    assert_eq!(run, BTreeSet::from([OBJ01_DELAY, OBJ03_DELAY]));
+    assert_eq!(run, BTreeSet::from([OBJ01_DELAY, OBJ03_DELAY, FMV_DELAY]));
     assert!(ACTIVE_INVITATIONS.contains(&OBJ01_INVITATION));
     assert!(ACTIVE_INVITATIONS.contains(&OBJ03_INVITATION));
     let Some(mut index) = open() else {
         return;
     };
     let delays = index
-        .objective_delays(CHAPTER, &BTreeSet::from([OBJ01_DELAY, OBJ03_DELAY]))
+        .objective_delays(
+            CHAPTER,
+            &BTreeSet::from([OBJ01_DELAY, OBJ03_DELAY, FMV_DELAY]),
+        )
         .unwrap();
     let mut durations: Vec<_> = delays.iter().map(|d| (d.objective, d.duration)).collect();
     durations.sort_unstable();
     let mut expected = vec![
         (OBJ01_DELAY, Duration::from_secs(120)),
         (OBJ03_DELAY, Duration::from_secs(10)),
+        (FMV_DELAY, Duration::from_secs(120)),
     ];
     expected.sort_unstable();
     assert_eq!(durations, expected);

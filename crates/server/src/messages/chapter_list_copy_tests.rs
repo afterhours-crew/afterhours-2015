@@ -291,16 +291,32 @@ const EXPECTED: &[Chapter] = &[
     // flat 309 row 88902); the narrative Gymkhana 022 (official 0xe5fa8f82)
     // is `Obj01_Gymkhana`'s story event.
     Chapter {
-        delays: &[2_689_115_267_900_214_405, 2_321_170_226_748_361_382],
+        // Lane dualrace: `FMV Delay` (120 s, 0x24b50da3d5f617ac; official
+        // telemetry 4433 s -> 4553 s) and the out-driving garage invitation
+        // (flat 200, flow 21 row 115534).
+        delays: &[
+            2_689_115_267_900_214_405,
+            2_321_170_226_748_361_382,
+            0x24b5_0da3_d5f6_17ac,
+        ],
         invitations: &[
             "gameplay/progression/messages/build_03_obj01_pho_invite_01",
             "gameplay/progression/messages/build_03_obj03_pho_invite01_01",
         ],
+        out_driving: &["gameplay/progression/messages/build_03_pho_invitefmv_01"],
         story_events: &[(
             "gameplay/gamemodes/gymkhana_022_nar",
             2_781_668_627_929_327_988,
         )],
         ..Chapter::named("gameplay/progression/missionchapters/build03")
+    },
+    // build04 (lane dualrace; DRAFT STY-B3D-006): the 10 s `Obj01` delay
+    // after Build 03's garage movie (0x270a5704593396bd) and invitation 681
+    // (official flow 21 row 138631, 10,088 ms after the movie's completion).
+    Chapter {
+        delays: &[0x270a_5704_5933_96bd],
+        invitations: &["gameplay/progression/messages/build_04_obj01_pho_invite_01"],
+        ..Chapter::named("gameplay/progression/missionchapters/build04")
     },
 ];
 

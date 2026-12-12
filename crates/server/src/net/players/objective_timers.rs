@@ -83,12 +83,13 @@ impl PlayerListener {
             && progression.level_gated_delays.is_empty()
             && progression.power_gates.is_empty()
             && progression.rep_lulls.is_empty()
+            && progression.dual_results.is_empty()
         {
             return Ok(());
         }
         let definitions = progression.timer_definitions();
         // The participant's REP level, which a level-gated delay's gate reads
-        // (`Content::timer_objective_at_level`): projected from the committed
+        // (`Content::timer_objective_with`): projected from the committed
         // score through the installed thresholds, as `stats::Current` does
         // (READ services/src/stats.rs: "RepLevel is projected from its score
         // ... never copied from a stale stored level"), never the stored
@@ -162,14 +163,27 @@ impl PlayerListener {
                 committed_ms,
                 world_ms,
                 |id| {
-                    progression.timer_objective_at_level(id, level, power, |id| {
-                        restored
-                            .as_ref()?
-                            .branch(Branch::Main)
-                            .objectives()
-                            .get(&id)
-                            .copied()
-                    })
+                    progression.timer_objective_with(
+                        id,
+                        level,
+                        power,
+                        |id| {
+                            restored
+                                .as_ref()?
+                                .branch(Branch::Main)
+                                .objectives()
+                                .get(&id)
+                                .copied()
+                        },
+                        // A two-result objective's legs: the Ints the
+                        // restoration owns (main, else intro).
+                        |id| {
+                            let restored = restored.as_ref()?;
+                            [Branch::Main, Branch::Intro]
+                                .into_iter()
+                                .find_map(|b| restored.branch(b).ints().get(&id).copied())
+                        },
+                    )
                 },
                 capacity,
             )?;

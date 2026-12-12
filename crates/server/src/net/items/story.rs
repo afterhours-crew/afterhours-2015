@@ -29,6 +29,17 @@ pub(in crate::net) enum Action {
         objective: u64,
         invitations: Vec<Invitation>,
     },
+    /// A two-result objective's race leg (`progression::dual`): the leg's
+    /// saved integer becomes `progression::dual::SAVED_LEG` while the
+    /// objective is still active, with the rule's "either leg saved"
+    /// message (`saved_message`, flat 116 for Build 03) in the same batch
+    /// when the account does not hold it yet. The objective's completion is
+    /// the session's timer, 1 s after both legs are durable.
+    SaveLeg {
+        objective: u64,
+        integer: u64,
+        saved_message: Option<(u32, crate::messages::Manager)>,
+    },
     Choose {
         sequence: u16,
         node: u16,
@@ -557,6 +568,19 @@ impl Profile {
                         | Action::CompleteWithFeedback { objective, .. } => {
                             commit_completion(&service, account, &policy, &request, objective, now)?
                         }
+                        Action::SaveLeg {
+                            objective,
+                            integer,
+                            saved_message,
+                        } => commit_leg(
+                            &service,
+                            account,
+                            &policy,
+                            &request.progression,
+                            (objective, integer),
+                            saved_message,
+                            now,
+                        )?,
                         Action::CompleteAndInvite {
                             objective,
                             ref invitations,
@@ -668,6 +692,73 @@ fn commit_completion(
             (Some(mut completion), Some(feedback)) => {
                 completion.ops.extend(feedback.ops);
                 completion
+            }
+            (Some(batch), None) | (None, Some(batch)) => batch,
+            (None, None) => return Ok(snapshot),
+        };
+        match service.repository.apply(account, &batch, now) {
+            Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
+            Err(e) => return Err(Error::Inventory(e.into())),
+        }
+    }
+    Err(Error::Inventory(nfs_storage::Error::Conflict.into()))
+}
+
+/// Blocking. Save a two-result objective's race leg, and the rule's "either
+/// leg saved" message, in one batch keyed by the leg's own namespace
+/// (`nfs_services::batch_ids::STORY_VALUES`; the message alone, when the leg
+/// is already saved, under its own). Only a leg and message of an attached
+/// rule; nothing is written once the objective is no longer active (the gate
+/// closed while the job waited).
+fn commit_leg(
+    service: &super::Service,
+    account: AccountId,
+    policy: &nfs_services::story::Policy<'_>,
+    progression: &crate::progression::Content,
+    (objective, integer): (u64, u64),
+    saved_message: Option<(u32, crate::messages::Manager)>,
+    now: Timestamp,
+) -> Result<nfs_storage::Snapshot, Error> {
+    let rule = progression
+        .dual_results
+        .iter()
+        .find(|r| r.objective == objective && r.legs.iter().any(|l| l.integer == integer))
+        .ok_or(Error::Worker)?;
+    if let Some((hash, manager)) = saved_message {
+        let messages = progression.messages.as_ref().ok_or(Error::Worker)?;
+        if rule.saved_message.0 != hash || messages.manager(rule.saved_message.1) != Some(manager) {
+            return Err(Error::Worker);
+        }
+    }
+    for _ in 0..8 {
+        let snapshot = service
+            .repository
+            .snapshot(account)
+            .map_err(|e| Error::Inventory(e.into()))?;
+        if !policy
+            .objective(&snapshot, objective)
+            .map_err(|e| Error::Inventory(e.into()))?
+            .active
+        {
+            return Ok(snapshot);
+        }
+        let leg = nfs_services::story::values::save(
+            &snapshot,
+            integer,
+            crate::progression::dual::SAVED_LEG,
+        )
+        .map_err(|e| Error::Inventory(e.into()))?;
+        let message = match saved_message {
+            Some((hash, manager)) => {
+                nfs_services::messages::append(&snapshot, manager.table(), hash)
+                    .map_err(|e| Error::Inventory(e.into()))?
+            }
+            None => None,
+        };
+        let batch = match (leg, message) {
+            (Some(mut leg), Some(message)) => {
+                leg.ops.extend(message.ops);
+                leg
             }
             (Some(batch), None) | (None, Some(batch)) => batch,
             (None, None) => return Ok(snapshot),
@@ -2035,5 +2126,180 @@ pub(in crate::net) mod tests {
             "a transient-looking failure is retried before it surfaces"
         );
         assert_eq!(memory.snapshot(account).unwrap(), before);
+    }
+
+    /// Build 03's race legs (#409, DRAFT STY-B3D-001/007): a leg's reported
+    /// result saves its integer and the rule's "either leg saved" message
+    /// (flat 116) in one batch of the story-values namespace; the second
+    /// leg saves its own integer only; retries are inert; nothing is written
+    /// while the objective is not active; a leg or message outside the rule
+    /// is refused.
+    // Spec: STY-B3D-001
+    // Spec: STY-B3D-007
+    #[tokio::test]
+    async fn a_race_leg_saves_its_integer_and_the_first_leg_message_once() {
+        use crate::progression::dual::tests::{FEEDBACK_116, rule};
+        use nfs_services::story::values::saved;
+        let (repository, account, _) = crate::progression::tests::local();
+        let repository = Arc::new(repository);
+        let catalog = Arc::new(InventoryCatalog::new([], vec![]).unwrap());
+        // The progression tables with the installed StaticMessage columns
+        // (layer9 #77: Asset, Read).
+        let mut definition = crate::progression::tests::table_definition();
+        definition["tables"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|t| t["name"] == "StaticMessage")
+            .unwrap()["columns"] = serde_json::json!([
+            {"name":"Asset","key":crate::persistent::key("Asset"),"value_type":"int","default":"0"},
+            {"name":"Read","key":crate::persistent::key("Read"),"value_type":"int","default":"0"}
+        ]);
+        let tables = Arc::new(crate::persistent::Catalog::from_json(&definition).unwrap());
+        let service = Service::new(repository.clone(), catalog).with_persistent(tables.clone());
+        let profile = service.bind(account);
+        let mut dual = rule();
+        dual.saved_message = (FEEDBACK_116, 3);
+        let [sprint, touge] = dual.legs.each_ref().map(|l| l.integer);
+        let progression = Arc::new(
+            (*with_delivery())
+                .clone()
+                .with_dual_results(vec![dual])
+                .unwrap(),
+        );
+        let request = |action| Request {
+            participant: 19,
+            player_index: 6,
+            progression: progression.clone(),
+            action,
+        };
+        let leg = |integer, message: bool| Action::SaveLeg {
+            objective: 30,
+            integer,
+            saved_message: message.then_some((FEEDBACK_116, crate::messages::Manager::Normal)),
+        };
+        let held_116 = |snapshot: &nfs_storage::Snapshot| {
+            nfs_services::messages::rows(&snapshot.tables, nfs_services::messages::STATIC)
+                .unwrap()
+                .iter()
+                .filter(|r| r.hash == FEEDBACK_116)
+                .count()
+        };
+        // Objective 30 not active yet: nothing is written.
+        let closed = repository.snapshot(account).unwrap();
+        profile
+            .story(&request(leg(sprint, true)), Timestamp(8))
+            .await
+            .unwrap();
+        assert_eq!(repository.snapshot(account).unwrap(), closed);
+        for objective in [10, 20] {
+            profile
+                .story(&request(Action::Complete { objective }), Timestamp(9))
+                .await
+                .unwrap();
+        }
+        // The first leg: its integer and 116 in one batch.
+        let open = repository.snapshot(account).unwrap();
+        let first = profile
+            .story(&request(leg(sprint, true)), Timestamp(10))
+            .await
+            .unwrap();
+        let saved_first = repository.snapshot(account).unwrap();
+        assert_eq!(saved_first.generation, open.generation + 1);
+        assert_eq!(first.loaded.generation(), saved_first.generation);
+        assert!(first.notifications.is_empty());
+        assert_eq!(saved(&saved_first, sprint).unwrap(), Some(1));
+        assert_eq!(saved(&saved_first, touge).unwrap(), None);
+        assert_eq!(held_116(&saved_first), 1);
+        // Its batch ID is the story-values namespace's, kept by the store:
+        // the same batch again is answered from history.
+        let batch = nfs_services::story::values::save(&open, sprint, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            batch.id,
+            nfs_services::batch_ids::STORY_VALUES | open.generation
+        );
+        // An exact retry is inert.
+        profile
+            .story(&request(leg(sprint, true)), Timestamp(11))
+            .await
+            .unwrap();
+        assert_eq!(repository.snapshot(account).unwrap(), saved_first);
+        // The second leg: its own integer, 116 not again.
+        profile
+            .story(&request(leg(touge, true)), Timestamp(12))
+            .await
+            .unwrap();
+        let saved_both = repository.snapshot(account).unwrap();
+        assert_eq!(saved_both.generation, saved_first.generation + 1);
+        assert_eq!(saved(&saved_both, sprint).unwrap(), Some(1));
+        assert_eq!(saved(&saved_both, touge).unwrap(), Some(1));
+        assert_eq!(held_116(&saved_both), 1);
+        // The progression restores both legs: the session's timer gate.
+        let restored = progression
+            .catalog
+            .restore(&tables.view(&saved_both).unwrap(), progression.settings)
+            .unwrap();
+        let ints = restored.branch(crate::progression::Branch::Main).ints();
+        assert_eq!((ints.get(&sprint), ints.get(&touge)), (Some(&1), Some(&1)));
+        // A leg outside the rule, or another message, is refused.
+        for action in [
+            Action::SaveLeg {
+                objective: 30,
+                integer: 77,
+                saved_message: None,
+            },
+            Action::SaveLeg {
+                objective: 20,
+                integer: sprint,
+                saved_message: None,
+            },
+            Action::SaveLeg {
+                objective: 30,
+                integer: sprint,
+                saved_message: Some((FEEDBACK_116 + 1, crate::messages::Manager::Normal)),
+            },
+            Action::SaveLeg {
+                objective: 30,
+                integer: sprint,
+                saved_message: Some((FEEDBACK_116, crate::messages::Manager::Underground)),
+            },
+        ] {
+            assert!(
+                profile
+                    .story(&request(action.clone()), Timestamp(13))
+                    .await
+                    .is_err(),
+                "{action:?}"
+            );
+        }
+        assert_eq!(repository.snapshot(account).unwrap(), saved_both);
+    }
+
+    // Executes: STY-B3D-007
+    // Spec: STY-B3D-007 (partly: the worker's transaction; the session's queueing is the installed event test `build03_dual_race`; not a connected replay)
+    #[test]
+    fn executes_sty_b3d_007() {
+        crate::feature_steps::example(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../specs/story/build-03-dual-race.feature"
+            )),
+            "STY-B3D-007",
+            &[
+                "Given the driver has read Amy's invitation to Sprint 037 and Touge 010 and the combined objective is active",
+                "When the driver finishes the narrative Sprint 037 or the narrative Touge 010 and the server saves that leg",
+                "Then the server stores that leg's saved value 1 in its own story transaction, together with Amy's feedback 116 when the driver does not have it yet",
+                "Then the game learns of the save only through that race's switch turning off",
+                "Then the other leg, saved later, stores its own value and does not send 116 again",
+                "Then nothing is stored when the combined objective is no longer active",
+            ],
+            || {
+                // `#[tokio::test]` runs the worker test on its own runtime.
+                a_race_leg_saves_its_integer_and_the_first_leg_message_once();
+                crate::progression::synced_bools::tests::race_leg_flags_follow_the_four_official_map_changes();
+            },
+        );
     }
 }

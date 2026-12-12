@@ -16,6 +16,7 @@ use std::{
 #[cfg(test)]
 const MAX_ENTRIES: usize = 2048;
 pub mod conditions;
+pub mod dual;
 pub mod entities;
 pub mod pursuits;
 pub mod results;
@@ -277,6 +278,9 @@ pub struct Content {
     /// context guard (`messages::chapters::dragrace01::GUARDED_INVITATIONS`).
     pub guarded_invitations: Vec<nfs_content::messages::context_guarded::Guarded>,
     pub objective_results: Vec<nfs_content::progression::results::Completion>,
+    /// Objectives completed by two separately saved race results
+    /// (`dual`; installed Build 03 combined objective, lane dualrace).
+    pub dual_results: Vec<nfs_content::progression::results::DualCompletion>,
     /// Installed pursuit objective contracts (`progression::pursuits`).
     pub pursuit_completions: Vec<nfs_content::progression::pursuits::PursuitCompletion>,
     /// The main-story garage composite video missions, one per chapter in
@@ -536,6 +540,18 @@ impl Content {
                         duration: l.timeout,
                     }),
             )
+            // Installed `persisterdualevent` (Build 03): the And of both
+            // legs' saved values starts the chapter's 1 s world-time Delay,
+            // whose output completes the objective
+            // ([`Self::timer_objective_with`] gates it on both legs).
+            .chain(
+                self.dual_results
+                    .iter()
+                    .map(|d| nfs_content::progression::delays::Delay {
+                        objective: d.objective,
+                        duration: d.delay,
+                    }),
+            )
             .collect()
     }
     /// The timer's view of `id`: a gated delay's objective is active only
@@ -556,7 +572,7 @@ impl Content {
         id: u64,
         objective: impl Fn(u64) -> Option<Objective>,
     ) -> Option<Objective> {
-        self.timer_objective_at_level(id, None, None, objective)
+        self.timer_objective_with(id, None, None, objective, |_| None)
     }
     /// [`Self::timer_objective`] with the participant's REP level: a
     /// level-gated delay's objective counts as active only while `level` is
@@ -576,14 +592,28 @@ impl Content {
     /// gate's (installed build02 CompareInt #86/#88, on the activation edge
     /// and on every power change while active); no readable car keeps it
     /// inactive. Official Amy Medium: the three completions of 866 s.
-    pub(crate) fn timer_objective_at_level(
+    ///
+    /// `int` answers a restored Int's saved value: a two-result objective
+    /// (`dual`) counts as active only while both legs' saved values are
+    /// positive (installed `persisterdualevent` CompareBool #12 on the And
+    /// of the two persisters' `value > 0`), so its 1 s delay runs from the
+    /// tick the second leg's commit is seen, in either order (official Amy
+    /// Medium: Touge 010's result at 4432 s, the objective at 4433 s).
+    pub(crate) fn timer_objective_with(
         &self,
         id: u64,
         level: Option<i32>,
         power: Option<u32>,
         objective: impl Fn(u64) -> Option<Objective>,
+        int: impl Fn(u64) -> Option<i32>,
     ) -> Option<Objective> {
         let mut state = objective(id)?;
+        if let Some(d) = self.dual_results.iter().find(|d| d.objective == id) {
+            state.active &= d
+                .legs
+                .iter()
+                .all(|leg| int(leg.integer).is_some_and(|v| v > 0));
+        }
         if let Some(g) = self.power_gates.iter().find(|g| g.objective == id) {
             state.active &= power.is_some_and(|power| power >= g.power);
         }
@@ -821,6 +851,7 @@ impl Content {
             rep_lulls: Vec::new(),
             guarded_invitations: Vec::new(),
             objective_results: Vec::new(),
+            dual_results: Vec::new(),
             pursuit_completions: Vec::new(),
             garage_composites: Vec::new(),
             narrative: None,

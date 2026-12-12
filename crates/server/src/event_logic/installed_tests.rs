@@ -1727,5 +1727,109 @@ fn the_drag_tutorial_boolean_is_the_drag_voice_tutorial_set_by_a_drag_result() {
     );
 }
 
+/// The post-309 legs are in the startup story roster (`cli` prepares
+/// exactly [`super::request::prepared_story_events`]) without a direct
+/// result rule of their own: each narrative race holds exactly its own
+/// leg's categories of the combined objective's two-result rule, no direct
+/// rule matches it, and its authored start is the official one (narrative
+/// Sprint 037: scene key 983249241, serializer 215; narrative Touge 010:
+/// 393745777, 7; r37 followups check_after309_starts). The ordinary and
+/// Prestige variants of both races hold neither leg.
+// Spec: STY-B3D-001 (partly: both narrative races are prepared at startup)
+// Spec: STY-B3D-003 (partly: the ordinary and Prestige variants' categories)
+#[test]
+fn the_post_309_story_races_are_in_the_startup_roster_as_dual_legs() {
+    use super::request::{DUAL_STORY_EVENTS, OPENING_STORY_EVENTS, prepared_story_events};
+    use crate::messages::chapters::build03;
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let roster: Vec<_> = prepared_story_events().collect();
+    for id in DUAL_STORY_EVENTS {
+        assert_eq!(roster.iter().filter(|e| **e == id).count(), 1, "{id}");
+        assert!(!OPENING_STORY_EVENTS.iter().any(|(e, _)| *e == id), "{id}");
+    }
+    let variants: Vec<String> = installed
+        .roster
+        .iter()
+        .map(|e| e.id.clone())
+        .filter(|id| {
+            [
+                "gameplay/gamemodes/sprint_race_037",
+                "gameplay/gamemodes/touge_010",
+            ]
+            .iter()
+            .any(|base| id == base || id.strip_prefix(base).is_some_and(|r| r.starts_with('_')))
+        })
+        .collect();
+    let mut ids: Vec<&str> = variants.iter().map(String::as_str).collect();
+    ids.sort_unstable();
+    eprintln!("post-309 variants: {ids:?}");
+    // Both races' authored variants: ordinary, narrative, and touge 010's
+    // Prestige (`_pres`); Sprint 037 has no Prestige variant.
+    assert_eq!(
+        ids,
+        [
+            "gameplay/gamemodes/sprint_race_037",
+            build03::OBJ03_SPRINT_EVENT,
+            "gameplay/gamemodes/touge_010",
+            build03::OBJ03_TOUGE_EVENT,
+            "gameplay/gamemodes/touge_010_pres",
+        ]
+    );
+    let prepared = installed.prepare(&ids);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let rule = installed
+        .index
+        .dual_results(&std::collections::BTreeSet::from([build03::OBJ03]))
+        .unwrap()
+        .remove(0);
+    let direct = installed
+        .index
+        .objective_results(&OPENING_STORY_EVENTS.map(|(_, o)| o).into_iter().collect())
+        .unwrap();
+    let categories = |id: &str| {
+        prepared
+            .contents()
+            .find(|c| c.event().game_mode_id == id)
+            .unwrap_or_else(|| panic!("{id} prepared"))
+            .event()
+            .categories
+            .clone()
+    };
+    for (leg, (id, volume)) in rule.legs.iter().zip([
+        (build03::OBJ03_SPRINT_EVENT, (983_249_241, 215)),
+        (build03::OBJ03_TOUGE_EVENT, (393_745_777, 7)),
+    ]) {
+        let held = categories(id);
+        assert!(leg.categories.is_subset(&held), "{id}");
+        assert!(
+            rule.legs
+                .iter()
+                .filter(|l| l.categories.is_subset(&held))
+                .count()
+                == 1,
+            "{id}"
+        );
+        assert!(
+            direct.iter().all(|r| !r.categories.is_subset(&held)),
+            "{id}"
+        );
+        let entry = installed.roster.iter().find(|e| e.id == id).unwrap();
+        assert_eq!(
+            (entry.volume.scene_key, entry.volume.serializer),
+            volume,
+            "{id}"
+        );
+    }
+    for id in ids.iter().filter(|id| !DUAL_STORY_EVENTS.contains(id)) {
+        let held = categories(id);
+        assert!(
+            rule.legs.iter().all(|l| !l.categories.is_subset(&held)),
+            "{id}"
+        );
+    }
+}
+
 mod memo;
 mod pool;

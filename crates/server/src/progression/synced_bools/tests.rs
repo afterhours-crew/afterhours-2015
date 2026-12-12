@@ -280,7 +280,7 @@ const fn after_309(touge: Option<i32>, sprint: Option<i32>) -> LegState {
 // Spec: STY-B3M-002
 // Spec: STY-B3M-003
 #[test]
-fn race_leg_flags_follow_the_four_official_map_changes() {
+pub(crate) fn race_leg_flags_follow_the_four_official_map_changes() {
     let content = Content::from_json(&race_legs())
         .unwrap()
         .with_messages(messages());
