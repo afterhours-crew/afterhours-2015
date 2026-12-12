@@ -137,3 +137,89 @@ fn a_named_spotter_whose_car_alone_goes_holds_until_the_clients_clear() {
         "{cooled:?}"
     );
 }
+
+/// The clearance line is written only by the pass that commits it: a pass
+/// deferred for outbound room logs nothing and keeps the spotter, and its
+/// retry logs the clearance once (the visibility reports' rule, LCH-DIA-008;
+/// the deferral set-up is `also_lch_dia_008`'s).
+#[test]
+fn a_deferred_pass_logs_the_spotter_clearance_only_once_committed() {
+    let (mut listener, content, racer, cops) = hosted(2);
+    trigger_after_smashes(&mut listener, 1_000, cops[0], racer, 4);
+    listener.advance_pursuit(1_000).unwrap();
+    let mut traffic = listener.traffic_population.take().unwrap();
+    let spotter = fill(
+        &mut traffic,
+        &mut listener.players,
+        &content,
+        HOST_SELECTOR as u8,
+        100,
+        1,
+    )[0]
+    .participant;
+    listener.traffic_population = Some(traffic);
+    named(&mut listener, 1_100, spotter);
+    listener.advance_pursuit(1_100).unwrap();
+    assert_eq!(
+        listener
+            .pursuit
+            .session
+            .as_ref()
+            .unwrap()
+            .0
+            .host()
+            .spotter(),
+        Some(spotter)
+    );
+    let held = listener.pursuit_held_cops();
+    let deleted = far_traffic_step(&mut listener, &content, held, [spotter].into(), 200_000);
+    assert!(deleted.contains(&spotter), "{deleted:?}");
+    // A due publication cannot fit, so this pass will be retried.
+    let queued = listener.outbound.entries.front().unwrap().clone();
+    while listener.outbound.entries.len() < MAX_PENDING {
+        listener.outbound.push_entry(queued.clone());
+    }
+    // Joining the second officer needs outbound space for the new chase roster.
+    sighting(&mut listener, 1_900, cops[1], racer);
+    unseen(&mut listener, 1_950, cops[0]);
+    let deferred =
+        crate::diagnostics::testing::capture(|| listener.advance_pursuit(2_000).unwrap());
+    assert_eq!(listener.pursuit.inputs.len(), 2, "the pass was deferred");
+    assert_eq!(
+        deferred.matches("pursuit spotter cleared").count(),
+        0,
+        "{deferred}"
+    );
+    assert_eq!(
+        listener
+            .pursuit
+            .session
+            .as_ref()
+            .unwrap()
+            .0
+            .host()
+            .spotter(),
+        Some(spotter),
+        "a deferred pass commits nothing"
+    );
+    listener.outbound.entries.clear();
+    let committed =
+        crate::diagnostics::testing::capture(|| listener.advance_pursuit(2_000).unwrap());
+    assert!(listener.pursuit.inputs.is_empty());
+    assert_eq!(
+        committed.matches("pursuit spotter cleared").count(),
+        1,
+        "{committed}"
+    );
+    assert_eq!(
+        listener
+            .pursuit
+            .session
+            .as_ref()
+            .unwrap()
+            .0
+            .host()
+            .spotter(),
+        None
+    );
+}
