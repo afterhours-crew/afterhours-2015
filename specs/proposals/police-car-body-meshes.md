@@ -75,3 +75,9 @@ traced.
 Siren follow-up (2026-12-12): the replay's corresponding cop 336 / car 338 never sent any later siren field across the whole
 verified in-race escape. Trace the switch from the official initiating cop 2257 / car 2259 at its activation (row 41887) and
 its client effect before proposing a rule.
+
+Lane siren (2026-12-12) traced the client effect and the host's setter and proposes the rule in
+`police-siren-switch.md`. In drag ep2 2259 was the only car given a chase goal, so "the other cars
+of the same chases" above were not chasing. The client starts a car's continuous siren only when
+flag 0 goes true (TRACED). The rule (activation, late adds, removals) is proposed there; the cops
+the host never switches (4515, 797, 1162) remain open.

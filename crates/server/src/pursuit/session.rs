@@ -495,6 +495,13 @@ pub struct Session {
     /// ([`Self::set_walk_order`]): the place of each participant's object
     /// pointer among the others'.
     walk_order: BTreeMap<u16, usize>,
+    /// The CopAudioInterface's previous siren input (constructor 0x1445f9200
+    /// starts `+0x1b0` at 1); the input is Not(mode field 12), field 12
+    /// being [`ModeCreation::chase_active`] ([`Self::audio_tick`]).
+    audio_input: bool,
+    /// Persistent siren switches owed to the cops' cars, in order: `(cop,
+    /// on)` ([`Self::take_siren_switches`]).
+    siren_switches: Vec<(u16, bool)>,
 }
 
 /// The tick's inputs of the mode's per-walk updates other than the escape
@@ -587,6 +594,8 @@ impl Session {
             chase_count: 1,
             walk_inputs: WalkInputs::default(),
             walk_order: BTreeMap::new(),
+            audio_input: true,
+            siren_switches: Vec::new(),
         };
         let mut carriers = Vec::new();
         for output in outputs {
@@ -1057,6 +1066,15 @@ impl Session {
                     },
                 ]);
                 self.lists.insert(cop, List::Final);
+                // The mode's removal takes it off the audio interface's
+                // list, which switches its siren off (0x144609cd0); the
+                // setter sends flag 0 even when it was already off (drag
+                // car 2064, 793.784, the row of its pursuit's drop). A
+                // participant that is itself going takes its car away and
+                // gets no switch (car 2259 deleted at 992.083 without one).
+                if !gone {
+                    self.siren_switches.push((cop, false));
+                }
             }
         }
         if gone {
@@ -1848,6 +1866,12 @@ impl Session {
             },
         ];
         self.lists.insert(cop, List::Escape);
+        // The audio interface's add (0x1446018c0) switches a new
+        // participant's siren on when its input (Not field 12) is false
+        // already: drag ep2 car 3576 in the row of its chase goal (995.184).
+        if self.chase_active() {
+            self.siren_switches.push((cop, true));
+        }
         if cooling {
             calls.extend([
                 Carrier::List {
@@ -1915,6 +1939,48 @@ impl Session {
             })
             .count() as u32;
         self.set_far_cops(count)
+    }
+
+    /// Field 12, the chase's activation as the mode replicates it.
+    fn chase_active(&self) -> bool {
+        self.host.pursuit().activated().is_some()
+    }
+
+    /// The CopAudioInterface's tick (0x144615d20): its input is the escape
+    /// state's field 12 through the mode graph's `Not` (input hash
+    /// -1273271771). When the input is false and was true on the previous
+    /// tick, every cop on the mode's participant list (the final state's
+    /// left out, as [`Self::far_cops`] counts them) gets its siren switched
+    /// on. A true input switches nothing off. OBSERVED drag ep2 row 41887
+    /// (832.583): car 2259 of the initiating cop 2257 `flags [Some(true),
+    /// None]`, no pulse, in the activation's datagram.
+    pub fn audio_tick(&mut self) {
+        let input = !self.chase_active();
+        if self.audio_input && !input {
+            let listed: Vec<u16> = self
+                .lists
+                .iter()
+                .filter(|&(&p, &l)| p != self.pursued && l != List::Final)
+                .map(|(&p, _)| p)
+                .collect();
+            self.siren_switches
+                .extend(listed.into_iter().map(|cop| (cop, true)));
+        }
+        self.audio_input = input;
+    }
+
+    /// The siren switches owed since the last call, in order, a repeat of
+    /// the same switch on the same cop left out (one dirty value per send).
+    pub fn take_siren_switches(&mut self) -> Vec<(u16, bool)> {
+        let mut out: Vec<(u16, bool)> = Vec::new();
+        for (cop, on) in std::mem::take(&mut self.siren_switches) {
+            if let Some(last) = out.iter_mut().find(|(c, _)| *c == cop) {
+                last.1 = on;
+            } else {
+                out.push((cop, on));
+            }
+        }
+        out
     }
 
     fn set_far_cops(&mut self, count: u32) -> Option<u32> {

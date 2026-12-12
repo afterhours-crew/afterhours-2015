@@ -34,6 +34,54 @@ impl Players {
         })
     }
 
+    /// Switch a live officer's persistent siren (ServerSirenComponent
+    /// turnOnSirens 0x144737c60 / turnOffSirens 0x144737bf0): dirty mask 1
+    /// sends flag 0 alone, no pulse, and the car's state keeps it. The native
+    /// setter marks the value dirty even when it is unchanged, so the record
+    /// goes out either way. None when the officer has no car with a siren.
+    pub fn set_ai_siren(
+        &mut self,
+        connection: u8,
+        persona: u64,
+        key: u64,
+        on: bool,
+    ) -> Result<Option<Record>, Error> {
+        let Some(id) = self.ai_ids(connection, persona, key).map(|ids| ids.vehicle) else {
+            return Ok(None);
+        };
+        let Some(object) = self.objects.get(id) else {
+            return Ok(None);
+        };
+        let (Initial::Vehicle { creation, .. }, Update::Vehicle { binding, .. }) =
+            (&object.initial, &object.current)
+        else {
+            return Ok(None);
+        };
+        let Some(index) = creation
+            .fields
+            .iter()
+            .position(|f| matches!(f, vehicle::Initial::Siren { .. }))
+        else {
+            return Ok(None);
+        };
+        let mut fields = vec![None; creation.fields.len()];
+        fields[index] = Some(vehicle::Update::Siren {
+            flags: [Some(on), None],
+            trigger: false,
+        });
+        let update = Update::Vehicle {
+            binding: binding.clone(),
+            fields,
+        };
+        let record = Record {
+            id,
+            initial: None,
+            update: update.clone(),
+        };
+        self.objects.change(id, update)?;
+        Ok(Some(record))
+    }
+
     /// Set or clear only the owned car's burnout tendency override. None resets
     /// the native mask-8 pair to (0, false); finite values are not clamped.
     pub fn set_vehicle_burnout_tendency(

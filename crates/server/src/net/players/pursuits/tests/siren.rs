@@ -136,3 +136,136 @@ fn executes_pur_trg_sir_002() {
         },
     );
 }
+
+/// The siren updates of the outbound sends from entry `from` on, decoded
+/// from the wire: `(entry, car, flags, trigger)`.
+fn siren_updates(
+    driver: &PlayerListener,
+    from: usize,
+) -> Vec<(usize, u16, [Option<bool>; 2], bool)> {
+    let mut out = Vec::new();
+    for (n, (section, _)) in driver.outbound.entries.iter().enumerate().skip(from) {
+        for record in &section.records {
+            let Update::Vehicle { binding, .. } = &record.update else {
+                continue;
+            };
+            let encoded = record.encode().unwrap();
+            let read = Record::decode_context(
+                encoded.span(),
+                Some(Kind::Entity),
+                None,
+                None,
+                None,
+                Some(binding),
+            )
+            .unwrap();
+            let Update::Vehicle { fields, .. } = read.record.update else {
+                unreachable!()
+            };
+            for field in fields.into_iter().flatten() {
+                if let vehicle::Update::Siren { flags, trigger } = field {
+                    out.push((n, record.id, flags, trigger));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Drag ep2 row 41887: the activation's tick sends the mode's `[36]` and,
+/// on the initiating cop's car, `Siren { flags: [Some(true), None],
+/// trigger: false }`; the spotted sends before it carry no flag 0, the car
+/// keeps the flag and the next tick sends no other switch. A road sighting
+/// at 100 mph starts the pursuit in the 20,250 ms tick and activates it in
+/// the 20,300 ms tick (`the_plbs_road_query_runs_on_the_update_walks`).
+// Proposal police-siren-switch (a proposal, no spec ID yet): proposed rule, first point.
+#[test]
+fn the_activation_switches_the_initiating_cops_siren_on_in_its_send() {
+    use nfs_world::participants::HostRpc;
+    let (mut driver, mut content, racer, _) = hosted(0);
+    let definition = content.vehicles.values_mut().next().unwrap();
+    let mut kinds = definition.profile.kinds().to_vec();
+    kinds.push(vehicle::Kind::Siren);
+    definition.profile = vehicle::Profile::new(kinds).unwrap();
+    let officers = fill(
+        driver.traffic_population.as_mut().unwrap(),
+        &mut driver.players,
+        &content,
+        HOST_SELECTOR as u8,
+        100,
+        1,
+    );
+    let (_car, _network) = super::road_sighting::driver_on_lane(&mut driver, racer, 100.0);
+    sighting(&mut driver, 20_000, officers[0].participant, racer);
+    for _ in 0..5 {
+        driver.pursuit.inputs.push((
+            20_000,
+            Claim::Plb {
+                pursued: racer,
+                selector: 1,
+            },
+        ));
+    }
+    for t in (20_000..=20_250).step_by(50) {
+        driver.advance_pursuit(t).unwrap();
+    }
+    assert_eq!(session(&driver).state(), crate::pursuit::State::Spotted);
+    assert!(
+        siren_updates(&driver, 0)
+            .iter()
+            .all(|&(_, _, flags, _)| flags[0] != Some(true))
+    );
+    let mode = *driver
+        .pursuit
+        .session
+        .as_ref()
+        .unwrap()
+        .1
+        .ids
+        .get(&Ghost::Mode)
+        .unwrap();
+    let before = driver.outbound.entries.len();
+    driver.advance_pursuit(20_300).unwrap();
+    assert_eq!(session(&driver).state(), crate::pursuit::State::Active);
+    let switched = siren_updates(&driver, before);
+    assert_eq!(
+        switched
+            .iter()
+            .map(|&(_, car, flags, trigger)| (car, flags, trigger))
+            .collect::<Vec<_>>(),
+        [(officers[0].vehicle, [Some(true), None], false)]
+    );
+    let activation: Vec<usize> = driver
+        .outbound
+        .entries
+        .iter()
+        .enumerate()
+        .skip(before)
+        .filter(|(_, (_, calls))| {
+            calls.iter().any(|c| {
+                matches!(c, HostRpc::Event(f) if f.target.ghost == mode
+                    && f.target.entity == 2 && f.events.as_slice() == [36])
+            })
+        })
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(activation.len(), 1);
+    let Update::Vehicle { fields, .. } = &driver
+        .players
+        .objects()
+        .get(officers[0].vehicle)
+        .unwrap()
+        .current
+    else {
+        unreachable!()
+    };
+    assert!(fields.iter().flatten().any(|f| matches!(
+        f,
+        vehicle::Update::Siren {
+            flags: [Some(true), Some(false)],
+            trigger: false
+        }
+    )));
+    driver.advance_pursuit(20_350).unwrap();
+    assert_eq!(siren_updates(&driver, before).len(), 1);
+}
