@@ -44,9 +44,19 @@ struct Run {
     snapshot: Vec<(i8, i8, i16)>,
     /// (tick, amount) of every IgnoredSurrender fine call the client read.
     top_ups: Vec<(u64, u32)>,
+    /// The tick whose flush queued the later VehicleCollision fine.
+    later_charged: Option<u64>,
+    /// (tick, action, amount) of every other fine call the client read.
+    other_fines: Vec<(u64, u32, u32)>,
 }
 
 fn run(ahead: bool) -> Run {
+    run_with(usize::from(ahead), None)
+}
+
+/// `ahead` unrelated sections queued before the creation; `collision` the
+/// tick of a plb VehicleCollision report (selector 8) during the pursuit.
+fn run_with(ahead: usize, collision: Option<u64>) -> Run {
     let (mut driver, _, pursued, cops) = hosted(1);
     let (_car, _network) = super::road_sighting::driver_on_lane(&mut driver, pursued, 100.0);
     let (mut host, client, _) =
@@ -77,9 +87,20 @@ fn run(ahead: bool) -> Run {
     }
     let mut queued = None;
     let mut charged = None;
+    let mut later_charged = None;
     let mut charges = Vec::new();
+    let mut others = Vec::new();
     let mut frames = Vec::new();
     for tick in (20_000..=22_000).step_by(50) {
+        if collision == Some(tick) {
+            driver.pursuit.inputs.push((
+                tick,
+                Claim::Plb {
+                    pursued,
+                    selector: 8,
+                },
+            ));
+        }
         driver.advance_pursuit(tick).unwrap();
         frames.extend(
             host_frames(&client, &host.poll(tick).send)
@@ -87,11 +108,14 @@ fn run(ahead: bool) -> Run {
                 .map(|(bytes, bits)| (tick, bytes, bits)),
         );
         let created = queued.is_none() && driver.pursuit.session.is_some();
-        if created && ahead {
-            // The unrelated ghost section ahead of the creation, CONSTRUCTED
-            // empty (it stands in for lane traffic's one-record section of
+        let ahead_now = if created { ahead } else { 0 };
+        for _ in 0..ahead_now {
+            // The unrelated ghost sections ahead of the creation, CONSTRUCTED
+            // empty (one stands in for lane traffic's one-record section of
             // ghost 340 at 164.250 s; the session queues both alike, one
-            // section a send). It names no object of the pursuit.
+            // section a send; several stand in for a held queue, such as
+            // TT020 ep6's wait for a rival's level). They name no object of
+            // the pursuit.
             host.queue_replication(Section {
                 float_bits: None,
                 flag: false,
@@ -111,6 +135,23 @@ fn run(ahead: bool) -> Run {
             .copied()
             .collect();
         let charging = charged.is_none() && !produced.is_empty();
+        let other: Vec<HostRpc> = driver
+            .outbound
+            .entries
+            .iter()
+            .flat_map(|(_, calls)| calls)
+            .chain(driver.outbound.rpcs.iter())
+            .filter(|call| fine(call).is_some_and(|(action, _)| action != 0))
+            .copied()
+            .collect();
+        if later_charged.is_none() && collision.is_some_and(|at| tick >= at) && !other.is_empty() {
+            later_charged = Some(tick);
+        }
+        for call in other {
+            if !others.contains(&call) {
+                others.push(call);
+            }
+        }
         for call in produced {
             if !charges.contains(&call) {
                 charges.push(call);
@@ -128,6 +169,7 @@ fn run(ahead: bool) -> Run {
     let mut sent = None;
     let mut snapshot = None;
     let mut top_ups = Vec::new();
+    let mut other_fines = Vec::new();
     for (tick, bytes, bits) in frames {
         let span = BitSpan::new(&bytes, 0, bits).unwrap();
         let frame = frame::parse(span, frame::Direction::FromHost).unwrap();
@@ -141,6 +183,16 @@ fn run(ahead: bool) -> Run {
                                 .all(|i| body.read_u32(i, 1) == encoded.span().read_u32(i, 1))
                         {
                             top_ups.push((tick, top_up(charge).unwrap()));
+                        }
+                    }
+                    for charge in &others {
+                        let encoded = charge.encode().unwrap();
+                        if body.len() == encoded.len()
+                            && (0..body.len())
+                                .all(|i| body.read_u32(i, 1) == encoded.span().read_u32(i, 1))
+                        {
+                            let (action, amount) = fine(charge).unwrap();
+                            other_fines.push((tick, action, amount));
                         }
                     }
                 }
@@ -174,6 +226,18 @@ fn run(ahead: bool) -> Run {
         sent: sent.expect("the creation reached the client"),
         snapshot: snapshot.unwrap(),
         top_ups,
+        later_charged,
+        other_fines,
+    }
+}
+
+fn fine(call: &HostRpc) -> Option<(u32, u32)> {
+    match call {
+        HostRpc::GameMode(call) => match call.arguments {
+            nfs_world::game_mode::Arguments::Fine { action, amount } => Some((action, amount)),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -214,4 +278,40 @@ fn the_opening_is_sampled_at_the_creations_own_send() {
             assert!(run.top_ups[0].0 >= run.sent, "after the creation: {run:?}");
         }
     }
+}
+
+// Proposal: pursuit-opening-sampled-by-the-next-official-packet (TT020 ep6: the Racing fine of
+// +0.398 s is not in the official creation snapshot).
+// Spec: PUR-FIN-OPEN-001 (partly: the activation charge made before the creation leaves is in its snapshot once)
+// Spec: PUR-FIN-OPEN-002 (partly: a charge made after the opening was sampled arrives once, as its own call)
+#[test]
+fn a_charge_after_one_official_packet_is_not_folded_into_a_held_creation() {
+    // Four unrelated sections hold the creation (queued 20,250) until the
+    // 20,500 send. The activation is charged at 20,300, inside the official
+    // packet; the collision is charged at 20,400, after it, while the
+    // creation still waits.
+    let run = run_with(4, Some(20_400));
+    eprintln!("held: {run:?}");
+    assert_eq!(
+        (run.queued, run.charged, run.later_charged, run.sent),
+        (20_250, 20_300, Some(20_400), 20_500),
+        "queued, charged, later charged, sent"
+    );
+    assert_eq!(
+        run.snapshot.iter().filter(|entry| entry.0 == 0).count(),
+        1,
+        "the activation charge is in the snapshot: {run:?}"
+    );
+    assert!(run.top_ups.is_empty(), "not sent again: {run:?}");
+    assert!(
+        !run.snapshot.iter().any(|entry| entry.0 == 7),
+        "the later VehicleCollision is not in the snapshot: {run:?}"
+    );
+    let collisions: Vec<_> = run.other_fines.iter().filter(|f| f.1 == 7).collect();
+    assert_eq!(
+        collisions.len(),
+        1,
+        "the collision once, as a call: {run:?}"
+    );
+    assert!(collisions[0].0 >= run.sent, "after the creation: {run:?}");
 }

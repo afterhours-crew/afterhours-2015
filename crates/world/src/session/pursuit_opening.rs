@@ -12,6 +12,30 @@ use std::collections::{BTreeSet, VecDeque};
 
 const FINE_TRACKER: usize = 16;
 
+/// How long after its creation was queued a pursuit's opening still takes
+/// charges and chase state: one official host packet. OBSERVED (ref-mro
+/// rows 154829, 157051; research fixtures `pursuit-order-mro-tt020-ep{4,5,6}`):
+/// the official host sends about every 100 ms, every pending ghost in each
+/// packet, so a new mode leaves in the next packet with the state of that
+/// moment: ep4/ep6 hold the activation charge made right after the
+/// creation, and ep6 does not hold the Racing fine of +0.398 s, a call of
+/// its own. Our queue can hold the creation longer (one section a send, a
+/// section waiting for a level the client has not reported); a charge made
+/// after the official packet would have left goes as its own call
+/// (proposal `pursuit-opening-sampled-by-the-next-official-packet`).
+pub(super) const OPENING_WINDOW_MS: u64 = 100;
+
+fn mode_creation(record: &Record) -> bool {
+    let Some(Initial::Entity { fields, .. }) = &record.initial else {
+        return false;
+    };
+    matches!(fields.first(), Some(entity::Initial::GameModeRoot(_)))
+        && matches!(
+            fields.get(FINE_TRACKER),
+            Some(entity::Initial::RpcCopFineTracker { .. })
+        )
+}
+
 fn fine(reply: &HostRpc) -> Option<(&Call, u32, u32)> {
     match reply {
         HostRpc::GameMode(call) if let Arguments::Fine { action, amount } = call.arguments => {
@@ -71,8 +95,25 @@ fn unpublished(queue: &VecDeque<QueuedReplication>, target: u16) -> Option<(usiz
 }
 
 impl Host {
+    /// Remember when each pursuit mode creation in `section` was queued.
+    pub(super) fn note_openings(&mut self, section: &Section) {
+        for record in section.records.iter().filter(|r| mode_creation(r)) {
+            self.openings.insert(record.id, self.polled_ms);
+        }
+    }
+
+    /// The opening of `mode` takes nothing more: a poll one official packet
+    /// ([`OPENING_WINDOW_MS`]) after its creation was queued has passed.
+    fn opening_sealed(&self, mode: u16) -> bool {
+        matches!(
+            (self.openings.get(&mode), self.polled_ms),
+            (Some(Some(queued)), Some(now)) if now >= queued.saturating_add(OPENING_WINDOW_MS)
+        )
+    }
+
     // Charges and opening chase state are sampled at the first serialization
-    // of this mode for this observer. Already-sent frames are immutable.
+    // of this mode for this observer, but no later than one official packet
+    // after its creation was queued. Already-sent frames are immutable.
     pub(super) fn update_unpublished_pursuits(&mut self) {
         if self.replication_queue.len() < 2 {
             return;
@@ -95,6 +136,9 @@ impl Host {
             )
             .collect();
         for target in targets {
+            if self.opening_sealed(target) {
+                continue;
+            }
             if self
                 .rpc_queue
                 .iter()

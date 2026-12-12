@@ -573,6 +573,49 @@ fn a_crash_keeps_the_race_opponents_and_scoring_until_driving_resumes() {
     assert!(h.listener.scoring_state.pending_awards.is_empty());
 }
 
+/// #409 round 37 (amy-won-approach, join4): the recovery completed and a full
+/// event pass ran before the world activation re-presented the driver in
+/// free roam; the pass read the racer as departed and tore the race down.
+// Spec: EVT-QUIT-002
+#[test]
+fn a_pass_between_the_recovery_and_the_free_roam_presentation_keeps_the_race() {
+    use nfs_world::participants::Stage;
+    let mut h = harness();
+    race(&mut h);
+    let race_content = h.content.clone();
+    super::restart::configure(&mut h);
+    h.content = race_content;
+    h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
+    let p = h.participant;
+    let game_mode = h.race().game_mode;
+    let scoring = h.listener.desired_scoring(true);
+    assert!(
+        h.listener.event_state.active.contains(&p),
+        "kept in free roam while racing"
+    );
+    h.listener.participants.crashed(p).unwrap();
+    // The activation pass retires the presentation while the car crashes.
+    h.listener.free_roam_presented.clear();
+    h.run(5000, vec![]);
+    h.listener.participants.recovered(p).unwrap();
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
+    // A full pass before the activation pass presents the driver again.
+    let between = h.run(5050, vec![]);
+    assert!(!between.deleted().contains(&game_mode));
+    assert_eq!(h.race().game_mode, game_mode);
+    assert!(h.listener.event_state.active.contains(&p));
+    h.listener.free_roam_presented.insert(p);
+    h.run(5100, vec![]);
+    assert_eq!(h.race().game_mode, game_mode);
+    assert_eq!(h.listener.desired_scoring(true), scoring);
+    // The next checkpoint still applies to the same race.
+    let resumed = h.run(6000, vec![h.checkpoint(6, 30.)]);
+    assert!(resumed.rpcs.iter().any(|call| matches!(call,
+        HostRpc::GameMode(call) if matches!(call.arguments,
+            Arguments::Progress { passed: 0, .. }))));
+    assert!(h.listener.scoring_state.pending_awards.is_empty());
+}
+
 #[test]
 fn restart_populates_the_destination_while_rendering_is_still_loading() {
     let mut h = harness();

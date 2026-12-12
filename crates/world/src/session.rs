@@ -632,6 +632,11 @@ pub struct Host {
     scene_keys: std::collections::BTreeMap<u16, u32>,
     /// The accepted native identity of the level loaded by this connection.
     level_loaded: Option<frame::LevelLoadedAck>,
+    /// The time of the latest [`Host::poll`].
+    polled_ms: Option<u64>,
+    /// Each queued, unsent pursuit mode creation with the latest poll time
+    /// when it was queued (`pursuit_opening`). Bounded by the object id space.
+    openings: std::collections::BTreeMap<u16, Option<u64>>,
 }
 
 impl fmt::Debug for Host {
@@ -671,6 +676,8 @@ impl Host {
             retired_participants: std::collections::BTreeMap::new(),
             scene_keys: std::collections::BTreeMap::new(),
             level_loaded: None,
+            polled_ms: None,
+            openings: std::collections::BTreeMap::new(),
             max_replication_frame_bits: policy.max_frame_bits.min(MAX_REPLICATION_FRAME_BITS),
         })
     }
@@ -811,6 +818,7 @@ impl Host {
             self.retired_participants.remove(&record.id);
         }
         self.replication_bits += bits;
+        self.note_openings(&section);
         self.replication_queue
             .push_back((section, bits, before, chunks.len()));
         self.update_unpublished_pursuits();
@@ -1269,6 +1277,7 @@ impl Host {
     }
 
     pub fn poll(&mut self, now_ms: u64) -> Output {
+        self.polled_ms = Some(now_ms);
         let output = self.poll_inner(now_ms);
         self.failures.observe(&output);
         output
@@ -1644,6 +1653,9 @@ impl Host {
                 &mut self.retired_participants,
                 section,
             );
+            for record in section.records.iter().filter(|r| r.initial.is_some()) {
+                self.openings.remove(&record.id);
+            }
             let records = section.records.len();
             let notifications = before.len();
             let fragments = bodies.len();
