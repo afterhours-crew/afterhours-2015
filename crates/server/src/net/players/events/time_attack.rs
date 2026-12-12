@@ -114,6 +114,122 @@ impl LapBoard {
     }
 }
 
+/// The result tracking's own HUD fields (`timeattackresulttrackinglogic`,
+/// field order of the creation): the signed split at each checkpoint, the
+/// local player's best lap and the first-lap flags.
+pub(super) const SPLIT_FIELD: usize = 4;
+pub(super) const BEST_LAP_FIELDS: [usize; 2] = [5, 14];
+pub(super) const FIRST_LAP_FIELDS: [usize; 2] = [2, 6];
+/// The split reference before a completed lap exists (OBSERVED: the first
+/// lap's deltas are 2^31 ms less the elapsed time, e.g. 2147479522 at
+/// 4,126 ms, flow 9 row 75616).
+const NO_REFERENCE_MS: u32 = 1 << 31;
+
+/// The local player's split clock on its result tracking (OBSERVED, official
+/// Amy Medium flow 9 narrative and flow 18 ordinary `timeattack_014`, all 50
+/// and 55 tracking state updates, `check_splits.py`): at every accepted
+/// crossing of the player the tracking publishes, in the frame of that
+/// crossing,
+/// - field 4 = the elapsed time at that waypoint in the player's FASTEST
+///   completed lap less the elapsed time now (2^31 ms before a completed
+///   lap exists), with elapsed = truncate((crossing s - lap start s) *
+///   1000) on the race clock the crossing carries (f32, as `Laps`);
+/// - on a new fastest lap (strictly faster) the reference becomes this lap
+///   BEFORE publishing, so that crossing's field 4 is 0, and fields 5 and 14
+///   carry the lap ms;
+/// - on the first completed lap fields 2 and 6 become 1.
+///
+/// Ruled out: the previous lap as reference (flow 18 lap 5 checkpoint 0
+/// would give +1,697; the wire has -31). Only changed fields are sent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Splits {
+    started: f32,
+    current: BTreeMap<u32, i32>,
+    fastest: BTreeMap<u32, i32>,
+    best_ms: Option<i32>,
+}
+
+impl Splits {
+    /// The player's accepted crossing of waypoint `passed` at race time
+    /// `seconds`; `completed` when it ends a lap. Returns the tracking
+    /// fields to publish as (field, value), ascending.
+    pub(super) fn crossed(
+        &mut self,
+        passed: u32,
+        completed: bool,
+        seconds: f32,
+    ) -> Vec<(usize, i32)> {
+        let elapsed = ((seconds - self.started) * 1000.) as i32;
+        self.current.insert(passed, elapsed);
+        let mut fields = Vec::new();
+        if completed && self.best_ms.is_none_or(|best| elapsed < best) {
+            if self.best_ms.is_none() {
+                fields.extend(FIRST_LAP_FIELDS.map(|f| (f, 1)));
+            }
+            self.best_ms = Some(elapsed);
+            self.fastest = self.current.clone();
+            fields.extend(BEST_LAP_FIELDS.map(|f| (f, elapsed)));
+        }
+        let reference = self
+            .fastest
+            .get(&passed)
+            .map_or(NO_REFERENCE_MS, |&ms| ms as u32);
+        // Two's complement, as the wire's signed 32-bit field.
+        fields.push((SPLIT_FIELD, reference.wrapping_sub(elapsed as u32) as i32));
+        if completed {
+            self.started = seconds;
+            self.current.clear();
+        }
+        fields.sort_unstable();
+        fields
+    }
+}
+
+/// The record that sets the tracking's I32 `fields`, holding only the
+/// fields whose value changes (None when none does).
+pub(super) fn tracking_update(
+    players: &mut Players,
+    tracking: u16,
+    fields: &[(usize, i32)],
+) -> Result<Option<replication::Record>, replication::Error> {
+    use nfs_world::replication::entity::{Initial, Update};
+    let object = players
+        .objects()
+        .get(tracking)
+        .ok_or(replication::Error::UnknownObject)?;
+    let (
+        replication::Initial::Entity {
+            fields: current, ..
+        },
+        replication::Update::Entity { binding, .. },
+    ) = (&object.initial, &object.current)
+    else {
+        return Err(replication::Error::TypeMismatch);
+    };
+    let mut update = vec![None; current.len()];
+    let mut changed = false;
+    for &(index, value) in fields {
+        let Some(Initial::I32Property(now)) = current.get(index) else {
+            return Err(replication::Error::TypeMismatch);
+        };
+        if *now != Some(value) {
+            update[index] = Some(Update::I32Property(Some(value)));
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let binding = binding.clone();
+    players.change(
+        tracking,
+        replication::Update::Entity {
+            binding,
+            fields: update,
+        },
+    )
+}
+
 /// The tracking creation's board values (official row 75383): the three
 /// sorter-query indices 1, 2 and 3 (the `participantscorelistlogic`
 /// SyncedInts, fields 11-13 in field order) and the tracking's own
@@ -302,6 +418,29 @@ mod tests {
         // A slower later lap keeps the best.
         laps.crossed(5, true, 120.);
         assert_eq!(laps.best_ms(5), Some(35_000));
+    }
+
+    // Proposal: specs/proposals/time-attack-wall-time-and-lap-board.md, TAK-HUD-001.
+    #[test]
+    fn build02_time_attack_splits_compare_with_the_fastest_lap_and_publish_new_bests() {
+        let mut s = Splits::default();
+        // Lap 1 (two waypoints): no reference yet (official 2147479522 at
+        // 4,126 ms); its end is the first lap: flags, best, split 0.
+        assert_eq!(s.crossed(0, false, 4.126_478_7), [(4, 2_147_479_522)]);
+        assert_eq!(
+            s.crossed(1, true, 30.),
+            [(2, 1), (4, 0), (5, 30_000), (6, 1), (14, 30_000)]
+        );
+        // Lap 2, slower: split against lap 1, no best.
+        assert_eq!(s.crossed(0, false, 34.), [(4, 126)]);
+        assert_eq!(s.crossed(1, true, 61.), [(4, -1_000)]);
+        // Lap 3, faster: the reference is replaced before publishing.
+        assert_eq!(s.crossed(0, false, 64.), [(4, 1_126)]);
+        assert_eq!(s.crossed(1, true, 89.), [(4, 0), (5, 28_000), (14, 28_000)]);
+        // Lap 4, slower than lap 3 but faster than lap 2: compared with the
+        // fastest lap (3), not the previous one; an equal lap is no best.
+        assert_eq!(s.crossed(0, false, 92.), [(4, 0)]);
+        assert_eq!(s.crossed(1, true, 117.), [(4, 0)]);
     }
 
     // Spec: EVT-TAK-003

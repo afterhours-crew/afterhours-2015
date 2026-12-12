@@ -400,6 +400,9 @@ struct Race {
     /// A time attack's live best-lap board on its result tracking, from the
     /// tracking's creation (`time_attack::LapBoard`).
     board: Option<time_attack::LapBoard>,
+    /// A time attack's split clock for the local player's HUD on its result
+    /// tracking, from the tracking's creation (`time_attack::Splits`).
+    splits: Option<time_attack::Splits>,
     /// Whether the game mode's start fire went to its telemetry logic.
     telemetry_started: bool,
     /// The human's route goal and the pacing group, with the opponents'
@@ -3193,6 +3196,7 @@ impl PlayerListener {
             holding: None,
             laps: time_attack::Laps::default(),
             board: None,
+            splits: None,
             telemetry_started: false,
             route: None,
             next_pacing: 0,
@@ -4183,6 +4187,7 @@ impl PlayerListener {
             {
                 time_attack::seed_tracking(&mut creation, layout)?;
                 race.board = Some(time_attack::LapBoard::default());
+                race.splits = Some(time_attack::Splits::default());
             }
             creations.push(creation);
         }
@@ -4466,6 +4471,21 @@ impl PlayerListener {
                     )
                     .map_err(|_| replication::Error::Shape)?,
                 ));
+            }
+        }
+        // A time attack's tracking publishes the player's split, best lap and
+        // first-lap flags with each of the player's crossings (official flow
+        // 9 and 18; `time_attack::Splits`).
+        if racer == participant
+            && let Some(splits) = race.splits.as_mut()
+        {
+            let fields = splits.crossed(passed, next == 0, seconds);
+            let tracking = *race
+                .logics
+                .get(&Logic::ResultTracking)
+                .ok_or(replication::Error::Shape)?;
+            if let Some(record) = time_attack::tracking_update(players, tracking, &fields)? {
+                out.records.push(record);
             }
         }
         if racer == participant {

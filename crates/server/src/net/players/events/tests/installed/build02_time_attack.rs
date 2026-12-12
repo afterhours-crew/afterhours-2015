@@ -583,3 +583,263 @@ fn the_build02_time_attack_publishes_its_best_lap_board_on_the_tracking_each_fra
         assert!(best.abs_diff(ms) <= 1, "{participant}: {best}");
     }
 }
+
+/// The tracking state updates `delivered` carries for `id` (not its
+/// creation): each as its I32 (field, value) pairs.
+fn tracking_states(delivered: &Delivered, id: u16) -> Vec<Vec<(usize, i32)>> {
+    use nfs_world::replication::{Update, entity::Update as Field};
+    delivered
+        .sections
+        .iter()
+        .chain(delivered.entries.iter().map(|e| &e.0))
+        .flat_map(|s| s.records.iter())
+        .filter(|r| r.id == id && r.initial.is_none())
+        .map(|r| match &r.update {
+            Update::Entity { fields, .. } => fields
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| match f {
+                    Some(Field::I32Property(Some(v))) => Some((i, *v)),
+                    None => None,
+                    other => panic!("field {i}: {other:?}"),
+                })
+                .collect(),
+            other => panic!("{id}: {other:?}"),
+        })
+        .collect()
+}
+
+/// Official flow 9 (narrative 014): the player's accepted crossings before the
+/// results (row, race s, waypoint passed, waypoint next) and the tracking fields of the state update
+/// in that crossing's row (50 updates; tracking created at 1493224 ms).
+const FLOW9: &[(u32, f64, u32, u32, &[(usize, i32)])] = &[
+    (75616, 4.126478672027588, 0, 1, &[(4, 2147479522)]),
+    (75742, 6.260313510894775, 1, 2, &[(4, 2147477388)]),
+    (75824, 7.958749294281006, 2, 3, &[(4, 2147475690)]),
+    (75927, 9.925454139709473, 3, 4, &[(4, 2147473723)]),
+    (76145, 13.826544761657715, 4, 5, &[(4, 2147469822)]),
+    (76274, 16.19314193725586, 5, 6, &[(4, 2147467455)]),
+    (76676, 23.382905960083008, 6, 7, &[(4, 2147460266)]),
+    (
+        77069,
+        30.516572952270508,
+        7,
+        0,
+        &[(2, 1), (4, 0), (5, 30516), (6, 1), (14, 30516)],
+    ),
+    (77295, 34.848384857177734, 0, 1, &[(4, -205)]),
+    (77400, 36.71504211425781, 1, 2, &[(4, 62)]),
+    (77488, 38.34714126586914, 2, 3, &[(4, 128)]),
+    (77603, 40.41537094116211, 3, 4, &[(4, 27)]),
+    (77806, 44.214603424072266, 4, 5, &[(4, 128)]),
+    (77937, 46.480751037597656, 5, 6, &[(4, 229)]),
+    (78224, 51.913700103759766, 6, 7, &[(4, 1985)]),
+    (
+        78527,
+        57.446044921875,
+        7,
+        0,
+        &[(4, 0), (5, 26929), (14, 26929)],
+    ),
+    (78735, 61.14704132080078, 0, 1, &[(4, 631)]),
+    (78838, 63.14687728881836, 1, 2, &[(4, 498)]),
+    (78923, 64.68110656738281, 2, 3, &[(4, 595)]),
+    (79049, 66.88125610351562, 3, 4, &[(4, 463)]),
+    (79267, 70.77941131591797, 4, 5, &[(4, 365)]),
+    (79386, 73.08123016357422, 5, 6, &[(4, 329)]),
+    (79691, 78.48001861572266, 6, 7, &[(4, 364)]),
+    (80329, 90.0474624633789, 7, 0, &[(4, -5672)]),
+    (80545, 94.2188491821289, 0, 1, &[(4, 160)]),
+    (80642, 96.05366516113281, 1, 2, &[(4, 192)]),
+    (80733, 97.62217712402344, 2, 3, &[(4, 256)]),
+    (80830, 99.55677795410156, 3, 4, &[(4, 389)]),
+    (81033, 103.29113006591797, 4, 5, &[(4, 455)]),
+    (81177, 105.72480773925781, 5, 6, &[(4, 287)]),
+    (81447, 110.79117584228516, 6, 7, &[(4, 654)]),
+    (
+        81728,
+        116.02388000488281,
+        7,
+        0,
+        &[(4, 0), (5, 25976), (14, 25976)],
+    ),
+    (81950, 120.02437591552734, 0, 1, &[(4, 171)]),
+    (82055, 121.8586654663086, 1, 2, &[(4, 172)]),
+    (82147, 123.42474365234375, 2, 3, &[(4, 174)]),
+    (82255, 125.3577880859375, 3, 4, &[(4, 176)]),
+    (82460, 128.7921600341797, 4, 5, &[(4, 475)]),
+    (82567, 131.05892944335938, 5, 6, &[(4, 642)]),
+    (82830, 135.7918701171875, 6, 7, &[(4, 976)]),
+    (
+        83119,
+        140.95858764648438,
+        7,
+        0,
+        &[(4, 0), (5, 24934), (14, 24934)],
+    ),
+    (83306, 144.45947265625, 0, 1, &[(4, 500)]),
+    (83404, 146.2587890625, 1, 2, &[(4, 534)]),
+    (83736, 152.15988159179688, 2, 3, &[(4, -3801)]),
+    (83887, 154.75839233398438, 3, 4, &[(4, -4466)]),
+    (84099, 158.6920928955078, 4, 5, &[(4, -4965)]),
+    (84225, 161.0257110595703, 5, 6, &[(4, -5032)]),
+    (84481, 165.65907287597656, 6, 7, &[(4, -4933)]),
+    (84868, 172.39068603515625, 7, 0, &[(4, -6498)]),
+    (85095, 176.52450561523438, 0, 1, &[(4, -133)]),
+    (85199, 178.3892822265625, 1, 2, &[(4, -164)]),
+];
+/// Official flow 18 (ordinary 014): the player's accepted crossings before the
+/// results (row, race s, waypoint passed, waypoint next) and the tracking fields of the state update
+/// in that crossing's row (55 updates; tracking created at 162459 ms).
+const FLOW18: &[(u32, f64, u32, u32, &[(usize, i32)])] = &[
+    (8020, 5.093555450439453, 0, 1, &[(4, 2147478555)]),
+    (8115, 7.026087760925293, 1, 2, &[(4, 2147476622)]),
+    (8199, 8.693037986755371, 2, 3, &[(4, 2147474955)]),
+    (8293, 10.726764678955078, 3, 4, &[(4, 2147472922)]),
+    (8539, 15.825929641723633, 4, 5, &[(4, 2147467823)]),
+    (8681, 18.326187133789062, 5, 6, &[(4, 2147465322)]),
+    (8886, 22.725923538208008, 6, 7, &[(4, 2147460923)]),
+    (
+        9153,
+        27.758617401123047,
+        7,
+        0,
+        &[(2, 1), (4, 0), (5, 27758), (6, 1), (14, 27758)],
+    ),
+    (9331, 31.525604248046875, 0, 1, &[(4, 1327)]),
+    (9408, 33.25880432128906, 1, 2, &[(4, 1526)]),
+    (9487, 34.924991607666016, 2, 3, &[(4, 1527)]),
+    (9589, 36.99238204956055, 3, 4, &[(4, 1493)]),
+    (9801, 41.293365478515625, 4, 5, &[(4, 2291)]),
+    (9930, 43.75959396362305, 5, 6, &[(4, 2326)]),
+    (10140, 48.36009216308594, 6, 7, &[(4, 2124)]),
+    (
+        10411,
+        53.758296966552734,
+        7,
+        0,
+        &[(4, 0), (5, 25999), (14, 25999)],
+    ),
+    (10602, 57.49351501464844, 0, 1, &[(4, 31)]),
+    (10689, 59.292762756347656, 1, 2, &[(4, -34)]),
+    (10751, 60.72587203979492, 2, 3, &[(4, 199)]),
+    (10849, 62.62528991699219, 3, 4, &[(4, 367)]),
+    (11022, 66.22624969482422, 4, 5, &[(4, 1067)]),
+    (11135, 68.49427795410156, 5, 6, &[(4, 1265)]),
+    (11346, 72.8851547241211, 6, 7, &[(4, 1475)]),
+    (
+        11630,
+        78.66206359863281,
+        7,
+        0,
+        &[(4, 0), (5, 24903), (14, 24903)],
+    ),
+    (11896, 84.1257095336914, 0, 1, &[(4, -1728)]),
+    (11997, 86.25931549072266, 1, 2, &[(4, -2063)]),
+    (12096, 88.02487182617188, 2, 3, &[(4, -2395)]),
+    (12187, 90.0914306640625, 3, 4, &[(4, -2563)]),
+    (12382, 93.75959014892578, 4, 5, &[(4, -2630)]),
+    (12490, 96.05973052978516, 5, 6, &[(4, -2662)]),
+    (12739, 101.32575225830078, 6, 7, &[(4, -3537)]),
+    (13017, 106.76030731201172, 7, 0, &[(4, -3195)]),
+    (13201, 110.52648162841797, 0, 1, &[(4, -31)]),
+    (13281, 112.22598266601562, 1, 2, &[(4, 69)]),
+    (13348, 113.59198760986328, 2, 3, &[(4, 136)]),
+    (13439, 115.42570495605469, 3, 4, &[(4, 201)]),
+    (13615, 118.89263916015625, 4, 5, &[(4, 335)]),
+    (13733, 121.04940795898438, 5, 6, &[(4, 446)]),
+    (14041, 127.75982666015625, 6, 7, &[(4, -1873)]),
+    (14317, 133.05828857421875, 7, 0, &[(4, -1394)]),
+    (14476, 136.64964294433594, 0, 1, &[(4, 144)]),
+    (14566, 138.3488311767578, 1, 2, &[(4, 244)]),
+    (14628, 139.85797119140625, 2, 3, &[(4, 168)]),
+    (14719, 141.75877380371094, 3, 4, &[(4, 166)]),
+    (14904, 145.5478515625, 4, 5, &[(4, -22)]),
+    (15016, 147.91734313964844, 5, 6, &[(4, -124)]),
+    (15253, 152.65078735351562, 6, 7, &[(4, -466)]),
+    (
+        15520,
+        157.8819122314453,
+        7,
+        0,
+        &[(4, 0), (5, 24823), (14, 24823)],
+    ),
+    (15712, 161.98133850097656, 0, 1, &[(4, -508)]),
+    (15807, 163.88002014160156, 1, 2, &[(4, -708)]),
+    (15885, 165.44622802734375, 2, 3, &[(4, -765)]),
+    (15979, 167.3795166015625, 3, 4, &[(4, -797)]),
+    (16161, 171.11451721191406, 4, 5, &[(4, -743)]),
+    (16268, 173.3817901611328, 5, 6, &[(4, -640)]),
+    (16508, 178.3826141357422, 6, 7, &[(4, -908)]),
+];
+
+/// The result tracking's own HUD state, frame by frame, against every
+/// official tracking state update of both 014 recordings (flow 9 narrative,
+/// flow 18 ordinary; check_splits.py): the player's crossings are the
+/// official race clocks and waypoints, each in its own frame; the tracking
+/// publishes in that crossing's frame exactly the official fields: field 4
+/// the split against the fastest completed lap (2^31 ms before one exists,
+/// 0 on a new fastest lap), fields 5 and 14 the new best lap, fields 2 and 6
+/// = 1 on the first completed lap. An opponent lapping beside the player
+/// changes nothing on the player's tracking. The opponent's crossings are
+/// constructed.
+// Proposal: specs/proposals/time-attack-wall-time-and-lap-board.md, TAK-HUD-001.
+#[test]
+fn the_build02_time_attack_tracking_publishes_the_official_splits_and_best_laps_each_frame() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&[STORY, ORDINARY]);
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    for (id, official) in [(STORY, FLOW9), (ORDINARY, FLOW18)] {
+        let content = touge_content(&prepared, id);
+        let mut t = race_attack(&world, content);
+        let tracking = t.h.race().logics[&Logic::ResultTracking];
+        let start = t.h.race().start.unwrap();
+        let n = t.h.content.event().game_mode.checkpoints.len();
+        let opponent =
+            t.h.race()
+                .ai
+                .iter()
+                .flat_map(|g| g.racers.members.iter().map(|m| m.ids.vehicle))
+                .next()
+                .expect("an opponent");
+        // (race s, vehicle, waypoint, the official fields for the player).
+        let mut crossings: Vec<(f64, u16, usize, Option<&[(usize, i32)]>)> = official
+            .iter()
+            .map(|&(_, seconds, passed, _, fields)| {
+                (seconds, t.h.car, passed as usize, Some(fields))
+            })
+            .collect();
+        crossings
+            .extend((0..3 * n).map(|k| (40. * (k + 1) as f64 / n as f64, opponent, k % n, None)));
+        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let timer = t.countdown_ms + 180_000;
+        let mut published = 0;
+        for (seconds, vehicle, checkpoint, want) in crossings {
+            let at = start + seconds;
+            assert!(
+                ((at * 1000.) as u64) < timer,
+                "{id}: {seconds} s before the timer"
+            );
+            let input = crossing(&t.h, vehicle, checkpoint, at);
+            t.now = t.now.max((at * 1000.) as u64 - 100);
+            let delivered = step(&mut t.h, vec![input], &mut t.run, &mut t.now);
+            let states = tracking_states(&delivered, tracking);
+            match want {
+                Some(fields) => {
+                    assert_eq!(states, [fields.to_vec()], "{id}: player at {seconds} s");
+                    published += 1;
+                }
+                None => assert!(
+                    states.is_empty(),
+                    "{id}: opponent at {seconds} s: {states:?}"
+                ),
+            }
+        }
+        assert_eq!(published, official.len(), "{id}");
+        assert_eq!(t.h.race().phase, Phase::Racing, "{id}");
+        eprintln!("{id}: {published} tracking state updates, all official");
+    }
+}
