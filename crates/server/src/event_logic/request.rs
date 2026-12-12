@@ -59,7 +59,7 @@ pub fn sprint(entry: &nfs_content::events::discovery::Entry) -> Option<Request> 
 /// family stays visible on the map without a start prompt. A drag runs its
 /// pre-race (lane choice, approaches, start states) before the shared race
 /// lifecycle's countdown (`net::players::events::drag_race`).
-pub const PLAYABLE_MODES: [&str; 8] = [
+pub const PLAYABLE_MODES: [&str; 9] = [
     SPRINT_MODE,
     CIRCUIT_MODE,
     TIME_TRIAL_MODE,
@@ -68,6 +68,7 @@ pub const PLAYABLE_MODES: [&str; 8] = [
     TOUGE_MODE,
     DRAG_MODE,
     TIME_ATTACK_MODE,
+    GYMKHANA_MODE,
 ];
 pub const CIRCUIT_MODE: &str = "gameplay/gamemodes/circuitracegamemode";
 pub const TIME_TRIAL_MODE: &str = "gameplay/gamemodes/timetrialgamemode";
@@ -82,15 +83,28 @@ pub const DRAG_MODE: &str = "gameplay/gamemodes/dragracegamemode";
 /// and the ordinary `timeattack_014`, each its own root and record (official
 /// flow 9: root 6413 record 2089716292, root 8111 record 3837778086).
 pub const TIME_ATTACK_MODE: &str = "gameplay/gamemodes/timeattackgamemode";
+/// Gymkhanas: `gymkhana_022_nar` (Amy's Build 03 `Obj01_Gymkhana`) and the
+/// ordinary `gymkhana_022`, each its own root and record (official flow 21:
+/// root 8013, event 0xe5fa8f82, and root 6938, event 0xca928f60).
+pub const GYMKHANA_MODE: &str = "gameplay/gamemodes/gymkhanagamemode";
 
 /// Select any event of a playable family. The template's start-area,
 /// game-mode and sequence lists are replaced by the installed composition
 /// (`event_request`); only the shared scene services and notifications stay.
 pub fn event(entry: &nfs_content::events::discovery::Entry) -> Option<Request> {
-    if !PLAYABLE_MODES.contains(&entry.game_mode.as_str()) {
+    if !PLAYABLE_MODES.contains(&entry.game_mode.as_str()) || unprepared_gymkhana(entry) {
         return None;
     }
     template(entry)
+}
+
+/// The presentation gymkhanas (`gymkhana_018_pres`, `gymkhana_022_pres`)
+/// stay on the map without a start prompt: READ, their schematics feed the
+/// event a `ConfigEntityData` property (018 object 39, 022 object 13), a
+/// source the installed event reader does not evaluate ("unsupported
+/// property source"). The ordinary and narrative gymkhanas read none.
+fn unprepared_gymkhana(entry: &nfs_content::events::discovery::Entry) -> bool {
+    entry.game_mode == GYMKHANA_MODE && entry.id.ends_with("_pres")
 }
 
 fn template(entry: &nfs_content::events::discovery::Entry) -> Option<Request> {

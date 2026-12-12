@@ -1022,6 +1022,8 @@ impl Content {
 #[cfg(test)]
 mod build02_fmv_delay_tests;
 #[cfg(test)]
+pub(crate) mod build03_opening_tests;
+#[cfg(test)]
 mod chapter_list_copy_tests;
 #[cfg(test)]
 mod crew01_tests;

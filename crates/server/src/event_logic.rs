@@ -154,6 +154,12 @@ pub enum Family {
     /// 75383, result analysis and awards at row 85283, 180.006 s later, the
     /// installed 180 s EventTime of `timeattack_014_nar`).
     TimeAttack,
+    /// `gymkhanagamemode`: a one-lap route scored by the gymkhana score logic
+    /// and finished at the last checkpoint (DRAFT `specs/events/gymkhana.feature`;
+    /// OBSERVED official Amy Medium flow 21: the ordinary `gymkhana_022`, root
+    /// 6938, and the narrative `gymkhana_022_nar`, root 8013, each 43
+    /// checkpoint crossings of owner 253 with the finish at checkpoint 42).
+    Gymkhana,
 }
 impl Family {
     pub fn of(game_mode: &str) -> Option<Self> {
@@ -166,6 +172,7 @@ impl Family {
             "gameplay/gamemodes/tougegamemode" => Self::Touge,
             "gameplay/gamemodes/dragracegamemode" => Self::Drag,
             request::TIME_ATTACK_MODE => Self::TimeAttack,
+            request::GYMKHANA_MODE => Self::Gymkhana,
             _ => return None,
         })
     }
@@ -180,7 +187,11 @@ impl Family {
             Self::DriftContest => Some("gameplay/gamemodes/gamemodesoundunrulyplb"),
             // No sound logic among the official drag creations (outlaw-drag
             // 001 1046.503-1046.683 s, E1285 4094.739-4096.038 s).
-            Self::TimeTrial | Self::DriftTrial | Self::Touge | Self::Drag => None,
+            // OBSERVED: neither official gymkhana start creates a sound logic
+            // (flow 21 rows 71172 and 81132: the mode, the drift intro, the
+            // leave, restart, intro, telemetry, in-mode, logic-telemetry and
+            // starting logics).
+            Self::TimeTrial | Self::DriftTrial | Self::Touge | Self::Drag | Self::Gymkhana => None,
         }
     }
     /// The drift families' score logic, created with the driving style
@@ -191,6 +202,10 @@ impl Family {
             Self::DriftTrial => Some("gameplay/scoring/drifttrialscorelogic"),
             Self::DriftContest => Some("gameplay/scoring/driftcontestscorelogic"),
             Self::Touge => Some("gameplay/scoring/tougescorelogic"),
+            // OBSERVED: one per owner, created with the driving style in the
+            // countdown frame (flow 21 rows 71742 and 81670, ghosts 6959 and
+            // 8039, participant 253).
+            Self::Gymkhana => Some(GYMKHANA_SCORE),
             Self::Sprint | Self::Circuit | Self::TimeTrial | Self::Drag | Self::TimeAttack => None,
         }
     }
@@ -205,6 +220,7 @@ impl Family {
             Self::DriftTrial => Some(5),
             Self::DriftContest => Some(6),
             Self::Touge => Some(8),
+            Self::Gymkhana => Some(GYMKHANA_SCORE_CHAIN),
             Self::Sprint | Self::Circuit | Self::TimeTrial | Self::Drag | Self::TimeAttack => None,
         }
     }
@@ -215,7 +231,10 @@ impl Family {
             Self::Sprint | Self::Circuit | Self::TimeTrial | Self::TimeAttack => {
                 request::INTRO_SEQUENCE
             }
-            Self::DriftTrial | Self::DriftContest | Self::Touge => {
+            // OBSERVED: both official gymkhana starts create the drift intro,
+            // then the countdown sequence (flow 21 rows 71172/71735 and
+            // 81132/81670).
+            Self::DriftTrial | Self::DriftContest | Self::Touge | Self::Gymkhana => {
                 "gameplay/sequences/driftintrosequence"
             }
             Self::Drag => "gameplay/sequences/dragraceintrosequence",
@@ -229,7 +248,10 @@ impl Family {
     pub fn intro_ready(self) -> u32 {
         match self {
             Self::Sprint | Self::Circuit | Self::TimeTrial | Self::TimeAttack => RACE_INTRO_READY,
-            Self::DriftTrial | Self::DriftContest | Self::Touge => DRIFT_INTRO_READY,
+            // INFERRED for the gymkhana: the same drift intro sequence.
+            Self::DriftTrial | Self::DriftContest | Self::Touge | Self::Gymkhana => {
+                DRIFT_INTRO_READY
+            }
             Self::Drag => DRAG_INTRO_READY,
         }
     }
@@ -242,7 +264,10 @@ impl Family {
             Self::TimeTrial => Some("gameplay/scoring/timetrialeventresulttrackinglogic"),
             // OBSERVED: 6478 at flow 9 row 75383, with the driving style.
             Self::TimeAttack => Some(TIME_ATTACK_TRACKING),
-            Self::DriftTrial | Self::DriftContest | Self::Touge => None,
+            // OBSERVED: no tracking logic among either official gymkhana's
+            // creations (flow 21 rows 71172-79546 and 81132-88394), none
+            // among the installed mode's logics.
+            Self::DriftTrial | Self::DriftContest | Self::Touge | Self::Gymkhana => None,
         }
     }
     /// Whether the race's ongoing position score runs (races only).
@@ -266,6 +291,9 @@ impl Family {
             Self::DriftContest | Self::Touge => {
                 "gameplay/scoring/driftcontesteventresultanalysislogic"
             }
+            // OBSERVED: 7737 at flow 21 row 79091 and 784 at row 87913, with
+            // the awards and the wander outro.
+            Self::Gymkhana => GYMKHANA_ANALYSIS,
         }
     }
     /// Whether a finish ranks the participants by crossing order. A time
@@ -321,7 +349,12 @@ impl Family {
             // INFERRED from the per-kind constant above: the ordinary
             // `timeattack_014` shares the time-attack wall kind (no official
             // 2050/71 row of it was censused).
-            Self::Circuit | Self::DriftContest | Self::TimeAttack => RecordCompletion::Constant(1),
+            // INFERRED likewise for the gymkhana: its wall kind
+            // (ScoreRepPosition) is the drift contest's (no official 2050/71
+            // gymkhana row was censused).
+            Self::Circuit | Self::DriftContest | Self::TimeAttack | Self::Gymkhana => {
+                RecordCompletion::Constant(1)
+            }
             // DragRace COMP 0 in all 5 rows of the same census.
             Self::TimeTrial | Self::DriftTrial | Self::Touge | Self::Drag => {
                 RecordCompletion::Constant(0)
@@ -349,6 +382,16 @@ pub const DRAG_WALL: &str = "SpeedWall_DragRace";
 pub const TIME_ATTACK_TRACKING: &str = "gameplay/scoring/timeattackresulttrackinglogic";
 /// The time attack's result analysis (official 7484, flow 9 row 85283).
 pub const TIME_ATTACK_ANALYSIS: &str = "gameplay/scoring/timeattackresultanalysislogic";
+/// The gymkhana's per-owner score logic (official 6959 and 8039, flow 21).
+pub const GYMKHANA_SCORE: &str = "gameplay/scoring/gymkhanascorelogic";
+/// The gymkhana score logic's synchronized running chain: object 7, its ghost
+/// field 6 beside the bank in field 5 (object 2), the touge's arrangement
+/// (fields 5 and 6: objects 1 and 8). READ, installed layout; OBSERVED
+/// official gymkhanas: field 5 already holds the wall score with field 6 at 0
+/// in the last update (30,947 at flow 21 row 78726; 38,802 at row 87669).
+pub const GYMKHANA_SCORE_CHAIN: usize = 7;
+/// The gymkhana's result analysis (official 7737 and 784, flow 21).
+pub const GYMKHANA_ANALYSIS: &str = "gameplay/scoring/gymkhanaeventresultanalysislogic";
 impl ScoreOrder {
     /// The order for an event whose finish creates `finish_logic`, in the
     /// SpeedWall `category`. No suffix match: `raceeventresultanalysislogic`
@@ -367,6 +410,9 @@ impl ScoreOrder {
             // the award first (20 of 20 named); no official time-attack
             // keeper pair was censused.
             TIME_ATTACK_ANALYSIS => Self::AwardFirst,
+            // INFERRED likewise: no official gymkhana keeper pair was
+            // censused.
+            GYMKHANA_ANALYSIS => Self::AwardFirst,
             _ => return Err(Error::Unsupported),
         };
         Ok(if category == DRAG_WALL {

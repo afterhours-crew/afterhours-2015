@@ -791,6 +791,29 @@ pub(super) fn drive_drift_to_report(
     progression: Option<Arc<crate::progression::Content>>,
     persistent: Option<Arc<crate::persistent::Loaded>>,
 ) -> (Harness, DriftRun, u64) {
+    drive_drift_to_report_with(
+        world,
+        content,
+        scoring,
+        scores,
+        progression,
+        persistent,
+        |_| {},
+    )
+}
+
+/// `drive_drift_to_report`, calling `racing` once the race runs with the
+/// given scores installed, before the route or the timer ends it (a test
+/// drives the score sessions there, e.g. a constructed slide's chain).
+pub(super) fn drive_drift_to_report_with(
+    world: &World,
+    content: Arc<event_logic::Content>,
+    scoring: Arc<crate::scoring::Content>,
+    scores: &DriftScores,
+    progression: Option<Arc<crate::progression::Content>>,
+    persistent: Option<Arc<crate::persistent::Loaded>>,
+    racing: impl FnOnce(&mut Harness),
+) -> (Harness, DriftRun, u64) {
     let id = content.event().game_mode_id.clone();
     let mut h = harness(world, content);
     h.listener.scoring = Some(scoring.clone());
@@ -877,9 +900,17 @@ pub(super) fn drive_drift_to_report(
     step(&mut h, vec![], &mut run, &mut now);
     assert_eq!(h.race().phase, Phase::Racing, "{id}: racing");
     install_scores(&mut h, &scoring, scores);
+    racing(&mut h);
     let start = h.race().start.unwrap();
     let event = h.content.event().clone();
-    match event.game_mode.event_time {
+    // A gymkhana's authored EventTime does not end it: it finishes at its
+    // last checkpoint (official flow 21: the finish crossing at checkpoint
+    // 42, `Family::ends_on_timer`).
+    match event
+        .game_mode
+        .event_time
+        .filter(|_| h.content.family() != event_logic::Family::Gymkhana)
+    {
         // The contest ends on its timer, wherever the car is.
         Some(time) => {
             now = ((start + f64::from(time)) * 1000.) as u64 + 50;
@@ -2987,6 +3018,7 @@ mod build02_lull;
 mod build02_session;
 mod build02_time_attack;
 mod build02_time_trial;
+mod build03_gymkhana;
 mod busted_in_event;
 mod completion_fires;
 mod crew01;
