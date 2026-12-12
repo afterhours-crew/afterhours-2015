@@ -254,12 +254,12 @@ fn the_ordinary_time_trial_at_speed_leaves_the_story_objective_active() {
     assert!(completed(&run.story).is_empty(), "{:?}", run.story);
 }
 
-// Spec: STY-B02-011
 /// Tanel's Leap (`time_trial_042_nar`), `Obj03 Time Trial`'s story event:
 /// the installed rule (position == 1, the trial's met target) re-homed on
 /// objective 30. Within the 223 s target the trial completes it; after the
 /// target it does not (READ installed reporter and filter; OBSERVED
 /// official finish 160.738 s, research `r37/build02-next`).
+// Spec: STY-B02-011
 #[test]
 fn the_second_time_trial_completes_on_its_met_target_only() {
     const OBJ03_TIME_TRIAL: u64 = crate::messages::chapters::build02::OBJ03_TIME_TRIAL;
