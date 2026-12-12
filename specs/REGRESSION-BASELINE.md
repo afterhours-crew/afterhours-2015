@@ -162,6 +162,7 @@ These files cover the remaining released server operations and the underlying ru
 
 - [Open Build 03 with the story gymkhana](story/build-03-gymkhana.feature) (draft awaiting owner approval)
 - [Turn Build 03's race switches on at Amy's invitation and off at each race win](story/build-03-race-markers.feature) (draft awaiting owner approval)
+- [Complete Build 03's combined Sprint 037 / Touge 010 objective and reach the Build 03 garage movie](story/build-03-dual-race.feature) (draft awaiting owner approval)
 - [Play and complete an earned chapter-end garage sequence](story/chapter-end-garage-video.feature)
 - [Open Crew 01 after the Style Diner mission](story/crew-01-chapter-start.feature)
 - [Advance only eligible story objectives](story/objectives-and-timed-steps.feature)

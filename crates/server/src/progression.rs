@@ -16,6 +16,7 @@ use std::{
 #[cfg(test)]
 const MAX_ENTRIES: usize = 2048;
 pub mod conditions;
+pub mod dual;
 pub mod entities;
 pub mod pursuits;
 pub mod results;
@@ -277,6 +278,9 @@ pub struct Content {
     /// context guard (`messages::chapters::dragrace01::GUARDED_INVITATIONS`).
     pub guarded_invitations: Vec<nfs_content::messages::context_guarded::Guarded>,
     pub objective_results: Vec<nfs_content::progression::results::Completion>,
+    /// Objectives completed by two separately saved race results
+    /// (`dual`; installed Build 03 combined objective, lane dualrace).
+    pub dual_results: Vec<nfs_content::progression::results::DualCompletion>,
     /// Installed pursuit objective contracts (`progression::pursuits`).
     pub pursuit_completions: Vec<nfs_content::progression::pursuits::PursuitCompletion>,
     /// The main-story garage composite video missions, one per chapter in
@@ -821,6 +825,7 @@ impl Content {
             rep_lulls: Vec::new(),
             guarded_invitations: Vec::new(),
             objective_results: Vec::new(),
+            dual_results: Vec::new(),
             pursuit_completions: Vec::new(),
             garage_composites: Vec::new(),
             narrative: None,

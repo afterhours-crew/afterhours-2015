@@ -1025,7 +1025,18 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         .into_iter()
                         .map(|(event, objective)| (event.to_owned(), objective))
                         .unzip();
-                let objective_results = index.objective_results(&result_objectives);
+                // The direct result rules, then the two-result rules (Build 03's
+                // combined objective, `progression::dual`).
+                let objective_results =
+                    index
+                        .objective_results(&result_objectives)
+                        .and_then(|rules| {
+                            index
+                                .dual_results(
+                                    &nfs_server::messages::DUAL_RESULTS.iter().copied().collect(),
+                                )
+                                .map(|dual| (rules, dual))
+                        });
                 let pursuit_completions = index.pursuit_completions(
                     &nfs_server::progression::pursuits::PURSUIT_OBJECTIVES
                         .into_iter()
@@ -1154,7 +1165,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         Failure::ProfileConfig
                     })?;
                     let timers = travis.timers(objective_delays, gated_delays)?;
-                    let objective_results = objective_results.map_err(|error| {
+                    let (objective_results, dual_results) = objective_results.map_err(|error| {
                         tracing::error!(%error,"authored story result contracts unavailable");
                         Failure::ProfileConfig
                     })?;
@@ -1167,7 +1178,8 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         progression = Some(Arc::new(
                             timers
                                 .attach((*current).clone())?
-                                .with_objective_results(objective_results)?,
+                                .with_objective_results(objective_results)?
+                                .with_dual_results(dual_results)?,
                         ));
                     }
                     match pursuit_completions {

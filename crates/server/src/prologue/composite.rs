@@ -456,10 +456,12 @@ pub(crate) mod tests {
                     .collect(),
             )
             .unwrap();
-        // build01's invitation, then build02's (#409 round 37).
-        assert_eq!(senders.len(), 2);
+        // build01's invitation, then build02's (#409 round 37), then
+        // build03's (lane dualrace).
+        assert_eq!(senders.len(), 3);
         assert_eq!(senders[0].objective, content.data.objective);
         assert_ne!(senders[1].objective, content.data.objective);
+        assert_ne!(senders[2].objective, content.data.objective);
         let messages = crate::messages::Content::prepare(&mut index)
             .unwrap()
             .with_out_driving(senders)
@@ -561,6 +563,14 @@ pub(crate) mod tests {
                     vec![(1, 6_772_889)],
                     (71, 21_758_796)
                 ),
+                // Build 03's movie (lane dualrace; OBSERVED official flow 21:
+                // native end entity 1 event 562631 from Enter +74.277 s,
+                // completion entity 79 event 21758796 after leave).
+                (
+                    "cinematics/build04statedemogaragecompositestatesequence".to_owned(),
+                    vec![(1, 562_631)],
+                    (79, 21_758_796)
+                ),
             ]
         );
         let kept = progression
@@ -572,7 +582,8 @@ pub(crate) mod tests {
             kept,
             [
                 (2_487_719_897_360_022_866, 150),
-                (0x2110_a3db_8e7a_aeae, 169)
+                (0x2110_a3db_8e7a_aeae, 169),
+                (0x27fe_ee8e_500b_3981, 178)
             ]
         );
     }
@@ -612,6 +623,10 @@ pub(crate) mod tests {
                 ),
                 (
                     "cinematics/build03statedemogaragecompositestatesequence".to_owned(),
+                    300.
+                ),
+                (
+                    "cinematics/build04statedemogaragecompositestatesequence".to_owned(),
                     300.
                 ),
             ]

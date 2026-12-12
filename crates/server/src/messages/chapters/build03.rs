@@ -28,10 +28,23 @@
 //! `gymkhana_022_nar` (0xe5fa8f82) finished first at 4058 s, `Obj01_Gymkhana`
 //! at 4057 s, `Obj03_Delay` at 4067 s, flat 309 added at row 88902 (4067 s).
 //!
-//! Not built here: the combined objective's completion (narrative Sprint 037
-//! and Touge 010 results through `persisterdualevent`; the installed reader
-//! refuses its result reporter policy), the 120 s FMV delay after it and the
-//! garage invitation 200 (`r37/build03-lane/INTEGRATOR-NOTES.md`, next lane).
+//! After the combined objective (#409 lane dualrace, DRAFT
+//! `specs/story/build-03-dual-race.feature`): its completion activates the
+//! 120 s `FMV Delay` ([`FMV_DELAY`]; official telemetry 4433 s -> 4553 s),
+//! whose completion activates BuildFMV04, the garage-movie objective of the
+//! out-driving invitation [`FMV_INVITATION`] (flat 200, 30 s out driving).
+//! Reading it enables Build 03's garage composite video mission (sequence
+//! `build04statedemogaragecompositestatesequence`, `Enabled` field 178,
+//! native end entity 1 event 562631, completion entity 79 event 21758796;
+//! `messages::OUT_DRIVING_COMPOSITES`). OBSERVED official Amy Medium flow
+//! 21: 200 added at row 115534 and read at 117020; Composite Enter at
+//! 2,612,002 ms, the client's native end from Enter +74.277 s, host stop
+//! 125 ms later, owner ACK 42 ms later, entity 79's completion 14 ms after
+//! leave (`r37/build03-lane/third-capture.json`).
+//!
+//! Not built here: the combined objective's completion through
+//! `persisterdualevent` at run time (the session does not write the two race
+//! legs' saved integers yet; see the DRAFT spec).
 use super::Chapter;
 
 const NAME: &str = "gameplay/progression/missionchapters/build03";
@@ -56,10 +69,30 @@ pub const OBJ03_INVITATION: &str = "gameplay/progression/messages/build_03_obj03
 /// event 0xe5fa8f82; the ordinary `gymkhana_022`, 0xca928f60, carries no
 /// story category and leaves the objective active).
 pub const OBJ01_EVENT: &str = "gameplay/gamemodes/gymkhana_022_nar";
+/// `FMV Delay` (0x24b50da3d5f617ac): the installed 120 s timer the combined
+/// objective's completion activates; its completion activates BuildFMV04
+/// (official telemetry: combined objective 4433 s, FMV Delay 4553 s).
+pub const FMV_DELAY: u64 = 0x24b5_0da3_d5f6_17ac;
+/// BuildFMV04 (0x27feee8e500b3981): Build 03's garage-movie objective,
+/// completed by the composite video mission the out-driving invitation
+/// enables (installed field 178, completion entity 79).
+pub const BUILD_FMV04: u64 = 0x27fe_ee8e_500b_3981;
+/// The out-driving garage invitation (official flat 200, hash 663126669;
+/// flow 21 row 115534, read at 117020).
+pub const FMV_INVITATION: &str = "gameplay/progression/messages/build_03_pho_invitefmv_01";
+
+/// The objectives completed by two separately saved race results
+/// (`nfs_content::progression::results::DualCompletion`, read at startup and
+/// attached with `progression::Content::with_dual_results`): the combined
+/// objective, narrative Sprint 037 (leg 1) and narrative Touge 010 (leg 2).
+pub const DUAL_RESULTS: &[u64] = &[OBJ03];
 
 pub const CHAPTER: Chapter = Chapter {
-    delays: &[OBJ01_DELAY, OBJ03_DELAY],
+    delays: &[OBJ01_DELAY, OBJ03_DELAY, FMV_DELAY],
     invitations: &[OBJ01_INVITATION, OBJ03_INVITATION],
+    // The garage FMV invitation, registered only with build03's composite
+    // video mission (`messages::OUT_DRIVING_COMPOSITES`).
+    out_driving: &[FMV_INVITATION],
     story_events: &[(OBJ01_EVENT, OBJ01_GYMKHANA)],
     ..Chapter::named(NAME)
 };

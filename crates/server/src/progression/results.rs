@@ -65,7 +65,7 @@ impl Content {
 
     /// Whether a reporter condition reads an objective or a chapter Int this
     /// catalog does not hold.
-    fn unknown_fact(&self, objectives: &BTreeSet<u64>, fact: Fact) -> bool {
+    pub(super) fn unknown_fact(&self, objectives: &BTreeSet<u64>, fact: Fact) -> bool {
         match fact {
             Fact::Active(id) | Fact::Completed(id) => !objectives.contains(&id),
             Fact::PositiveInt(id) => !self

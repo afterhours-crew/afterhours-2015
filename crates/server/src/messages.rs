@@ -144,9 +144,15 @@ pub const OUT_DRIVING_COMPOSITE: &str = chapters::build01::CHAPTER.name;
 /// sequence `build02statedemogaragecompositestatesequence`, `Enabled` field
 /// 150) and build02 (sequence `build03statedemogaragecompositestatesequence`,
 /// field 169; #409 round 37, installed `garage-bindings.log`, official Amy
-/// Medium flow 21 invitation 804 at row 53974, read at 61410).
-pub const OUT_DRIVING_COMPOSITES: [&str; 2] =
-    [OUT_DRIVING_COMPOSITE, chapters::build02::CHAPTER.name];
+/// Medium flow 21 invitation 804 at row 53974, read at 61410) and build03
+/// (BuildFMV04, sequence `build04statedemogaragecompositestatesequence`,
+/// field 178; official flow 21 invitation 200 at row 115534, read at 117020;
+/// lane dualrace).
+pub const OUT_DRIVING_COMPOSITES: [&str; 3] = [
+    OUT_DRIVING_COMPOSITE,
+    chapters::build02::CHAPTER.name,
+    chapters::build03::CHAPTER.name,
+];
 pub const ACTIVE_INVITATIONS: [&str; chapters::count!(invitations)] =
     chapters::join!(invitations, "");
 /// Latched result messages (`nfs_content::messages::result_latch`): a
@@ -174,6 +180,10 @@ pub const WON_FEEDBACK: [(&str, [&str; 4], u64); chapters::count!(won_feedback)]
 /// bits). The session sends every member the installed graph selects (a
 /// decision was made, d8, round 26): the three others are INSTALLED-ONLY.
 pub const RESULT_FORKS: &[(&str, [&str; 4], u64)] = chapters::speed01::RESULT_FORKS;
+/// Objectives completed by two separately saved race results
+/// (`progression::dual`): Build 03's combined Sprint 037 / Touge 010
+/// objective (lane dualrace, DRAFT STY-B3D-001..004).
+pub const DUAL_RESULTS: &[u64] = chapters::build03::DUAL_RESULTS;
 const RESTORED: u32 = 0;
 const INITIATED: u32 = 1;
 const ADDED: u32 = 2;
@@ -1021,6 +1031,8 @@ impl Content {
 
 #[cfg(test)]
 mod build02_fmv_delay_tests;
+#[cfg(test)]
+pub(crate) mod build03_dual_race_tests;
 #[cfg(test)]
 pub(crate) mod build03_opening_tests;
 #[cfg(test)]

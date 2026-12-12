@@ -10,7 +10,9 @@ use crate::{Error, assets::AssetIndex, graph::*};
 use nfs_frostbite::ebx::{Pointer, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod dual;
 mod speed_gate;
+pub use dual::{DualCompletion, DualLeg};
 pub use speed_gate::SpeedGate;
 
 const COMPLETE: u32 = 448_895_852;
