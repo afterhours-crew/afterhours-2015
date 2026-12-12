@@ -105,8 +105,12 @@
 //!   access of the entity's functions); the host's method 1 (a cop's
 //!   removal) leaves it, so a spotter the client never clears keeps the
 //!   hidden time full while its participant lives and has not crashed,
-//!   car or no car. The flag is kept for every cop the caller gives a pose for
-//!   (INFERRED: which cops the detector's map holds is not traced).
+//!   car or no car. The token is weak: once the participant object is
+//!   deleted the update reads it null (0x14462d6f0) and step 3 does not
+//!   hold; the caller reports that deletion
+//!   ([`Host::participant_deleted`], PUR-ESC-023 proposal). The flag is
+//!   kept for every cop the caller gives a pose for (INFERRED: which cops
+//!   the detector's map holds is not traced).
 //! - Re-spot (TRACED, police-r13 review and lane-sight: the cooldown
 //!   state's update 0x14466cfa0 (frame time in xmm1) to 0x14466d40a, per
 //!   cop 0x14466d640 tail-calling 0x14466d530; content `TargetSpot`). Each
@@ -612,6 +616,22 @@ impl Host {
 
     pub(crate) fn spotter(&self) -> Option<u16> {
         self.spotter
+    }
+
+    /// The server deleted `participant`'s object (proposal
+    /// `pursuit-spotter-whose-participant-is-gone`, PUR-ESC-023). TRACED:
+    /// method 4 (0x144634140) keeps the spotter in `+0x1c8` as a weak
+    /// token, which the escape update reads through 0x14462d6f0 as null
+    /// once the participant object is gone, so step 3 no longer holds; the
+    /// client sends no null for it (0x1442707c0). A participant that lives
+    /// on without its car is not this: it stays named until the client's
+    /// method 4 clears it. Whether the spotter was cleared.
+    pub(crate) fn participant_deleted(&mut self, participant: u16) -> bool {
+        let named = self.spotter == Some(participant);
+        if named {
+            self.spotter = None;
+        }
+        named
     }
 
     pub(crate) fn cop_distance(&self, cop: u16) -> Option<f32> {

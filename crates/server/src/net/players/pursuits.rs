@@ -1932,6 +1932,22 @@ impl PlayerListener {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        // A spotter whose participant object the server deleted (a stowed or
+        // retired cop's `remove_car`, any other participant deletion) reads
+        // null on the official host (weak token, TRACED 0x14462d6f0,
+        // proposal PUR-ESC-023), and the client sends no null for it. A
+        // departed cop keeps its participant, so it stays named until the
+        // client clears it. Object ids are never reused in a world.
+        // Reported only where the pass commits (as the visibility reports):
+        // a deferred pass discards this lane clone and redoes the clear.
+        let mut spotter_cleared = None;
+        if let Some((session, ..)) = lane.session.as_mut()
+            && let Some(spotter) = session.host().spotter()
+            && players.objects().get(spotter).is_none()
+            && session.participant_deleted(spotter)
+        {
+            spotter_cleared = Some(spotter);
+        }
         // The live pursuit's walk-driven tick (`Session::tick_walks`): its
         // frames, the client inputs given to it and the fines it decided.
         let mut given = 0;
@@ -3126,6 +3142,7 @@ impl PlayerListener {
             return Ok(());
         }
         if out.records.is_empty() && out.calls.is_empty() && out.deleted.is_empty() {
+            log_spotter_cleared(spotter_cleared);
             lane.log_escape(now_ms, visibility_reports);
             self.pursuit = lane;
             self.queue_course_calls(course_calls);
@@ -3166,6 +3183,7 @@ impl PlayerListener {
             self.event_state = event;
         }
         self.players = players;
+        log_spotter_cleared(spotter_cleared);
         lane.log_escape(now_ms, visibility_reports);
         self.pursuit = lane;
         self.queue_course_calls(course_calls);
@@ -3196,3 +3214,14 @@ impl PlayerListener {
 
 #[cfg(test)]
 pub(super) mod tests;
+
+/// The committed clearance of a spotter whose participant was deleted
+/// (PUR-ESC-023), logged once by the pass that commits it.
+fn log_spotter_cleared(spotter: Option<u16>) {
+    if let Some(spotter) = spotter {
+        tracing::info!(
+            spotter,
+            "pursuit spotter cleared: its participant was deleted"
+        );
+    }
+}

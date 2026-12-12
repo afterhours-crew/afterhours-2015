@@ -661,6 +661,12 @@ impl Session {
     pub fn host(&self) -> &Host {
         &self.host
     }
+    /// The server deleted `participant`'s object: a spotter naming it reads
+    /// null from now on ([`Host::participant_deleted`]). Whether it was
+    /// the spotter.
+    pub fn participant_deleted(&mut self, participant: u16) -> bool {
+        self.host.participant_deleted(participant)
+    }
     /// The mode's entities start at `at` ([`Host::start_late`]).
     pub fn start_late(&mut self, at: f64) {
         self.host.start_late(at);
