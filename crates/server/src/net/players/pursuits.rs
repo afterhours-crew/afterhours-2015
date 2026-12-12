@@ -216,6 +216,7 @@ pub(super) enum Claim {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Lane {
+    logged_escape: Option<(u16, pursuit::State, u64)>,
     session: Option<(Session, wire::Live, u16)>,
     /// The cops the live ghosts reference: every cop at the creation (the
     /// illegalactivityplb's fields 5 and 6; the mode's `[cop, pursued]`)
@@ -371,6 +372,8 @@ fn plb_action(selector: u8) -> Option<Action> {
         _ => None,
     }
 }
+
+mod diagnostics;
 
 impl Lane {
     /// Whether a pursuit of `participant` is live: from its mode's creation
@@ -3100,6 +3103,7 @@ impl PlayerListener {
             return Ok(());
         }
         if out.records.is_empty() && out.calls.is_empty() && out.deleted.is_empty() {
+            lane.log_escape(now_ms);
             self.pursuit = lane;
             self.queue_course_calls(course_calls);
             self.report_pursuit(finished);
@@ -3139,6 +3143,7 @@ impl PlayerListener {
             self.event_state = event;
         }
         self.players = players;
+        lane.log_escape(now_ms);
         self.pursuit = lane;
         self.queue_course_calls(course_calls);
         self.queue_entries(entries);

@@ -37,6 +37,7 @@ contents out of payloads. The launcher owns rotation and on-disk retention.
 | `race.retired` | Emitted after removal succeeds. Records the previous phase, checkpoint index, prior exit choice, busted state and removal reason. |
 | `reward.committed` | The store returned the event reward. Join by batch. A replay refers to the same payment. The saved total can be absent on a legacy batch. |
 | `leaderboard.queued` | The connection accepted the result for transport. The standard event ID, score, milliseconds, REP and position describe the row. Client display needs a playtest observation. |
+| `pursuit.escape_sample` | On a committed phase change and every two seconds during a pursuit, records the participant, mode, world time, phase and remaining hidden time. The four hold flags show the initial delay, blocking roadblock, spotter or close police condition. Each listed officer has a sight report, chase membership, distance in metres when known, and crash state. Compare these with the race finish time to follow one chase into free roam. |
 | `story.phone` | A static story offer or read transition. The invitation scheduler records eligible choices. The persistence worker records queued work and its result. On success, the row can be missing, unread or read. A conditional offer that lost its selection can finish with the row missing. Failed work carries warning severity. |
 
 For a wrong race reward, find the finish in the incident's session, follow

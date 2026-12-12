@@ -3355,3 +3355,36 @@ fn the_pursuit_keeps_a_cop_whose_car_has_recorded_host_motion() {
         }
     );
 }
+
+// Spec: LCH-DIA-006 (partly: checks the traced diagnostic fields and their timing)
+#[test]
+fn live_escape_samples_explain_a_held_timer_and_a_loss_of_sight_without_flooding_the_log() {
+    let (mut driver, _, racer, cops) = hosted(1);
+    let officer = cops[0];
+    let output = crate::diagnostics::testing::capture(|| {
+        trigger_after_smashes(&mut driver, 1000, officer, racer, 4);
+        driver.advance_pursuit(1000).unwrap();
+        unseen(&mut driver, 1100, officer);
+        for walk in 33..360 {
+            publish_walk(&mut driver, walk);
+        }
+    });
+    let records = crate::diagnostics::testing::records(&output, "pursuit.escape_sample");
+    assert!((3..=10).contains(&records.len()), "{}", records.len());
+    let first = &records[0]["fields"];
+    assert_eq!(first["participant"], racer);
+    assert_eq!(first["holds"]["initial_delay"], true);
+    assert!(records.iter().any(|r| {
+        r["fields"]["officers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cop| cop["id"] == officer && cop["sight"] == "lost")
+    }));
+    let cooldown = records
+        .iter()
+        .find(|r| r["fields"]["phase"] == "cooldown")
+        .unwrap();
+    assert_eq!(cooldown["fields"]["hidden_seconds_left"], 0.0);
+    assert_eq!(cooldown["fields"]["mode"], first["mode"]);
+}
