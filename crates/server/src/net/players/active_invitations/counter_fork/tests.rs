@@ -29,9 +29,11 @@ const FORK: u64 = 52;
 fn fork() -> CounterFork {
     CounterFork {
         objective: FORK,
+        edge: nfs_content::messages::chapters::Edge::Activated,
         manager: 3,
         counter: ResultCounter {
             objective: RESULT,
+            counted: nfs_content::messages::chapters::Counted::Completing,
             requirement: Requirement {
                 tag: crate::progression::results::POSITION_TAG.into(),
                 any: vec![(Compare::Equal, 1)],
@@ -328,4 +330,228 @@ async fn a_fork_decided_after_a_reconnect_reads_the_counter_at_its_default() {
         .advance_active_invitations(restarted.world_ms)
         .unwrap();
     assert_eq!(restarted.take_story().map(|r| r.action), Some(choice(LOW)));
+}
+
+/// Build 03 fork #9's shape, constructed on the test objectives: decided on
+/// `FORK`'s `Completed` edge; its Int counts both race legs' first places
+/// and is reset after the first leg is saved (installed: CompareBool #26 ->
+/// Delay #29 1 s -> Reset).
+fn completion_fork(reset: bool) -> CounterFork {
+    let mut fork = fork();
+    fork.edge = nfs_content::messages::chapters::Edge::Completed;
+    fork.counter.objective = FORK;
+    fork.counter.counted = nfs_content::messages::chapters::Counted::DualLegs {
+        reset_after_first_leg: reset.then_some(std::time::Duration::from_secs(1)),
+    };
+    fork
+}
+
+fn completion_messages(fork: CounterFork) -> crate::messages::Content {
+    let progression = progression();
+    let mut messages = (**progression.messages.as_ref().unwrap()).clone();
+    messages.chapters = Chapters::default();
+    messages
+        .with_chapters(Chapters {
+            counters: vec![fork],
+            ..Chapters::default()
+        })
+        .unwrap()
+}
+
+/// The member chosen at the completion after the two legs' reported
+/// positions, in report order (the first saves the first leg).
+fn at_completion_after(fork: &CounterFork, positions: [i32; 2]) -> Option<u32> {
+    let content = completion_messages(fork.clone());
+    let mut state = State::default();
+    for (i, position) in positions.into_iter().enumerate() {
+        state.count(leg_steps(
+            &content.chapters.counters,
+            FORK,
+            position,
+            i == 0,
+        ));
+    }
+    at_completion(&state, &content, FORK, |_, _| Ok(false))
+        .unwrap()
+        .map(|(hash, manager)| {
+            assert_eq!(manager, Manager::Normal);
+            hash
+        })
+}
+
+/// At the combined objective's completion the fork reads the completing
+/// leg's first place: official flow 21, Sprint 037 P1 then Touge 010 P1 ->
+/// the at-or-above member (flat 936). Either leg may be first (the counter
+/// has no leg identity: Touge first then Sprint is the same report pair);
+/// a first leg's place is wiped by the reset, so only the second counts.
+// Spec: STY-B3D-009
+#[test]
+fn a_completion_edge_fork_reads_the_completing_legs_first_place() {
+    let fork = completion_fork(true);
+    for (positions, member) in [([1, 1], HIGH), ([2, 1], HIGH), ([1, 2], LOW), ([3, 2], LOW)] {
+        assert_eq!(
+            at_completion_after(&fork, positions),
+            Some(member),
+            "{positions:?}"
+        );
+    }
+    // Without the authored reset a first leg's win would count.
+    assert_eq!(
+        at_completion_after(&completion_fork(false), [1, 2]),
+        Some(HIGH)
+    );
+}
+
+/// A leg counter counts only leg results of its own objective, and a
+/// completing-result counter never counts a leg; the reset follows only
+/// the first leg, whatever its place.
+// Spec: STY-B3D-009
+#[test]
+fn leg_steps_count_only_their_own_objectives_legs() {
+    let legs = [completion_fork(true)];
+    assert_eq!(leg_steps(&legs, RESULT, 1, true), []);
+    assert_eq!(leg_steps(&[fork()], RESULT, 1, true), []);
+    assert_eq!(steps(&legs, Some(FORK), Some(1)), []);
+    assert_eq!(leg_steps(&legs, FORK, 2, false), []);
+    let mut state = State::default();
+    state.count(leg_steps(&legs, FORK, 1, false));
+    assert_eq!(state.value(&legs[0]), 1);
+    // A lost first leg still resets.
+    state.count(leg_steps(&legs, FORK, 2, true));
+    assert_eq!(state.value(&legs[0]), 0);
+    // Two forks on one leg counter change it once.
+    assert_eq!(
+        leg_steps(&[legs[0].clone(), legs[0].clone()], FORK, 1, false).len(),
+        1
+    );
+}
+
+/// The completion-edge fork is decided only with its own objective's
+/// completion: never for another objective, never once a member is held,
+/// never on an activation edge or a delay expiry before it.
+// Spec: STY-B3D-009
+#[test]
+fn a_completion_edge_fork_is_decided_only_with_its_objectives_completion() {
+    let content = completion_messages(completion_fork(true));
+    let state = State::default();
+    for other in [RESULT, DELAY, 0] {
+        assert_eq!(
+            at_completion(&state, &content, other, |_, _| Ok(false)).unwrap(),
+            None
+        );
+    }
+    let mut asked = Vec::new();
+    assert_eq!(
+        at_completion(&state, &content, FORK, |manager, hashes| {
+            asked.push((manager, hashes.to_vec()));
+            Ok(true)
+        })
+        .unwrap(),
+        None
+    );
+    assert_eq!(asked, [(Manager::Normal, vec![LOW, HIGH])]);
+    // FORK is directly activated by DELAY's completion: an activation-edge
+    // fork rides that expiry (`a_delay_expiry_carries_the_counter_fork_member`),
+    // the completion-edge fork does not.
+    let catalog = &progression().catalog;
+    assert!(catalog.directly_activated_by(FORK, DELAY));
+    let carried = at_expiry(&state, &content, catalog, DELAY, |_, _, _| Ok(true)).unwrap();
+    assert!(carried.is_empty(), "{carried:?}");
+    // An activation-edge fork is not decided at a completion.
+    let activation = completion_messages(fork());
+    assert_eq!(
+        at_completion(&state, &activation, FORK, |_, _| Ok(false)).unwrap(),
+        None
+    );
+}
+
+/// The session's 1 s timer completes the combined objective (constructed:
+/// objective 30, `progression::dual::tests::rule`) with the member its
+/// completion-edge fork chooses, in one story job
+/// (`Action::CompleteWithFeedback`): official flow 21 flat 936 1,301 ms
+/// after the Touge 010 result frame, before the completion's 830 offer.
+/// In either leg order the completing leg's place decides; with no leg
+/// counted the below member rides it.
+// Spec: STY-B3D-009
+#[tokio::test]
+async fn the_combined_objectives_timer_completion_carries_its_fork_member() {
+    use crate::progression::dual::tests::{SPRINT_LEG, TOUGE_LEG, loaded, rule};
+    let mut fork = completion_fork(true);
+    fork.objective = 30;
+    fork.counter.objective = 30;
+    for (positions, member) in [
+        (vec![(SPRINT_LEG, 1), (TOUGE_LEG, 1)], HIGH),
+        (vec![(TOUGE_LEG, 1), (SPRINT_LEG, 1)], HIGH),
+        (vec![(SPRINT_LEG, 1), (TOUGE_LEG, 4)], LOW),
+        (vec![(TOUGE_LEG, 3), (SPRINT_LEG, 1)], HIGH),
+        (vec![], LOW),
+    ] {
+        let (mut listener, participant, _) = crate::net::players::prologue::tests::setup();
+        let progression = Arc::new(
+            crate::progression::Content::from_json(&crate::progression::tests::combined())
+                .unwrap()
+                .with_dual_results(vec![rule()])
+                .unwrap()
+                .with_messages(completion_messages(fork.clone())),
+        );
+        let both = Arc::new(loaded(true, false, &[(SPRINT_LEG, 1), (TOUGE_LEG, 1)]));
+        listener.progression = Some(progression.clone());
+        listener.persistent = Some(both.clone());
+        assert!(listener.entered(participant));
+        for (i, (_, position)) in positions.iter().enumerate() {
+            listener.active_invitations.count_results(leg_steps(
+                &progression.messages.as_ref().unwrap().chapters.counters,
+                30,
+                *position,
+                i == 0,
+            ));
+        }
+        listener.advance_objective_timers(61_000).unwrap();
+        listener.advance_objective_timers(61_999).unwrap();
+        assert!(listener.story_pending.is_empty(), "{positions:?}");
+        listener.advance_objective_timers(62_000).unwrap();
+        let request = listener.take_story().unwrap();
+        assert_eq!(
+            request.action,
+            Action::CompleteWithFeedback {
+                objective: 30,
+                hash: member,
+                manager: Manager::Normal,
+            },
+            "{positions:?}"
+        );
+        assert!(request.timer_completion());
+        assert!(listener.take_story().is_none());
+    }
+}
+
+// Executes: STY-B3D-009
+// Spec: STY-B3D-009 (partly: the installed fork, the counter rules and the session's timer completion; not a connected replay)
+#[test]
+fn executes_sty_b3d_009() {
+    crate::feature_steps::example(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/story/build-03-dual-race.feature"
+        )),
+        "STY-B3D-009",
+        &[
+            "Given the driver's session has the combined objective active with one leg saved",
+            "When the second narrative race is reported and the combined objective completes one second after its save",
+            "Then the server stores Amy's feedback 936 with that completion when the second race was a first place",
+            "Then it stores the badresult feedback instead when the second race was not a first place",
+            "Then the first saved race's place does not count, in either order",
+            "Then neither feedback is sent before the completion, after only one leg, or for an ordinary or Prestige race",
+        ],
+        || {
+            crate::messages::build03_dual_race_tests::installed_build03_completion_fork_reads_936_and_its_badresult();
+            a_completion_edge_fork_reads_the_completing_legs_first_place();
+            leg_steps_count_only_their_own_objectives_legs();
+            a_completion_edge_fork_is_decided_only_with_its_objectives_completion();
+            the_combined_objectives_timer_completion_carries_its_fork_member();
+            // Ordinary and Prestige races save no leg, so they never reach
+            // `leg_steps` (`events/reporting.rs`).
+            crate::progression::dual::tests::ordinary_and_prestige_variants_save_no_leg();
+        },
+    );
 }

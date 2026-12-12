@@ -411,3 +411,77 @@ fn executes_sty_b3d_006() {
         installed_build04_invitation_681_follows_the_build03_movie,
     );
 }
+
+/// Flat 936's hash (`build_03_obj03_pho_feedback02_01`, chapter sender #67).
+const FEEDBACK_936: u32 = 869_824_799;
+
+/// The startup's chapter selection reads build03 fork #9 as a counter fork
+/// on the combined objective's `Completed` edge: Int #41 (0, +1) on
+/// ScoreResultFilter #54 (position == 1) of both race-leg reporters,
+/// reset 1 s after the first leg is saved, against the interface default
+/// 1; below the Build 01 badresult asset #61, at or above flat 936 (#67);
+/// same manager as 116 (normal). The session's message content accepts it,
+/// and the two members form one restrictor group.
+// Spec: STY-B3D-009
+#[test]
+pub(crate) fn installed_build03_completion_fork_reads_936_and_its_badresult() {
+    use nfs_content::{
+        messages::chapters::{Counted, Edge},
+        progression::results::Compare,
+    };
+    let Some(mut index) = open() else {
+        return;
+    };
+    let chapters = index.chapter_messages(&CHAPTER_SELECTION).unwrap();
+    let forks: Vec<_> = chapters
+        .counters
+        .iter()
+        .filter(|f| f.objective == OBJ03)
+        .collect();
+    let [fork] = forks.as_slice() else {
+        panic!("{:?}", chapters.counters)
+    };
+    let normal = index.message_managers().unwrap().normal;
+    assert_eq!(
+        (fork.edge, fork.manager, fork.threshold),
+        (Edge::Completed, normal, 1)
+    );
+    assert_eq!(fork.counter.objective, OBJ03);
+    assert_eq!(
+        fork.counter.counted,
+        Counted::DualLegs {
+            reset_after_first_leg: Some(Duration::from_secs(1))
+        }
+    );
+    assert_eq!((fork.counter.initial, fork.counter.step), (0, 1), "Int #41");
+    assert_eq!(
+        fork.counter.requirement.tag,
+        "gameplay/scoring/scoretags/positionscoretag"
+    );
+    assert_eq!(fork.counter.requirement.any, [(Compare::Equal, 1)]);
+    assert_eq!(fork.at_or_above, FEEDBACK_936);
+    assert_ne!(fork.below, FEEDBACK_116);
+    assert_eq!(
+        (fork.choose(0), fork.choose(1), fork.choose(2)),
+        (fork.below, FEEDBACK_936, FEEDBACK_936)
+    );
+    let content = Content::prepare(&mut index)
+        .unwrap()
+        .with_chapters(chapters.clone())
+        .unwrap();
+    let flat = |hash: u32| {
+        let m = content.catalog.by_hash(hash).unwrap();
+        assert!(m.persisted);
+        m.flat
+    };
+    assert_eq!(flat(FEEDBACK_936), 936);
+    assert_eq!(
+        content.conditional_hashes(OBJ03, Manager::Normal),
+        Some(vec![fork.below, FEEDBACK_936])
+    );
+    // The fork counts the same two legs the dual rule saves (instance #4).
+    let rules = index
+        .dual_results(&DUAL_RESULTS.iter().copied().collect())
+        .unwrap();
+    assert_eq!(rules[0].objective, fork.counter.objective);
+}

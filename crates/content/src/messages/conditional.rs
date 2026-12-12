@@ -186,22 +186,14 @@ pub(crate) fn delayed<S: Source>(
     }
 }
 
-pub(crate) struct Group<const N: usize = 3> {
-    pub senders: Vec<Site>,
-    pub objective: Site,
-    pub contexts: Vec<Endpoint>,
-    pub manager: usize,
-    pub hashes: [u32; N],
-}
-/// One restrictor group of exactly `N` selected senders sharing their
-/// objective attachment, participant and manager.
-pub(crate) fn group<S: Source, const N: usize>(
+/// The selected restricted senders, in selection order, with their message
+/// hashes: each the one sender of its durable message asset, its SendMessage
+/// its only input.
+fn selected_senders<S: Source, const N: usize>(
     g: &mut Graph<S>,
     nodes: &[Node],
-    world: &[Node],
-    bindings: &BTreeMap<Key, usize>,
     selected: [&str; N],
-) -> Result<Group<N>, Error> {
+) -> Result<(Vec<Site>, Vec<u32>), Error> {
     let mut senders = Vec::new();
     let mut hashes = Vec::new();
     for name in selected {
@@ -237,6 +229,26 @@ pub(crate) fn group<S: Source, const N: usize>(
         )?;
         senders.push(found.remove(0));
     }
+    Ok((senders, hashes))
+}
+
+pub(crate) struct Group<const N: usize = 3> {
+    pub senders: Vec<Site>,
+    pub objective: Site,
+    pub contexts: Vec<Endpoint>,
+    pub manager: usize,
+    pub hashes: [u32; N],
+}
+/// One restrictor group of exactly `N` selected senders sharing their
+/// objective attachment, participant and manager.
+pub(crate) fn group<S: Source, const N: usize>(
+    g: &mut Graph<S>,
+    nodes: &[Node],
+    world: &[Node],
+    bindings: &BTreeMap<Key, usize>,
+    selected: [&str; N],
+) -> Result<Group<N>, Error> {
+    let (senders, hashes) = selected_senders(g, nodes, selected)?;
     let objectives = senders
         .iter()
         .map(|s| g.links(s, ATTACHMENT))
@@ -249,6 +261,57 @@ pub(crate) fn group<S: Source, const N: usize>(
         "conditional invitation shared objective",
     )?;
     class(g, &objective.site, "RaceObjectiveEntityData")?;
+    let objective = objective.site.clone();
+    let Members {
+        senders,
+        contexts,
+        manager,
+        hashes,
+    } = restrictor_members(g, nodes, world, bindings, senders, hashes)?;
+    Ok(Group {
+        senders,
+        objective,
+        contexts,
+        manager,
+        hashes,
+    })
+}
+
+pub(crate) struct Members<const N: usize> {
+    pub senders: Vec<Site>,
+    pub contexts: Vec<Endpoint>,
+    pub manager: usize,
+    pub hashes: [u32; N],
+}
+/// The `N` selected restricted senders of one restrictor group with no
+/// objective attachment on any of them (a group decided by another edge,
+/// e.g. a fork on an objective's completion): shared participant, manager
+/// and restrictor, as [`group`] checks them.
+pub(crate) fn detached_group<S: Source, const N: usize>(
+    g: &mut Graph<S>,
+    nodes: &[Node],
+    world: &[Node],
+    bindings: &BTreeMap<Key, usize>,
+    selected: [&str; N],
+) -> Result<Members<N>, Error> {
+    let (senders, hashes) = selected_senders(g, nodes, selected)?;
+    for s in &senders {
+        check(
+            g.links(s, ATTACHMENT)?.is_empty(),
+            "detached restricted sender has an objective attachment",
+        )?;
+    }
+    restrictor_members(g, nodes, world, bindings, senders, hashes)
+}
+
+fn restrictor_members<S: Source, const N: usize>(
+    g: &mut Graph<S>,
+    nodes: &[Node],
+    world: &[Node],
+    bindings: &BTreeMap<Key, usize>,
+    senders: Vec<Site>,
+    hashes: Vec<u32>,
+) -> Result<Members<N>, Error> {
     let contexts = senders
         .iter()
         .map(|s| g.links(s, CONTEXT))
@@ -292,9 +355,8 @@ pub(crate) fn group<S: Source, const N: usize>(
         "conditional invitation restrictor missing or ambiguous",
     )?;
 
-    Ok(Group {
+    Ok(Members {
         senders,
-        objective: objective.site.clone(),
         contexts: contexts[0].clone(),
         manager: managers[0],
         hashes: hashes

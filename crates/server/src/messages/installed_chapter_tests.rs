@@ -421,9 +421,21 @@ fn installed_crew01_stage_wiring_resolves() {
     // (c) Obj02 fork #9: Int #47 (0, +1) on ScoreResultFilter #70 (position
     // == 1) of reporter #59, which completes Obj01; Target = interface
     // field -141474860, unbound, `Int32 1`.
-    let [fork] = chapters.counters.as_slice() else {
-        panic!("one counter fork")
-    };
+    // Two counter forks: this one and build03's completion-edge fork #9
+    // (`build03_dual_race_tests`).
+    assert_eq!(chapters.counters.len(), 2);
+    let fork = chapters
+        .counters
+        .iter()
+        .find(|f| f.objective == CREW_TIME_TRIAL)
+        .expect("crew01 counter fork");
+    assert_eq!(
+        (fork.edge, fork.counter.counted),
+        (
+            nfs_content::messages::chapters::Edge::Activated,
+            nfs_content::messages::chapters::Counted::Completing
+        )
+    );
     assert_eq!(
         (fork.objective, fork.manager, fork.threshold),
         (CREW_TIME_TRIAL, normal, 1)

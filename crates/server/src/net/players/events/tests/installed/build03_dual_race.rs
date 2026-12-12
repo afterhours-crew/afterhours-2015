@@ -28,8 +28,9 @@ const SPRINT_NAR: &str = "gameplay/gamemodes/sprint_race_037_nar";
 const SPRINT: &str = "gameplay/gamemodes/sprint_race_037";
 
 /// The saves the legs are reported against: objective 30 active (10 and 20
-/// completed), and objective 30 not yet reached.
-fn saves(progression: &crate::progression::Content) -> [Arc<crate::persistent::Loaded>; 2] {
+/// completed), objective 30 not yet reached, and objective 30 active with
+/// the Touge leg (u64::MAX) already saved.
+fn saves(progression: &crate::progression::Content) -> [Arc<crate::persistent::Loaded>; 3] {
     use nfs_storage::{InventoryRepository, Timestamp};
     let (repository, account, closed) = crate::progression::tests::local();
     let policy = progression.catalog.story_policy(progression.settings);
@@ -50,15 +51,22 @@ fn saves(progression: &crate::progression::Content) -> [Arc<crate::persistent::L
         repository.apply(account, &batch, Timestamp(3)).unwrap();
     }
     let tables = crate::progression::tests::tables();
+    let open = repository.snapshot(account).unwrap();
+    let touge = nfs_services::story::values::save(&open, u64::MAX, 1)
+        .unwrap()
+        .unwrap();
+    repository.apply(account, &touge, Timestamp(4)).unwrap();
     [
-        Arc::new(tables.view(&repository.snapshot(account).unwrap()).unwrap()),
+        Arc::new(tables.view(&open).unwrap()),
         Arc::new(tables.view(&closed).unwrap()),
+        Arc::new(tables.view(&repository.snapshot(account).unwrap()).unwrap()),
     ]
 }
 
 // Spec: STY-B3D-001
 // Spec: STY-B3D-003
 // Spec: STY-B3D-007
+// Spec: STY-B3D-009
 #[test]
 fn the_narrative_sprint_reported_while_open_queues_its_leg_save_with_116() {
     let Some(mut installed) = installed() else {
@@ -79,7 +87,27 @@ fn the_narrative_sprint_reported_while_open_queues_its_leg_save_with_116() {
     assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
     let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
     let world = world(&mut installed, &sprint);
-    let messages = crate::messages::Content::prepare(&mut installed.index).unwrap();
+    let mut messages = crate::messages::Content::prepare(&mut installed.index).unwrap();
+    // Build 03 fork #9 (STY-B3D-009), re-homed on objective 30 with the rule:
+    // its Int counts the legs' first places, reset after the first leg.
+    let chapters = installed
+        .index
+        .chapter_messages(&crate::messages::CHAPTER_SELECTION)
+        .unwrap();
+    let mut fork = chapters
+        .counters
+        .iter()
+        .find(|f| f.objective == objective)
+        .unwrap()
+        .clone();
+    fork.objective = 30;
+    fork.counter.objective = 30;
+    messages = messages
+        .with_chapters(nfs_content::messages::chapters::Chapters {
+            counters: vec![fork.clone()],
+            ..Default::default()
+        })
+        .unwrap();
     let manager = messages.manager(saved_message.1).expect("116's manager");
     let mut progression =
         crate::progression::Content::from_json(&crate::progression::tests::combined())
@@ -88,7 +116,7 @@ fn the_narrative_sprint_reported_while_open_queues_its_leg_save_with_116() {
             .unwrap();
     progression.messages = Some(Arc::new(messages));
     let progression = Arc::new(progression);
-    let [open, closed] = saves(&progression);
+    let [open, closed, touge_saved] = saves(&progression);
     let legs = |story: &[Action]| -> Vec<Action> {
         story
             .iter()
@@ -96,10 +124,13 @@ fn the_narrative_sprint_reported_while_open_queues_its_leg_save_with_116() {
             .cloned()
             .collect()
     };
-    for (id, loaded, expected) in [
-        (SPRINT_NAR, open.clone(), Some(42)),
-        (SPRINT, open, None),
-        (SPRINT_NAR, closed, None),
+    // (event, save, the leg saved, whether the leg is the second saved: the
+    // only one whose first place the fork's counter keeps).
+    for (id, loaded, expected, second) in [
+        (SPRINT_NAR, open.clone(), Some(42), false),
+        (SPRINT_NAR, touge_saved, Some(42), true),
+        (SPRINT, open, None, false),
+        (SPRINT_NAR, closed, None, false),
     ] {
         let content = prepared
             .contents()
@@ -110,7 +141,9 @@ fn the_narrative_sprint_reported_while_open_queues_its_leg_save_with_116() {
         h.listener.progression = Some(progression.clone());
         h.listener.persistent = Some(loaded);
         let run = drive_from_countdown(h, run, now, frame, &mut |_, _| {});
+        let counter = Some(run.counters.value(&fork));
         assert!(run.position.is_some(), "{id}: a reported result");
+
         let expected: Vec<Action> = expected
             .map(|integer| Action::SaveLeg {
                 objective: 30,
@@ -120,6 +153,12 @@ fn the_narrative_sprint_reported_while_open_queues_its_leg_save_with_116() {
             .into_iter()
             .collect();
         assert_eq!(legs(&run.story), expected, "{id}: {:?}", run.story);
+        assert_eq!(
+            counter,
+            Some(i32::from(second && run.position == Some(1))),
+            "{id}: fork #9's counter after the result (position {:?})",
+            run.position
+        );
         // A leg completes nothing by itself: the objective is the timer's.
         assert!(
             !run.story.iter().any(|a| a.completed_objective().is_some()),

@@ -129,6 +129,9 @@ pub(super) struct Run {
     pub calls: Vec<(u16, u32)>,
     /// The story requests queued when the result was reported.
     pub story: Vec<crate::net::items::story::Action>,
+    /// The chapter counters after the result was reported
+    /// (`active_invitations::counter_fork`).
+    pub counters: crate::net::players::active_invitations::counter_fork::State,
 }
 
 pub(super) fn harness(world: &World, content: Arc<event_logic::Content>) -> Harness {
@@ -565,6 +568,7 @@ pub(super) fn drive_to_report_frame(
         .iter()
         .map(|r| r.action.clone())
         .collect();
+    run.counters = h.listener.active_invitations.counter_forks().clone();
     (h, run, now, last)
 }
 

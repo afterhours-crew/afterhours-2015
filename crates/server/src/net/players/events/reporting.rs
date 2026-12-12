@@ -156,12 +156,30 @@ impl PlayerListener {
         // 116 was added in the narrative Sprint 037's wall result frame; the
         // game sees the save only as the race switch turning off (maps309,
         // STY-B3M-002), sent with the commit's synced bools.
-        if let (Some(progression), Some(loaded), Some(_)) =
+        if let (Some(progression), Some(loaded), Some(position)) =
             (&self.progression, self.persistent.as_deref(), position)
             && !progression.dual_results.is_empty()
         {
             match progression.saved_leg(content.played(), &content.event().categories, loaded) {
                 Ok(Some(leg)) => {
+                    // The leg counters this result increments, and the reset
+                    // the first saved leg starts (`counter_fork::leg_steps`;
+                    // Build 03 fork #9, flat 936 at the completion).
+                    if let Some(messages) = &progression.messages {
+                        // The "either leg saved" edge: no leg saved before
+                        // this one (an unreadable save counts as not first).
+                        let first_leg = progression
+                            .saved_legs(leg.objective, loaded)
+                            .is_ok_and(|n| n == 0);
+                        out.counted.extend(
+                            super::super::active_invitations::counter_fork::leg_steps(
+                                &messages.chapters.counters,
+                                leg.objective,
+                                position,
+                                first_leg,
+                            ),
+                        );
+                    }
                     let saved_message = progression
                         .dual_results
                         .iter()

@@ -302,9 +302,11 @@ fn a_restricted_gate_needs_its_objective_active_in_every_open_state() {
 fn a_counter_fork_compares_the_count_with_its_target() {
     let fork = CounterFork {
         objective: 2,
+        edge: Edge::Activated,
         manager: 4,
         counter: ResultCounter {
             objective: 1,
+            counted: Counted::Completing,
             requirement: Requirement {
                 tag: "gameplay/scoring/scoretags/positionscoretag".into(),
                 any: vec![(Compare::Equal, 1)],
@@ -740,9 +742,11 @@ fn compile_counter(m: &mut Memory, selected: [&str; 2]) -> Result<CounterFork, E
 fn crew01_fork() -> CounterFork {
     CounterFork {
         objective: 101,
+        edge: Edge::Activated,
         manager: 4,
         counter: ResultCounter {
             objective: 202,
+            counted: Counted::Completing,
             requirement: Requirement {
                 tag: "p".into(),
                 any: vec![(Compare::Equal, 1)],

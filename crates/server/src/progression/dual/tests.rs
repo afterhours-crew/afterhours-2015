@@ -14,8 +14,8 @@ use std::time::Duration;
 
 const SPRINT: u32 = 71;
 const TOUGE: u32 = 72;
-const SPRINT_LEG: u64 = 42;
-const TOUGE_LEG: u64 = u64::MAX;
+pub(crate) const SPRINT_LEG: u64 = 42;
+pub(crate) const TOUGE_LEG: u64 = u64::MAX;
 /// Flat 116 (`build_03_obj03_pho_feedback01_01`).
 pub(crate) const FEEDBACK_116: u32 = 869_875_406;
 
@@ -49,7 +49,7 @@ fn content() -> Content {
 }
 
 /// Objective 30 active (or completed) and the given legs saved.
-fn loaded(active: bool, completed: bool, legs: &[(u64, i32)]) -> Loaded {
+pub(crate) fn loaded(active: bool, completed: bool, legs: &[(u64, i32)]) -> Loaded {
     let (_, _, mut snapshot) = local();
     for id in [10, 20, 30] {
         let (a, c) = if id == 30 {

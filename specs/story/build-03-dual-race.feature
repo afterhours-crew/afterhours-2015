@@ -67,4 +67,14 @@ Feature: Build 03's combined Sprint 037 and Touge 010 objective and the Build 03
     Then the server completes the combined objective one second of world time later
     And with only one leg saved the combined objective is never completed
 
-  # Not covered yet (lane dualrace2): feedback 936 (build_03_obj03_pho_feedback02_01, chapter sender #67) is the at-or-above member of a messagefork_aboveorbelow (#9) decided on the combined objective's completion edge, whose Current counts first places reported by either leg (ScoreResultFilter #54, Score 1, on both reporters' result links, into server Int #41) and whose other member (#61) shares restrictor #46; the server's counter-fork reader supports only activation edges and direct reporters, so 936 is not sent. The 830-credit ignition offer and its part message follow from the completion through the existing story-unlock path (prepared item content: the combined objective unlocks IgnitionItemData bd766d43..., buy 830, sell 539; delivery part id 0x24970874).
+  # Evidence [OBSERVED]: installed game content, missionchapters/build03 (research record r37 build03-lane build03.json, lane post309conn probe of the installed sender assets): sender #67 (build_03_obj03_pho_feedback02_01, flat 936) and sender #61 (build_01_obj03_pho_feedback02_badresult_01) share restrictor #46 and have no objective attachment; both hang off messagefork_aboveorbelow #9, whose CompareBool reads the combined objective's Completed (#48), whose Current is server Int #41 (default 0, +1) incremented by ScoreResultFilter #54 (positionscoretag == 1) on both race-leg reporters' result links of instance #4, and whose Target is the chapter interface field -141474860 (default 1). Int #41 is also reset by Delay #29 (1 s world time), started by CompareBool #26 on #4's "either leg saved" output, so the first saved leg's place is cleared before the second leg can be reported. [OBSERVED] Official Amy Medium flow 21 (r37 build03-lane dual-drive.json, check_third_capture.py): narrative Touge 010 first place, wall result frame 2,101,199 ms; flat 936 added 2,102,500 ms (+1,301 ms); the 830-credit ignition offer 2,102,602 ms. The below member is installed only: no recording holds it.
+  @STY-B3D-009
+  Scenario: The combined objective's completion sends Amy's feedback for the completing race's place
+    Given the driver's session has the combined objective active with one leg saved
+    When the second narrative race is reported and the combined objective completes one second after its save
+    Then the server stores Amy's feedback 936 with that completion when the second race was a first place
+    And it stores the badresult feedback instead when the second race was not a first place
+    And the first saved race's place does not count, in either order
+    And neither feedback is sent before the completion, after only one leg, or for an ordinary or Prestige race
+
+  # Note: the 830-credit ignition offer and its part message follow from the completion through the existing story-unlock path (prepared item content: the combined objective unlocks IgnitionItemData bd766d43..., buy 830, sell 539; delivery part id 0x24970874).
