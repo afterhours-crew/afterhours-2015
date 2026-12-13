@@ -148,9 +148,53 @@ pub fn checked_data_tree(data: &Path, game: Option<&Path>) -> Result<PathBuf> {
     Ok(data)
 }
 
-/// Per-session directory under the data directory.
+/// A timestamped run within a build folder. Legacy IDs are read separately.
+pub(crate) fn timestamped_id(name: &str) -> Option<&str> {
+    let (stamp, id) = name.split_once('-')?;
+    (stamp.len() == 16
+        && stamp.bytes().enumerate().all(|(i, b)| match i {
+            8 => b == b'T',
+            15 => b == b'Z',
+            _ => b.is_ascii_digit(),
+        })
+        && crate::records::is_id(id))
+    .then_some(id)
+}
+
+pub(crate) fn build_folder(name: &str) -> bool {
+    name.len() <= 90
+        && (name.starts_with('v') || name.starts_with("dev-"))
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
 pub fn session_dir(data: &Path, id: &str) -> PathBuf {
-    data.join("artifacts").join("launcher").join(id)
+    let root = data.join("artifacts/launcher");
+    let legacy = root.join(id);
+    if legacy.exists() || !crate::records::is_id(id) {
+        return legacy;
+    }
+    if let Ok(builds) = std::fs::read_dir(&root) {
+        for build in builds.take(1024).flatten() {
+            if !build_folder(&build.file_name().to_string_lossy())
+                || !build.file_type().is_ok_and(|t| t.is_dir())
+                || std::fs::symlink_metadata(build.path()).is_ok_and(|m| is_link(&m))
+            {
+                continue;
+            }
+            if let Ok(runs) = std::fs::read_dir(build.path()) {
+                for run in runs.take(1024).flatten() {
+                    if timestamped_id(&run.file_name().to_string_lossy()) == Some(id)
+                        && run.file_type().is_ok_and(|t| t.is_dir())
+                    {
+                        return run.path();
+                    }
+                }
+            }
+        }
+    }
+    legacy
 }
 
 #[cfg(test)]

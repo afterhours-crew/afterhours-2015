@@ -138,7 +138,7 @@ fn rules(directory: &Path) -> Result<(Catalog, Settings, Option<Options>)> {
 }
 
 pub fn report(data: &Path, id: Option<&str>, content_dir: Option<&Path>) -> Result<StoryReport> {
-    let saves = profile::Saves::open(data)?;
+    let saves = profile::Saves::for_account(data, id)?;
     let id = id
         .or_else(|| saves.active())
         .ok_or_else(|| Failure::no_session("No local driver selected; run setup first."))?;

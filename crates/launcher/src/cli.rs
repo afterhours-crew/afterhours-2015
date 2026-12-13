@@ -86,6 +86,12 @@ pub struct SessionArgs {
     /// Display name for the first account. Does not rename an existing one.
     #[arg(long, value_name = "NAME", default_value = "Driver")]
     pub player_name: String,
+    /// Storage account assigned by the desktop launcher's profile service.
+    #[arg(long)]
+    pub account_id: Option<String>,
+    /// Provision the assigned ID on its first local launch.
+    #[arg(long, requires = "account_id")]
+    pub initialize_account: bool,
 
     /// Record raw protocol payloads for diagnosis.
     ///
@@ -264,6 +270,10 @@ pub struct ProfileArgs {
     #[arg(long, value_name = "ID")]
     pub account_id: Option<String>,
 
+    /// Use one externally assigned career for both detailed and list views.
+    #[arg(long, conflicts_with = "account_id")]
+    pub assigned_account: Option<String>,
+
     /// Prepared content directory for REP thresholds, table schemas and car
     /// blueprints. Defaults to the one the current session prepared.
     #[arg(long, value_name = "DIR")]
@@ -388,7 +398,11 @@ pub enum Command {
     /// when no session runs and 1 when the session cannot start the game:
     /// not a serve session, served with --server-only, stopping, or a game
     /// already running or requested.
-    Play,
+    Play {
+        /// Require the live host to own this launcher-assigned career.
+        #[arg(long)]
+        account_id: Option<String>,
+    },
 
     /// Show how to reach the running session's API; change nothing.
     ///
@@ -475,7 +489,7 @@ pub enum Command {
     ///
     /// Select the account shown by profile while the local session is stopped.
     /// A saved copy can be opened as its own data directory.
-    #[command(group(clap::ArgGroup::new("operation").required(true).args(["copy_to", "delete"])))]
+    #[command(group(clap::ArgGroup::new("operation").required(true).args(["copy_to", "delete", "restore_from", "reset"])))]
     SaveData {
         /// Active storage account shown to the player.
         #[arg(long)]
@@ -483,6 +497,18 @@ pub enum Command {
         /// Existing folder for a new, independently readable SQLite save.
         #[arg(long, value_name = "FOLDER")]
         copy_to: Option<PathBuf>,
+        /// Restore the selected standalone copy into its original account.
+        #[arg(long, requires = "expected_generation")]
+        restore_from: Option<PathBuf>,
+        /// Start this account at fresh game defaults, retaining its identity.
+        #[arg(long, requires = "expected_generation")]
+        reset: bool,
+        /// Generation displayed when the player confirmed the replacement.
+        #[arg(long)]
+        expected_generation: Option<u64>,
+        /// Stop only this caller's idle private host before acquiring its save lock.
+        #[arg(long)]
+        idle_owner: Option<u32>,
         /// Permanently delete this account's save.
         #[arg(long)]
         delete: bool,
@@ -693,7 +719,7 @@ mod tests {
             Cli::try_parse_from(["nfs-afterhours", "play", "--json"])
                 .unwrap()
                 .command,
-            Command::Play
+            Command::Play { account_id: None }
         ));
         assert!(matches!(
             Cli::try_parse_from(["nfs-afterhours", "api", "--json"])

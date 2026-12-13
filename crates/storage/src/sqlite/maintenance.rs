@@ -86,6 +86,74 @@ impl SqliteRepository {
         Ok(applied)
     }
 
+    /// Install one validated account's progression in a single transaction.
+    /// Keep its live identity and preferences, and invalidate older previews.
+    pub fn replace_progress_from(
+        &self,
+        lease: &WriterLease,
+        expected: u64,
+        source: &Self,
+        now: crate::Timestamp,
+    ) -> Result<(), Error> {
+        if lease.root != self.root || source.root == self.root {
+            return Err(Error::Config);
+        }
+        let account = lease.account;
+        let (mut saved, _) = source.connect_read_only(account)?;
+        let saved = saved.transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let snapshot = Self::snapshot_in(&saved, account)?;
+        let mut conn = self.connect(account, false)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::check(&tx, account)?;
+        let (generation, _) = Self::read_meta(&tx)?;
+        if generation != expected {
+            return Err(Error::Conflict);
+        }
+        // Keep a read transaction on the copy, including when it is on read-only media.
+        // Only the destination is ever opened with write access.
+        for table in [
+            "item",
+            "batch",
+            "persistent",
+            "livery_record",
+            "entitlement_state",
+            "speedwall_state",
+            "kickback_state",
+        ] {
+            let mut select = saved.prepare(&format!("SELECT * FROM {table}"))?;
+            let columns = select.column_count();
+            let placeholders = vec!["?"; columns].join(",");
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+            let mut insert = tx.prepare(&format!("INSERT INTO {table} VALUES ({placeholders})"))?;
+            let mut rows = select.query([])?;
+            while let Some(row) = rows.next()? {
+                let values = (0..columns)
+                    .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                insert.execute(rusqlite::params_from_iter(values))?;
+            }
+        }
+        let garage: Option<Vec<u8>> =
+            saved.query_row("SELECT garage FROM meta WHERE singleton=1", [], |row| {
+                row.get(0)
+            })?;
+        let revision = generation
+            .max(snapshot.generation)
+            .checked_add(1)
+            .ok_or(Error::Bounds)?;
+        tx.execute(
+            "UPDATE meta SET generation=?1,updated_at=?2,garage=?3 WHERE singleton=1",
+            rusqlite::params![
+                i64::try_from(revision).map_err(|_| Error::Bounds)?,
+                i64::try_from(now.0).map_err(|_| Error::Bounds)?,
+                garage
+            ],
+        )?;
+        Self::snapshot_in(&tx, account)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Observe ownership without creating a lock file or changing an account.
     pub fn writer_is_leased(&self, account: AccountId) -> Result<bool, Error> {
         let path = self.path(account).with_extension("writer.lock");

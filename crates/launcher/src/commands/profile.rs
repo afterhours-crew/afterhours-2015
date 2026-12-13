@@ -17,7 +17,11 @@ use std::{fmt::Write, path::Path};
 /// `profile`: one account's profile, or with `--list` every account.
 pub fn profile(context: &Context, args: &ProfileArgs) -> Result<()> {
     if args.list {
-        let listing = profile_list_report(&context.data_dir, args.content_dir.as_deref())?;
+        let listing = profile_list_scoped(
+            &context.data_dir,
+            args.content_dir.as_deref(),
+            args.assigned_account.as_deref(),
+        )?;
         return context.emit(&listing, || list_text(&listing));
     }
     let profile = profile_report(&context.data_dir, args)?;
@@ -26,16 +30,20 @@ pub fn profile(context: &Context, args: &ProfileArgs) -> Result<()> {
 
 /// The `profile-list` record: every save in the data directory; the
 /// session API's `GET /v1/profiles` answers with it.
-pub(crate) fn profile_list_report(data: &Path, content_dir: Option<&Path>) -> Result<Listing> {
-    let saves = profile::Saves::open(data)?;
+pub(crate) fn profile_list_scoped(
+    data: &Path,
+    content_dir: Option<&Path>,
+    id: Option<&str>,
+) -> Result<Listing> {
+    let saves = profile::Saves::for_account(data, id)?;
     let content = profile::content(saves.data(), content_dir, Need::Summary)?;
-    saves.list(&content)
+    saves.list_scoped(&content, id)
 }
 
 /// The `profile` record of one save: the one `args` names, else the
 /// selected one (exit 4 when none is selected).
 pub(crate) fn profile_report(data: &Path, args: &ProfileArgs) -> Result<Profile> {
-    let saves = profile::Saves::open(data)?;
+    let saves = profile::Saves::for_account(data, args.assigned_account.as_deref())?;
     let id = match &args.account_id {
         Some(id) => id.clone(),
         None => saves.active().map(str::to_owned).ok_or_else(|| {

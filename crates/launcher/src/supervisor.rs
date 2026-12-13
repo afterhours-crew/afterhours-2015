@@ -76,6 +76,9 @@ pub trait Steps {
     fn finish_lease(&mut self) -> Result<()>;
     /// A play request for a serving session is pending; consume it.
     fn play_requested(&mut self) -> bool;
+    fn idle_stop_requested(&self) -> bool {
+        false
+    }
     /// After the game exited in a serving session: finish its lease, drain
     /// and release its logs, so the session serves on or starts another.
     fn retire_game(&mut self) -> Result<()>;
@@ -223,6 +226,13 @@ fn serve(steps: &mut impl Steps) -> Result<()> {
                 Played::Ended(message) => steps.status(State::Ready, &message),
             }
             continue;
+        }
+        if steps.idle_stop_requested() {
+            steps.status(
+                State::Stopping,
+                "Stopping the idle host for save management.",
+            );
+            return Ok(());
         }
         steps.wait();
     }

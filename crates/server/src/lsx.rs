@@ -63,6 +63,9 @@ fn config_for_client(
     peer: IpAddr,
 ) -> Config {
     let mut config = Config::for_profile(profile.clone());
+    if let Some(name) = crate::identity::launcher_name() {
+        config.profile.persona = name;
+    }
     if (peer.is_loopback() || peer == local)
         && let Some(path) = avatar.and_then(local_avatar)
     {

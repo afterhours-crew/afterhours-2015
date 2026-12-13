@@ -198,7 +198,8 @@ fn version_reports_records_and_capabilities_and_schema_prints_each_one() {
             "story-preview",
             "story-restart",
             "mod-packs",
-            "save-data"
+            "save-data",
+            "profile-saves"
         ])
     );
     assert_eq!(report["os"], std::env::consts::OS);
@@ -537,6 +538,7 @@ fn save_driver(data: &std::path::Path, byte: u8, name: &str) -> PathBuf {
 
 // Spec: LCH-SAV-001
 // Spec: LCH-SAV-002
+// Spec: LCH-SAV-004 (partly: restore, backup and stale generation; full prologue requires installed content)
 #[test]
 fn save_data_copies_one_driver_and_deletes_only_the_confirmed_active_career() {
     let data = scratch("manage-career");
@@ -587,15 +589,49 @@ fn save_data_copies_one_driver_and_deletes_only_the_confirmed_active_career() {
             .as_str()
             .unwrap()
     );
+    let restored = json(&manage(
+        &id,
+        &["--restore-from", copy, "--expected-generation", "1"],
+    ));
+    assert!(
+        std::path::Path::new(restored["copy"].as_str().unwrap())
+            .join("account.json")
+            .is_file()
+    );
+    let after_restore = json(&run(&[
+        "--data-dir",
+        data.to_str().unwrap(),
+        "--json",
+        "profile",
+        "--assigned-account",
+        &id,
+    ]));
+    assert_eq!(after_restore["save"]["generation"], 2);
+    assert!(
+        !manage(&id, &["--restore-from", copy, "--expected-generation", "1"])
+            .status
+            .success()
+    );
+    assert!(
+        !manage(
+            &"11".repeat(16),
+            &["--restore-from", copy, "--expected-generation", "1"]
+        )
+        .status
+        .success()
+    );
+    assert!(other.is_file());
     assert_eq!(
         json(&manage(&id, &["--delete"]))["copy"],
         serde_json::Value::Null
     );
     assert!(!active.exists() && other.is_file());
     let read = |dir| json(&run(&["--data-dir", dir, "--json", "profile"]));
-    assert_eq!(
-        read(data.to_str().unwrap())["identity"]["display_name"],
-        "Other"
+    assert!(!data.join("account.json").exists());
+    assert!(
+        !run(&["--data-dir", data.to_str().unwrap(), "--json", "profile"])
+            .status
+            .success()
     );
     let saved = read(copy);
     assert_eq!(saved["account_id"], id);
@@ -608,9 +644,10 @@ fn save_data_copies_one_driver_and_deletes_only_the_confirmed_active_career() {
             .exists()
     );
     // Simulate process exit immediately after the atomic deletion intent.
-    std::fs::rename(
-        data.join("account.json"),
+    std::fs::write(
         data.join("pending-save-deletion.json"),
+        serde_json::json!({"version":1,"local_account":"11".repeat(16),"progression":"post-intro"})
+            .to_string(),
     )
     .unwrap();
     json(&manage(&"11".repeat(16), &["--delete"]));

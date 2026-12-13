@@ -68,6 +68,7 @@ pub struct LiveSession {
     started: Instant,
     server: Option<Box<dyn ChildProcess>>,
     game: Option<Box<dyn ChildProcess>>,
+    game_started_utc: Option<String>,
     prepared: Option<Prepared>,
     account: Option<AccountRecord>,
     server_executable: Option<PathBuf>,
@@ -127,6 +128,7 @@ impl LiveSession {
             started: Instant::now(),
             server: None,
             game: None,
+            game_started_utc: None,
             prepared: None,
             account: None,
             server_executable: None,
@@ -272,9 +274,29 @@ impl LiveSession {
     }
 
     fn ensure_account(&mut self, prepared: &Prepared) -> Result<AccountRecord> {
-        crate::commands::save_data::finish_pending(&self.data)?;
+        if let Some(id) = self.request.account_id.as_deref() {
+            crate::commands::save_data::check_pending(&self.data, id)?;
+        } else {
+            crate::commands::save_data::finish_pending(&self.data)?;
+        }
         let account_path = self.data.join("account.json");
         let state = self.data.join("artifacts").join("account");
+        let assigned = self.request.account_id.clone();
+        if let Some(id) = &assigned {
+            let key = crate::profile::parse_account(id)?;
+            let db = state.join(format!("{id}.sqlite"));
+            if db.try_exists()? {
+                nfs_storage::SqliteRepository::open_existing_directory(&state)
+                    .and_then(|repo| repo.inspect(key))
+                    .map_err(crate::profile::storage_failure)?;
+                return Ok(AccountRecord::fresh(id.clone()));
+            }
+            if !self.request.initialize_account || account_path.try_exists()? {
+                return Err(Failure::refused(
+                    "The assigned career is missing. Recover its original save.",
+                ));
+            }
+        }
         terminal::heading("Your driver");
         if account_path.exists() {
             terminal::step("Opening your saved driver and garage...");
@@ -300,34 +322,52 @@ impl LiveSession {
             .clone();
         let game = self.game_directory()?.to_path_buf();
         terminal::step("Creating your local driver at the beginning of the prologue...");
-        let created = self.run_tool(
-            "create-account",
-            vec![
-                "create-account".into(),
-                "--name".into(),
-                self.request.player_name.clone(),
-                "--state-directory".into(),
-                state.to_string_lossy().into_owned(),
-                "--account-policy".into(),
-                policy.to_string_lossy().into_owned(),
-                "--game-dir".into(),
-                game.to_string_lossy().into_owned(),
-                "--content-cache".into(),
-                self.data
-                    .join("artifacts")
-                    .join("content")
-                    .to_string_lossy()
-                    .into_owned(),
-                "--progression".into(),
-                "fresh".into(),
-                "--starting-resources".into(),
-                "standard".into(),
-            ],
-        )?;
+        // The helper may be interrupted midway through creating SQLite. Publish only its
+        // completed directory; the next setup can retry the same reserved ID.
+        let staging = if assigned.is_some() {
+            self.run.join("new-account")
+        } else {
+            state.clone()
+        };
+        let mut arguments = vec![
+            "create-account".into(),
+            "--name".into(),
+            self.request.player_name.clone(),
+            "--state-directory".into(),
+            staging.to_string_lossy().into_owned(),
+            "--account-policy".into(),
+            policy.to_string_lossy().into_owned(),
+            "--game-dir".into(),
+            game.to_string_lossy().into_owned(),
+            "--content-cache".into(),
+            self.data
+                .join("artifacts")
+                .join("content")
+                .to_string_lossy()
+                .into_owned(),
+            "--progression".into(),
+            "fresh".into(),
+            "--starting-resources".into(),
+            "standard".into(),
+        ];
+        if let Some(id) = &assigned {
+            arguments.extend(["--account-id".into(), id.clone()]);
+        }
+        let created = self.run_tool("create-account", arguments)?;
         let id = created["local_account"]
             .as_str()
             .filter(|id| records::is_id(id))
             .ok_or_else(|| Failure::session("create-account did not report a valid account."))?;
+        if assigned.as_ref().is_some_and(|assigned| assigned != id) {
+            return Err(Failure::session("Server created a different account."));
+        }
+        if assigned.is_some() {
+            let key = crate::profile::parse_account(id)?;
+            nfs_storage::SqliteRepository::open_existing_directory(&staging)
+                .and_then(|repo| repo.inspect(key))
+                .map_err(crate::profile::storage_failure)?;
+            std::fs::rename(&staging, &state)?;
+        }
         let account = AccountRecord::fresh(id.to_owned());
         records::write_new_json(&account_path, &account)?;
         terminal::success("Your local save is ready. Future launches keep this driver and garage.");
@@ -496,6 +536,19 @@ impl LiveSession {
             Ok(())
         };
         verify_executable()?;
+        let mut environment = Vec::new();
+        if self.request.account_id.is_some()
+            && self.request.action == records::Action::Serve
+            && self.request.listen.is_none()
+            && self.request.remote.is_none()
+        {
+            let path = self.run.join("players.lock");
+            std::fs::File::create_new(&path)?;
+            environment.push((
+                "AFTERHOURS_PLAYERS_LOCK".into(),
+                path.to_string_lossy().into_owned(),
+            ));
+        }
         let spec = SpawnSpec {
             executable: executable.clone(),
             arguments,
@@ -503,7 +556,7 @@ impl LiveSession {
             stdout_log: self.run.join("server.stdout.jsonl"),
             stdout_keeps: Keep::End,
             stderr_log: self.run.join("server.stderr.log"),
-            environment: Vec::new(),
+            environment,
             capture_first_line: true,
             // Map frames are only read in event mode or for the session API.
             map_feed: self.events.observed(),
@@ -654,6 +707,13 @@ impl Steps for LiveSession {
             .collect();
         let prepared = Prepared { files };
         let account = self.ensure_account(&prepared)?;
+        if self.request.account_id.is_some() {
+            crate::commands::save_data::remember_content(
+                &self.data,
+                &account.local_account,
+                &report,
+            )?;
+        }
         self.prepared = Some(prepared);
         self.account = Some(account);
         Ok(())
@@ -713,6 +773,8 @@ impl Steps for LiveSession {
         let spec = self.game_spec(game_dir, game_path.clone())?;
         // Own the game before anything else can fail, so a failed start
         // still closes it.
+        let _ = std::fs::remove_file(self.run.join("game-exit.json"));
+        self.game_started_utc = Some(crate::clock::now_iso());
         self.game = Some(self.platform.spawn(&spec)?);
         let game_id = self.game.as_ref().map_or(0, |game| game.id());
         let server = self
@@ -805,7 +867,13 @@ impl Steps for LiveSession {
             None => Some(None),
             Some(game) => {
                 if game.exited() {
-                    Some(game.exit_code())
+                    let code = game.exit_code();
+                    if let (Some(code), Some(started)) = (code, self.game_started_utc.take()) {
+                        let receipt = serde_json::json!({"pid": game.id(), "started_utc": started,
+                            "ended_utc": crate::clock::now_iso(), "code": code});
+                        let _ = records::replace_json(&self.run.join("game-exit.json"), &receipt);
+                    }
+                    Some(code)
                 } else {
                     None
                 }
@@ -820,6 +888,7 @@ impl Steps for LiveSession {
             game.request_close();
             wait_child_exit(game.as_mut(), CLOSE_GRACE)?;
         }
+        let _ = self.game_exited();
         Ok(())
     }
 
@@ -834,6 +903,13 @@ impl Steps for LiveSession {
     #[cfg(not(windows))]
     fn finish_lease(&mut self) -> Result<()> {
         Ok(())
+    }
+
+    fn idle_stop_requested(&self) -> bool {
+        if self.request.listen.is_some() || self.game.is_some() {
+            return false;
+        }
+        session::idle_stop_pending(&self.run)
     }
 
     fn play_requested(&mut self) -> bool {

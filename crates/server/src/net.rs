@@ -721,6 +721,7 @@ pub async fn serve(
     let addresses = listeners.addresses()?;
     let (identity, redirector_reply) = advertise(&addresses)?;
     let (identity, redirector_reply) = (Arc::new(identity), Arc::new(redirector_reply));
+    let players_lock = std::env::var_os("AFTERHOURS_PLAYERS_LOCK");
     let connections = Arc::new(AtomicU32::new(0));
     let mut tasks = JoinSet::new();
 
@@ -751,6 +752,13 @@ pub async fn serve(
             }
             accepted = listeners.blaze.accept(), if tasks.len() < MAX_CONNECTIONS => {
                 let Ok((mut stream, peer)) = accepted else { continue };
+                // Hold a shared lease for the lifetime of every player connection.
+                // Exclusive maintenance closes admission before stopping an idle host.
+                let player = if let Some(path) = &players_lock {
+                    let Ok(file) = std::fs::File::open(path) else { continue };
+                    if file.try_lock_shared().is_err() { continue; }
+                    Some(file)
+                } else { None };
                 let n = connections.fetch_add(1, Ordering::Relaxed);
                 let pack = pack.clone();
                 let recorder = recorder.clone();
@@ -795,6 +803,7 @@ pub async fn serve(
                     world: world_address,
                 };
                 tasks.spawn(async move {
+                    let _player = player;
                     let profiles = match pack.session_profiles(endpoints, &mut OsSeeds, unix_micros()) {
                         Ok(p) => p,
                         Err(error) => {

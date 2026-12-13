@@ -134,6 +134,16 @@ pub struct SessionSummary {
     /// Whether `current-session.json` names this session.
     pub current: bool,
     pub directory: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launcher_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_exit_code: Option<i32>,
     /// From `request.json`; `null` when it is missing or unreadable.
     pub action: Option<Action>,
     /// When the session was requested (the modification time of
@@ -316,6 +326,7 @@ pub(crate) fn current_pointer(data: &Path, warnings: &mut Vec<String>) -> Option
 }
 
 pub(crate) struct Candidate {
+    pub(crate) path: PathBuf,
     pub(crate) id: String,
     requested: Option<SystemTime>,
     modified: Option<SystemTime>,
@@ -349,35 +360,48 @@ pub(crate) fn discover(root: &Path, warnings: &mut Vec<String>) -> (Vec<Candidat
         }
     };
     let mut found = Vec::new();
-    for (examined, entry) in entries.enumerate() {
-        if examined == MAX_SESSION_ENTRIES {
-            warnings.push(format!(
-                "Only the first {MAX_SESSION_ENTRIES} entries of artifacts/launcher were examined."
-            ));
+    let mut examined = 0;
+    for entry in entries.flatten() {
+        examined += 1;
+        if examined > MAX_SESSION_ENTRIES {
             return (found, true);
         }
-        let Ok(entry) = entry else { continue };
-        let Ok(id) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !records::is_id(&id) {
-            continue;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if records::is_id(&name) {
+            add_candidate(&mut found, entry.path(), &name);
+        } else if paths::build_folder(&name)
+            && std::fs::symlink_metadata(entry.path())
+                .is_ok_and(|m| m.is_dir() && !paths::is_link(&m))
+            && let Ok(runs) = std::fs::read_dir(entry.path())
+        {
+            for run in runs.flatten() {
+                examined += 1;
+                if examined > MAX_SESSION_ENTRIES {
+                    return (found, true);
+                }
+                if let Some(id) = paths::timestamped_id(&run.file_name().to_string_lossy()) {
+                    add_candidate(&mut found, run.path(), id);
+                }
+            }
         }
-        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
-            continue;
-        };
-        if paths::is_link(&meta) || !meta.is_dir() {
-            continue;
-        }
-        let requested =
-            regular_file(&entry.path().join("request.json")).and_then(|m| m.modified().ok());
-        found.push(Candidate {
-            id,
-            requested,
-            modified: meta.modified().ok(),
-        });
     }
     (found, false)
+}
+
+fn add_candidate(found: &mut Vec<Candidate>, path: PathBuf, id: &str) {
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        return;
+    };
+    if !meta.is_dir() || paths::is_link(&meta) {
+        return;
+    }
+    let requested = regular_file(&path.join("request.json")).and_then(|m| m.modified().ok());
+    found.push(Candidate {
+        id: id.into(),
+        path,
+        requested,
+        modified: meta.modified().ok(),
+    });
 }
 
 struct Dump {
@@ -458,17 +482,29 @@ impl Context<'_> {
 
     fn summarize(&mut self, candidate: Candidate) -> Result<SessionSummary> {
         let id = candidate.id;
-        let directory = paths::session_dir(self.data, &id);
+        let directory = candidate.path;
         let mut warnings = Vec::new();
         let current = self.current == Some(id.as_str());
 
         let request_path = directory.join("request.json");
+        let mut profile_name = None;
+        let mut launcher_version = None;
+        let mut server_sha256 = None;
         let action = if candidate.requested.is_none() {
             warnings.push("request.json is missing.".into());
             None
         } else {
             match records::read_json::<Request>(&request_path) {
-                Ok(request) if request.id == id => Some(request.action),
+                Ok(request) if request.id == id => {
+                    launcher_version = request.launcher_version;
+                    if request.server_sha256.len() == 64
+                        && request.server_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                    {
+                        server_sha256 = Some(request.server_sha256);
+                    }
+                    profile_name = request.profile_name;
+                    Some(request.action)
+                }
                 Ok(_) => {
                     warnings.push("request.json names another session.".into());
                     None
@@ -564,7 +600,37 @@ impl Context<'_> {
             .as_ref()
             .filter(|s| matches!(s.state, State::Finished | State::Failed))
             .map(|s| s.utc.clone());
+        let build = directory
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            .filter(|n| paths::build_folder(n))
+            .map(String::from);
+        let exit_path = directory.join("game-exit.json");
+        let game_exit_code = regular_file(&exit_path)
+            .and_then(|_| {
+                records::read_json::<serde_json::Value>(&exit_path)
+                    .ok()
+                    .and_then(|v| v.get("code")?.as_i64())
+                    .and_then(|n| i32::try_from(n).ok())
+            })
+            .or_else(|| {
+                let code = status
+                    .as_ref()?
+                    .message
+                    .strip_prefix("Game exited with code 0x")?
+                    .split('.')
+                    .next()?;
+                (code.len() == 8)
+                    .then(|| u32::from_str_radix(code, 16).ok().map(|n| n as i32))
+                    .flatten()
+            });
         Ok(SessionSummary {
+            build,
+            profile_name,
+            launcher_version,
+            server_sha256,
+            game_exit_code,
             current,
             directory,
             action,

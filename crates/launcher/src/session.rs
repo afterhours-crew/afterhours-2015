@@ -161,6 +161,15 @@ pub enum StopOutcome {
     Requested { stop_file: PathBuf, status: Status },
 }
 
+pub(crate) fn idle_stop_pending(run: &Path) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    records::read_json::<u64>(&run.join("stop-if-idle"))
+        .is_ok_and(|deadline| (now..=now.saturating_add(15)).contains(&deadline))
+}
+
 /// Ask the live supervisor to close the game, then the server.
 pub fn request_stop(data: &Path) -> Result<StopOutcome> {
     let data = paths::checked_data_path(data, None)?;
@@ -197,7 +206,11 @@ pub struct PlayRequested {
 /// or requested is asked; anything else is refused and nothing is written.
 /// `ready` runs last, before the request is written, for checks outside the
 /// data directory such as conflicting processes.
-pub fn request_play(data: &Path, ready: impl FnOnce() -> Result<()>) -> Result<PlayRequested> {
+pub fn request_play(
+    data: &Path,
+    account: Option<&str>,
+    ready: impl FnOnce() -> Result<()>,
+) -> Result<PlayRequested> {
     let data = paths::checked_data_path(data, None)?;
     let Some(status) = current_status(&data)? else {
         return Err(Failure::no_session(
@@ -214,6 +227,14 @@ pub fn request_play(data: &Path, ready: impl FnOnce() -> Result<()>) -> Result<P
     let request: Request = records::read_json(&run.join("request.json"))?;
     if request.id != status.id {
         return Err(Failure::refused("Session request identity mismatch."));
+    }
+    if account.is_some() && account != request.account_id.as_deref() {
+        return Err(Failure::refused("This host belongs to a different career."));
+    }
+    if idle_stop_pending(&run) {
+        return Err(Failure::refused(
+            "This career is being prepared for maintenance.",
+        ));
     }
     match request.action {
         Action::Serve => {}
@@ -405,6 +426,11 @@ mod tests {
             server_path: PathBuf::from("server"),
             server_sha256: "e".repeat(64),
             player_name: "Driver".into(),
+            account_id: None,
+            initialize_account: false,
+            controller_pid: None,
+            profile_name: None,
+            launcher_version: None,
             record_protocol: false,
             events: false,
             api: false,
@@ -436,15 +462,18 @@ mod tests {
     fn play_needs_a_live_session() {
         use crate::exit::Exit;
         let data = crate::testing::scratch("play");
-        let (exit, message) = refusal(request_play(&data, || Ok(())));
+        let (exit, message) = refusal(request_play(&data, None, || Ok(())));
         assert_eq!(exit, Exit::NoSession);
         assert!(message.contains("No Afterhours session"));
         let id = "1".repeat(32);
         play_session(&data, &id, Action::Serve, true);
         // No supervisor holds the lock: the session reads as interrupted.
-        assert_eq!(refusal(request_play(&data, || Ok(()))).0, Exit::NoSession);
+        assert_eq!(
+            refusal(request_play(&data, None, || Ok(()))).0,
+            Exit::NoSession
+        );
         update_status(&data, &id, |s| s.state = State::Finished);
-        let (exit, message) = refusal(request_play(&data, || Ok(())));
+        let (exit, message) = refusal(request_play(&data, None, || Ok(())));
         assert_eq!(exit, Exit::NoSession);
         assert!(message.contains("has ended"));
         assert!(!paths::session_dir(&data, &id).join(PLAY_FILE).exists());
@@ -458,13 +487,13 @@ mod tests {
         let _held = Lock::acquire(&data).unwrap();
         let start = "2".repeat(32);
         play_session(&data, &start, Action::Start, true);
-        let (exit, message) = refusal(request_play(&data, || Ok(())));
+        let (exit, message) = refusal(request_play(&data, None, || Ok(())));
         assert_eq!(exit, Exit::Refused);
         assert!(message.contains("already runs the game"), "{message}");
 
         let serve = "3".repeat(32);
         play_session(&data, &serve, Action::Serve, false);
-        let (exit, message) = refusal(request_play(&data, || Ok(())));
+        let (exit, message) = refusal(request_play(&data, None, || Ok(())));
         assert_eq!(exit, Exit::Refused);
         if crate::platform::supports_game_launch() {
             assert!(message.contains("--server-only"), "{message}");
@@ -487,18 +516,18 @@ mod tests {
         let run = paths::session_dir(&data, &id);
 
         // A failing outside check writes nothing.
-        let (exit, message) = refusal(request_play(&data, || {
+        let (exit, message) = refusal(request_play(&data, None, || {
             Err(Failure::refused("Close the existing NFS16 process."))
         }));
         assert_eq!(exit, Exit::Refused);
         assert!(message.contains("NFS16"));
         assert!(!run.join(PLAY_FILE).exists());
 
-        let requested = request_play(&data, || Ok(())).unwrap();
+        let requested = request_play(&data, None, || Ok(())).unwrap();
         assert_eq!(requested.play_file, run.join(PLAY_FILE));
         assert!(requested.play_file.exists());
         assert_eq!(requested.status.action, Some(Action::Serve));
-        let (exit, message) = refusal(request_play(&data, || Ok(())));
+        let (exit, message) = refusal(request_play(&data, None, || Ok(())));
         assert_eq!(exit, Exit::Refused);
         assert!(message.contains("already requested"), "{message}");
 
@@ -514,7 +543,7 @@ mod tests {
                 s.state = state;
                 s.game_running = running;
             });
-            let (exit, message) = refusal(request_play(&data, || Ok(())));
+            let (exit, message) = refusal(request_play(&data, None, || Ok(())));
             assert_eq!(exit, Exit::Refused, "{state}");
             assert!(message.contains(expected), "{state}: {message}");
             assert!(!run.join(PLAY_FILE).exists());
@@ -524,7 +553,7 @@ mod tests {
             s.state = State::Ready;
             s.game_running = false;
         });
-        assert!(request_play(&data, || Ok(())).is_ok());
+        assert!(request_play(&data, None, || Ok(())).is_ok());
         std::fs::remove_dir_all(data).unwrap();
     }
 
@@ -544,7 +573,7 @@ mod tests {
         assert_eq!(starting.exit, Exit::NoSession);
         assert!(starting.message.contains("is starting"), "{starting:?}");
         assert_eq!(request_stop(&data).unwrap_err(), starting);
-        assert_eq!(request_play(&data, || Ok(())).unwrap_err(), starting);
+        assert_eq!(request_play(&data, None, || Ok(())).unwrap_err(), starting);
         assert!(!run.join(STOP_FILE).exists());
         assert!(!run.join(PLAY_FILE).exists());
 

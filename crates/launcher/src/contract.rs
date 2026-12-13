@@ -400,10 +400,12 @@ pub enum Capability {
     ModPacks,
     /// Copy or delete the selected local career with `save-data`.
     SaveData,
+    /// A caller-bound career with initialization, reset and restore.
+    ProfileSaves,
 }
 
 /// Capabilities of this build, in a fixed order.
-pub const CAPABILITIES: [Capability; 14] = [
+pub const CAPABILITIES: [Capability; 15] = [
     Capability::Profile,
     Capability::Sessions,
     Capability::Events,
@@ -418,6 +420,7 @@ pub const CAPABILITIES: [Capability; 14] = [
     Capability::StoryRestart,
     Capability::ModPacks,
     Capability::SaveData,
+    Capability::ProfileSaves,
 ];
 
 /// Identity of the program the launcher library is running in.

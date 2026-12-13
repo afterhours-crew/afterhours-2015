@@ -164,6 +164,16 @@ pub struct Request {
     pub server_path: PathBuf,
     pub server_sha256: String,
     pub player_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub initialize_account: bool,
+    #[serde(default)]
+    pub controller_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_version: Option<String>,
     pub record_protocol: bool,
     /// Report the session as JSON lines on standard output (see
     /// [`crate::events`]) instead of human console text.
@@ -248,6 +258,10 @@ impl Request {
     pub fn validate(&self) -> Result<()> {
         if self.version != VERSION
             || !is_id(&self.id)
+            || self.account_id.as_ref().is_some_and(|id| {
+                crate::profile::parse_account(id).is_err() || self.remote.is_some()
+            })
+            || (self.initialize_account && self.account_id.is_none())
             || !crate::digest::is_sha256_hex(&self.server_sha256)
             || (self.action == Action::Start && self.game_directory.is_none())
             || self
@@ -450,6 +464,11 @@ mod tests {
             server_path: PathBuf::from("nfs-server"),
             server_sha256: "e".repeat(64),
             player_name: "Driver".into(),
+            account_id: None,
+            initialize_account: false,
+            controller_pid: None,
+            profile_name: None,
+            launcher_version: None,
             record_protocol: false,
             events: false,
             api: false,
@@ -571,6 +590,11 @@ mod tests {
             server_path: PathBuf::from("nfs-server"),
             server_sha256: "e".repeat(64),
             player_name: "Driver".into(),
+            account_id: None,
+            initialize_account: false,
+            controller_pid: None,
+            profile_name: None,
+            launcher_version: None,
             record_protocol: false,
             events: false,
             api: false,
