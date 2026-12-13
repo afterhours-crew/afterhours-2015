@@ -10,14 +10,17 @@
 use super::*;
 #[cfg(test)]
 use nfs_content::police::{Content as PoliceContent, FineLimiter as ContentLimiter};
-#[cfg(test)]
-use nfs_world::pursuit::Snapshot;
 use nfs_world::pursuit::{
     Config, CopGoal, CopObservation, DEFAULT_COOLDOWN_DURATION, DEFAULT_EXCESSIVE_SPEEDING_MPS,
     DEFAULT_PERIODIC_BASE_FINE, DEFAULT_SIGHT_RANGE, DEFAULT_SPEEDING_MPS, Engine, Event,
-    FineLimiter, FineRule, Outcome, Phase, TickInput, actions,
+    FineLimiter, FineRule, Outcome, Phase, Snapshot, TickInput, actions,
 };
-use nfs_world::replication::players::ai;
+use nfs_world::replication::{players::ai, pursuit as rep_pursuit};
+
+/// `Levels/Genesis01/Cops` sublevel content key (`0x71d2_b58e`).
+const DEFAULT_COPS_SCENE_KEY: u32 = 0x71d2_b58e;
+/// `PursuitManagerEntityData` serializer index in `Levels/Genesis01/Cops`.
+const DEFAULT_PURSUIT_MANAGER_SERIALIZER: usize = 1;
 
 /// Maximum distance (meters) before a delegated police car is retired.
 const COP_RETIRE_DIST_SQ: f32 = 850.0 * 850.0;
@@ -214,6 +217,8 @@ struct ParticipantPursuit {
     engine: Engine,
     in_pursuit: bool,
     pending_infractions: Vec<u32>,
+    info_ghost: Option<u16>,
+    pursuit_id: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -230,6 +235,8 @@ struct CopUnit {
 #[derive(Clone, Debug)]
 pub(super) struct Runtime {
     config: Config,
+    cops_scene_key: u32,
+    pursuit_manager_serializer: usize,
     pursuits: BTreeMap<u16, ParticipantPursuit>,
     /// Active cop participants/vehicles and their latest world positions.
     cops: BTreeMap<u16, [f32; 3]>,
@@ -239,6 +246,7 @@ pub(super) struct Runtime {
     units: BTreeMap<u64, CopUnit>,
     authority: nfs_world::replication::vehicle::authority::Registry,
     next_key: u64,
+    next_pursuit_id: u32,
     completed_ordinal: u64,
     disabled: bool,
 }
@@ -253,12 +261,15 @@ impl Runtime {
     pub fn new(config: Config) -> Self {
         Self {
             config,
+            cops_scene_key: DEFAULT_COPS_SCENE_KEY,
+            pursuit_manager_serializer: DEFAULT_PURSUIT_MANAGER_SERIALIZER,
             pursuits: BTreeMap::new(),
             cops: BTreeMap::new(),
             player_positions: BTreeMap::new(),
             units: BTreeMap::new(),
             authority: nfs_world::replication::vehicle::authority::Registry::default(),
             next_key: crate::traffic_content::population::POLICE_KEY_START,
+            next_pursuit_id: 0,
             completed_ordinal: 0,
             disabled: false,
         }
@@ -321,6 +332,8 @@ impl Runtime {
                 engine: Engine::new(config).expect("validated police config"),
                 in_pursuit: false,
                 pending_infractions: Vec::new(),
+                info_ghost: None,
+                pursuit_id: 0,
             });
         if entry.pending_infractions.len() < 32 {
             entry.pending_infractions.push(action);
@@ -351,6 +364,47 @@ impl Runtime {
                 position,
             })
             .collect()
+    }
+}
+
+fn pursuit_pair_state(phase: Phase) -> u8 {
+    match phase {
+        Phase::Idle => 0,
+        Phase::Chasing => 1,
+        Phase::Cooldown => 2,
+    }
+}
+
+fn quantize_progress(value: f32) -> f32 {
+    (value.clamp(0.0, 1.0) * 50.0).round() / 50.0
+}
+
+fn pursuit_info_update(
+    participant: u16,
+    snapshot: &Snapshot,
+    units: &BTreeMap<u64, CopUnit>,
+) -> rep_pursuit::Update {
+    let pair_state = pursuit_pair_state(snapshot.phase);
+    let pairs: Vec<rep_pursuit::Pair> = units
+        .values()
+        .take(rep_pursuit::MAX_PAIRS)
+        .map(|u| rep_pursuit::Pair {
+            reference: u.ids.participant,
+            value: pair_state,
+        })
+        .collect();
+    rep_pursuit::Update {
+        reference: Some(participant),
+        pairs: Some(pairs),
+        single: Some(snapshot.fine),
+        value4: Some(snapshot.heat.min(15)),
+        value3: Some(pair_state),
+        two: Some([
+            quantize_progress(snapshot.bust_progress).to_bits(),
+            quantize_progress(snapshot.cooldown_progress).to_bits(),
+        ]),
+        flag: Some(snapshot.in_pursuit),
+        ..Default::default()
     }
 }
 
@@ -403,6 +457,8 @@ impl PlayerListener {
                     engine: Engine::new(config).expect("validated police config"),
                     in_pursuit: false,
                     pending_infractions: Vec::new(),
+                    info_ghost: None,
+                    pursuit_id: 0,
                 });
             let mut infractions = std::mem::take(&mut entry.pending_infractions);
             // Direct physical bump against a patrol cop starts a pursuit immediately
@@ -528,6 +584,37 @@ impl PlayerListener {
                 })
                 .map(|(&k, u)| (k, u.slot))
                 .collect();
+            if !retire_keys.is_empty() {
+                let retiring_participants: BTreeSet<u16> = retire_keys
+                    .iter()
+                    .filter_map(|(k, _)| police.units.get(k).map(|u| u.ids.participant))
+                    .collect();
+                for (&participant, entry) in &police.pursuits {
+                    let Some(info_id) = entry.info_ghost else {
+                        continue;
+                    };
+                    let snap = entry.engine.snapshot(now_ms);
+                    let remaining_pairs: Vec<rep_pursuit::Pair> = police
+                        .units
+                        .values()
+                        .filter(|u| !retiring_participants.contains(&u.ids.participant))
+                        .map(|u| rep_pursuit::Pair {
+                            reference: u.ids.participant,
+                            value: pursuit_pair_state(snap.phase),
+                        })
+                        .collect();
+                    if let Ok(Some(rec)) = players.update_pursuit_info(
+                        info_id,
+                        rep_pursuit::Update {
+                            pairs: Some(remaining_pairs),
+                            ..Default::default()
+                        },
+                    ) {
+                        combined.records.push(rec);
+                    }
+                    let _ = participant;
+                }
+            }
             for (key, slot) in retire_keys {
                 let removed = match slot {
                     Some(slot_key) => players
@@ -842,6 +929,115 @@ impl PlayerListener {
                     self.queue_entries(entries);
                 }
             }
+        }
+        self.sync_pursuit_replication(now_ms)?;
+        Ok(())
+    }
+
+    fn sync_pursuit_replication(&mut self, now_ms: u64) -> Result<(), replication::Error> {
+        if self.ai_busy() {
+            return Ok(());
+        }
+        let mut players = self.players.clone();
+        let mut police = self.police.clone();
+        let mut records: Vec<replication::Record> = Vec::new();
+        let mut to_delete: Vec<u16> = Vec::new();
+        let mut maps_dirty = false;
+
+        let participants: Vec<u16> = police.pursuits.keys().copied().collect();
+        for participant in participants {
+            let Some(entry) = police.pursuits.get_mut(&participant) else {
+                continue;
+            };
+            if entry.in_pursuit {
+                let snapshot = entry.engine.snapshot(now_ms);
+                let update = pursuit_info_update(participant, &snapshot, &police.units);
+                match entry.info_ghost {
+                    None => {
+                        let rec = players.spawn_pursuit_info(update)?;
+                        police.next_pursuit_id = police.next_pursuit_id.saturating_add(1);
+                        entry.info_ghost = Some(rec.id);
+                        entry.pursuit_id = police.next_pursuit_id;
+                        tracing::info!(
+                            participant,
+                            info_ghost = rec.id,
+                            pursuit_id = entry.pursuit_id,
+                            heat = snapshot.heat,
+                            fine = snapshot.fine,
+                            "replicated PursuitInfo spawned"
+                        );
+                        records.push(rec);
+                        maps_dirty = true;
+                    }
+                    Some(info_id) => {
+                        if let Some(rec) = players.update_pursuit_info(info_id, update)? {
+                            records.push(rec);
+                        }
+                    }
+                }
+            } else if let Some(info_id) = entry.info_ghost.take() {
+                to_delete.push(info_id);
+                maps_dirty = true;
+            }
+        }
+
+        if maps_dirty && players.objects().scene(police.cops_scene_key).is_some() {
+            let map0: Vec<(u32, u16)> = police
+                .pursuits
+                .values()
+                .filter_map(|p| p.info_ghost.map(|id| (p.pursuit_id, id)))
+                .collect();
+            let map1: Vec<(u32, u16)> = police
+                .pursuits
+                .iter()
+                .filter_map(|(&participant, p)| p.info_ghost.map(|id| (u32::from(participant), id)))
+                .collect();
+            match players.set_pursuit_maps(
+                police.cops_scene_key,
+                police.pursuit_manager_serializer,
+                [Some(map0), Some(map1)],
+            ) {
+                Ok(Some(rec)) => {
+                    tracing::info!(
+                        scene = police.cops_scene_key,
+                        "replicated PursuitMaps updated"
+                    );
+                    records.push(rec);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(?error, "PursuitMaps update skipped");
+                }
+            }
+        }
+
+        let mut deleted: Vec<u16> = Vec::new();
+        for info_id in to_delete {
+            players.remove_pursuit_info(info_id)?;
+            deleted.push(info_id);
+        }
+
+        if records.is_empty() && deleted.is_empty() {
+            return Ok(());
+        }
+
+        let mut entries: Vec<_> =
+            split_scenes(records, nfs_world::application::OUTBOUND_FRAME_BITS - 104)?
+                .into_iter()
+                .map(|mut section| {
+                    section.setup = Some(Setup::RawEscape([0; 3]));
+                    (section, Vec::new())
+                })
+                .collect();
+        if !deleted.is_empty() {
+            let mut section = returning::empty_section();
+            section.deleted = deleted;
+            entries.push((section, Vec::new()));
+        }
+        if entries.len() <= MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+            self.players = players;
+            self.police = police;
+            self.queue_entries(entries);
         }
         Ok(())
     }

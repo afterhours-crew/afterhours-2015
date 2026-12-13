@@ -284,6 +284,64 @@ impl Players {
         Ok(())
     }
 
+    pub fn spawn_pursuit_info(&mut self, update: pursuit::Update) -> Result<Record, Error> {
+        self.objects
+            .spawn(Initial::PursuitInfo, Update::PursuitInfo(update))
+    }
+
+    pub fn update_pursuit_info(
+        &mut self,
+        id: u16,
+        update: pursuit::Update,
+    ) -> Result<Option<Record>, Error> {
+        let Some(object) = self.objects.get(id) else {
+            return Err(Error::UnknownObject);
+        };
+        if !matches!(object.initial, Initial::PursuitInfo) {
+            return Err(Error::TypeMismatch);
+        }
+        self.objects.change(id, Update::PursuitInfo(update))
+    }
+
+    pub fn remove_pursuit_info(&mut self, id: u16) -> Result<(), Error> {
+        let Some(object) = self.objects.get(id) else {
+            return Err(Error::UnknownObject);
+        };
+        if !matches!(object.initial, Initial::PursuitInfo) {
+            return Err(Error::TypeMismatch);
+        }
+        self.objects.remove(id)?;
+        Ok(())
+    }
+
+    pub fn set_pursuit_maps(
+        &mut self,
+        cops_scene_key: u32,
+        serializer: usize,
+        maps: [Option<Vec<(u32, u16)>>; 2],
+    ) -> Result<Option<Record>, Error> {
+        let scene_id = self
+            .objects
+            .scene(cops_scene_key)
+            .ok_or(Error::UnknownObject)?;
+        let Update::SubLevel { profile, .. } = &self
+            .objects
+            .get(scene_id)
+            .ok_or(Error::UnknownObject)?
+            .current
+        else {
+            return Err(Error::TypeMismatch);
+        };
+        if profile.kinds().get(serializer) != Some(&sublevel::Kind::RpcPursuitMaps) {
+            return Err(Error::TypeMismatch);
+        }
+        let profile = profile.clone();
+        let mut fields = vec![None; profile.kinds().len()];
+        fields[serializer] = Some(sublevel::Update::PursuitMaps(maps));
+        self.objects
+            .change(scene_id, Update::SubLevel { profile, fields })
+    }
+
     pub fn create(
         &mut self,
         connection: u8,
