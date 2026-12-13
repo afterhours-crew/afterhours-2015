@@ -318,6 +318,13 @@ try {
     Assert-True ((Read-Text $bodyFile).Contains("v0.3.0's release notes have none to copy")) 'review says the limits are missing'
     Write-Output 'Passed: without the current version''s tag, the nearest version tag starts the notes'
 
+    Reset-State
+    $global:ReleaseTestState.Releases.Clear()
+    Write-Repository
+    & $prepare -Repository $repository -BodyFile $bodyFile -Root $root -Preview | Out-Null
+    Assert-Equal $LASTEXITCODE 0 'a previous draft with no visible release notes still yields a successful preview'
+    Assert-True (Test-Path -LiteralPath $bodyFile) 'the preview description was written'
+
     $refusals = [ordered]@{
         'version that is not newer' = @{ Version = '0.4.0'; Pattern = 'not newer' }
         'older version' = @{ Version = '0.3.9'; Pattern = 'not newer' }

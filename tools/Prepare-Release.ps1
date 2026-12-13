@@ -100,3 +100,6 @@ if ($env:GITHUB_OUTPUT) {
     Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value @("version=$Version", "tag=$tag", "branch=$branch", "previous=$previous")
 }
 Write-Output "Prepared $tag ($current → $Version) with notes on $($included.Count) pull requests since $previous."
+# The previous tag can have only a draft. Its optional notes lookup may be
+# the last native command, and Actions propagates that exit code.
+exit 0
