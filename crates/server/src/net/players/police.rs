@@ -25,6 +25,11 @@ const COP_RETIRE_DIST_SQ: f32 = 850.0 * 850.0;
 const COP_SPAWN_GRACE_MS: u64 = 2_000;
 /// Hard cap on simultaneously active police cars per session.
 const MAX_ACTIVE_COPS: usize = 5;
+/// Distance (meters) within which a player collision report counts as hitting a cop.
+const COP_COLLISION_RADIUS_SQ: f32 = 14.0 * 14.0;
+/// Direct physical contact distance (meters) that triggers `COP_SMASH` when
+/// bumping a patrol cop even if no scoring collision report arrives.
+const COP_BUMP_RADIUS_SQ: f32 = 7.5 * 7.5;
 
 /// Bit tag reserving pursuit batch IDs in the listener's session batch space
 /// so they never collide with driving-scoring or event-completion batch IDs.
@@ -228,6 +233,8 @@ pub(super) struct Runtime {
     pursuits: BTreeMap<u16, ParticipantPursuit>,
     /// Active cop participants/vehicles and their latest world positions.
     cops: BTreeMap<u16, [f32; 3]>,
+    /// Latest player positions used to match reference-less collision reports.
+    player_positions: BTreeMap<u16, [f32; 3]>,
     /// Spawned police AI vehicles keyed by host spawn key (`POLICE_KEY_START..`).
     units: BTreeMap<u64, CopUnit>,
     authority: nfs_world::replication::vehicle::authority::Registry,
@@ -248,6 +255,7 @@ impl Runtime {
             config,
             pursuits: BTreeMap::new(),
             cops: BTreeMap::new(),
+            player_positions: BTreeMap::new(),
             units: BTreeMap::new(),
             authority: nfs_world::replication::vehicle::authority::Registry::default(),
             next_key: crate::traffic_content::population::POLICE_KEY_START,
@@ -281,6 +289,24 @@ impl Runtime {
 
     pub fn is_cop(&self, participant: u16) -> bool {
         self.cops.contains_key(&participant)
+    }
+
+    pub fn record_player_collision(&mut self, participant: u16, reference: Option<u16>) {
+        if self.disabled {
+            return;
+        }
+        let hit_cop = reference.is_some_and(|target| self.is_cop(target))
+            || self.player_positions.get(&participant).is_some_and(|&pos| {
+                self.cops.values().any(|&cop| {
+                    let dx = pos[0] - cop[0];
+                    let dy = pos[1] - cop[1];
+                    let dz = pos[2] - cop[2];
+                    dx * dx + dy * dy + dz * dz <= COP_COLLISION_RADIUS_SQ
+                })
+            });
+        if hit_cop {
+            self.record_infraction(participant, actions::COP_SMASH);
+        }
     }
 
     pub fn record_infraction(&mut self, participant: u16, action: u32) {
@@ -363,6 +389,7 @@ impl PlayerListener {
         let mut primary_target: Option<(u16, [f32; 3])> = focus.first().map(|f| (f.id, f.position));
 
         for f in &focus {
+            self.police.player_positions.insert(f.id, f.position);
             let speed_mps = (f.velocity[0] * f.velocity[0]
                 + f.velocity[1] * f.velocity[1]
                 + f.velocity[2] * f.velocity[2])
@@ -377,7 +404,19 @@ impl PlayerListener {
                     in_pursuit: false,
                     pending_infractions: Vec::new(),
                 });
-            let infractions = std::mem::take(&mut entry.pending_infractions);
+            let mut infractions = std::mem::take(&mut entry.pending_infractions);
+            // Direct physical bump against a patrol cop starts a pursuit immediately
+            // even if the client's scoring collision query didn't fire.
+            if !entry.in_pursuit
+                && cops.iter().any(|c| {
+                    let dx = f.position[0] - c.position[0];
+                    let dy = f.position[1] - c.position[1];
+                    let dz = f.position[2] - c.position[2];
+                    dx * dx + dy * dy + dz * dz <= COP_BUMP_RADIUS_SQ
+                })
+            {
+                infractions.push(actions::COP_SMASH);
+            }
             let output = match entry.engine.advance(TickInput {
                 now_ms,
                 player_position: f.position,
@@ -554,6 +593,14 @@ impl PlayerListener {
                             unit.goal = target_goal;
                             unit.siren = target_siren;
                             unit.search_light = target_light;
+                            tracing::info!(
+                                participant = unit.ids.participant,
+                                vehicle = unit.ids.vehicle,
+                                ?target_goal,
+                                siren = target_siren,
+                                search_light = target_light,
+                                "police unit goal and lights updated"
+                            );
                         }
                     }
                 }

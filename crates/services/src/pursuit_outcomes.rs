@@ -77,11 +77,13 @@ fn update_max_stat(
 }
 
 /// Prepare one pursuit outcome as a single generation-guarded storage batch.
+/// Returns `Ok(None)` when the outcome requires no storage mutation (for
+/// example, a zero-REP escape whose fine does not exceed `LargestFineEscaped`).
 pub fn prepare(
     policy: &reputation::earned::Policy,
     snapshot: &Snapshot,
     outcome: &Outcome,
-) -> Result<(Batch, Summary), inventory::Error> {
+) -> Result<Option<(Batch, Summary)>, inventory::Error> {
     let balance = Balance::from_snapshot(snapshot)?;
     match *outcome {
         Outcome::Escaped {
@@ -103,19 +105,22 @@ pub fn prepare(
             if let Some(op) = update_max_stat(policy, snapshot, LARGEST_FINE_ESCAPED, fine)? {
                 ops.push(op);
             }
+            if ops.is_empty() {
+                return Ok(None);
+            }
             let batch = Batch {
                 id: batch_id,
                 expected_generation: snapshot.generation,
                 ops,
             };
             batch.validate()?;
-            Ok((
+            Ok(Some((
                 batch,
                 Summary {
                     new_balance: balance,
                     fine_deducted: 0,
                 },
-            ))
+            )))
         }
         Outcome::Busted { fine, batch_id } => {
             let deducted = fine.min(balance.0);
@@ -130,13 +135,13 @@ pub fn prepare(
                 ops,
             };
             batch.validate()?;
-            Ok((
+            Ok(Some((
                 batch,
                 Summary {
                     new_balance,
                     fine_deducted: deducted,
                 },
-            ))
+            )))
         }
         Outcome::Surrendered { fine, batch_id } => {
             let deducted = fine.min(balance.0);
@@ -147,13 +152,13 @@ pub fn prepare(
                 ops: vec![new_balance.store()],
             };
             batch.validate()?;
-            Ok((
+            Ok(Some((
                 batch,
                 Summary {
                     new_balance,
                     fine_deducted: deducted,
                 },
-            ))
+            )))
         }
     }
 }
@@ -286,6 +291,7 @@ mod tests {
                 batch_id: 10,
             },
         )
+        .unwrap()
         .unwrap();
         assert_eq!(summary.fine_deducted, 250);
         assert_eq!(summary.new_balance, Balance(350));
@@ -304,6 +310,7 @@ mod tests {
                 batch_id: 11,
             },
         )
+        .unwrap()
         .unwrap();
         assert_eq!(summary2.fine_deducted, 350);
         assert_eq!(summary2.new_balance, Balance(0));
@@ -355,10 +362,27 @@ mod tests {
                     batch_id: 20,
                 },
             )
+            .unwrap()
             .unwrap();
             assert_eq!(summary.new_balance, Balance(5000));
             assert_eq!(summary.fine_deducted, 0);
             store.apply(account, &batch, ts(4000)).unwrap();
+
+            // A subsequent zero-REP escape with a smaller fine is a clean no-op (Ok(None)).
+            let snap_noop = store.snapshot(account).unwrap();
+            assert!(
+                prepare(
+                    &policy,
+                    &snap_noop,
+                    &Outcome::Escaped {
+                        fine: 200,
+                        rep: scores(0, 0),
+                        batch_id: 22,
+                    },
+                )
+                .unwrap()
+                .is_none()
+            );
 
             // Follow-up bust deducts 400 -> 4600.
             let snap2 = store.snapshot(account).unwrap();
@@ -370,6 +394,7 @@ mod tests {
                     batch_id: 21,
                 },
             )
+            .unwrap()
             .unwrap();
             store.apply(account, &bust_batch, ts(5000)).unwrap();
         }

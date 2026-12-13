@@ -1430,14 +1430,16 @@ impl PlayerListener {
         // reported movement since the last advance, in fixed engine steps.
         let reports = std::mem::take(&mut state.reports);
         for queued in reports {
-            if let Report::Collision {
-                reference: Some(target),
-                ..
-            } = queued.report
-                && self.police.is_cop(target)
-            {
-                self.police
-                    .record_infraction(queued.participant, nfs_world::pursuit::actions::COP_SMASH);
+            match queued.report {
+                Report::Collision { reference, .. } => {
+                    self.police
+                        .record_player_collision(queued.participant, reference);
+                }
+                Report::CollisionWeight(_) => {
+                    self.police
+                        .record_player_collision(queued.participant, None);
+                }
+                _ => {}
             }
             let Some(live) = state.live.get(&queued.participant) else {
                 continue;
