@@ -220,6 +220,9 @@ impl PlayerListener {
     /// an owned event (isblockingauthoredevents), in the intro (isinintro),
     /// or outside free roam (no published activity memberships).
     fn activity_blocked(&self, participant: u16) -> bool {
+        if self.pursuit.holds_racer(participant) {
+            return true;
+        }
         #[cfg(test)]
         if let Some(overrides) = &self.activity_runs.overrides {
             return self.event_suspended.contains(&participant)

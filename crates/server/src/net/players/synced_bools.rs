@@ -89,10 +89,50 @@ pub(super) fn update(
     values: &BTreeMap<usize, bool>,
     participant: u16,
 ) -> Result<Option<replication::Record>, replication::Error> {
-    use replication::entity::{Initial, Update};
     let Some(ghost) = main_root(players, progression, participant) else {
         return Ok(None);
     };
+    update_fields(
+        players,
+        ghost,
+        values.iter().map(|(&index, &value)| (index, value)),
+    )
+}
+
+/// Update the single synced bool on an Alive or Restart logic. Some legacy
+/// or constructed layouts have no such field. Never pick an ambiguous field.
+pub(super) fn update_choice(
+    players: &mut Players,
+    ghost: u16,
+    value: bool,
+) -> Result<Option<replication::Record>, replication::Error> {
+    let Some(replication::Initial::Entity { fields, .. }) =
+        players.objects().get(ghost).map(|object| &object.initial)
+    else {
+        return Ok(None);
+    };
+    let mut bools = fields.iter().enumerate().filter_map(|(i, field)| {
+        if let replication::entity::Initial::BoolProperty(current) = field {
+            Some((i, *current))
+        } else {
+            None
+        }
+    });
+    let Some((index, current)) = bools.next() else {
+        return Ok(None);
+    };
+    if bools.next().is_some() || current == Some(value) {
+        return Ok(None);
+    }
+    update_fields(players, ghost, [(index, value)])
+}
+
+fn update_fields(
+    players: &mut Players,
+    ghost: u16,
+    values: impl IntoIterator<Item = (usize, bool)>,
+) -> Result<Option<replication::Record>, replication::Error> {
+    use replication::entity::{Initial, Update};
     let object = players
         .objects()
         .get(ghost)
@@ -108,7 +148,7 @@ pub(super) fn update(
     };
     let mut fields = vec![None; current.len()];
     let mut changed = false;
-    for (&index, &value) in values {
+    for (index, value) in values {
         let Some(Initial::BoolProperty(now)) = current.get(index) else {
             return Err(replication::Error::TypeMismatch);
         };

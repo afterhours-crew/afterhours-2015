@@ -288,6 +288,7 @@ The original plan names 163 feature paths. Each row describes the planned scope.
 | PUR-RES | `specs/police/pursuit-results.feature` | Pursuit results: outcome, REP and score rows | Outcome and story thresholds, the count of roadblocks smashed and the REP awarded for an escape. |
 | PUR-DSP | `specs/police/police-patrol-and-dispatch.feature` | Police cars on patrol and dispatch | How the host selects police spawn points, dispatches cops, assigns patrol goals and retires vehicles. |
 | PUR-WIRE | `specs/police/pursuit-wire.feature` | The pursuit as the game receives it | How state changes, list membership, timers and removal reach the client, including transitions split across several updates. |
+| PUR-CHOICE | `specs/police/voluntary-travel-and-restart.feature` | Map travel and road-race Restart | Eligibility while the pursuit holds the driver and after release. |
 | PUR-INT | `specs/police/pursuit-cut-short.feature` | Pursuits cut short | Evidence for overlapping pursuits and late calls after deletion; garage travel, event restarts and disconnects remain open. |
 | PUR-HUD-DST, PUR-HUD-FAR | `specs/police/distance-to-pursuing-police.feature` | Distance to pursuing police | The nearest officer and the number of police outside the siren radius. |
 | PUR-HUD-MTR | `specs/police/arrest-meter.feature` | The arrest meter | What the racer sees as police close in, lose their grip or make the arrest. |

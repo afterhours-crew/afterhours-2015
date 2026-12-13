@@ -659,6 +659,31 @@ impl State {
             .and_then(|e| e.race.as_ref().map(|r| r.event_id).or(e.selected))
     }
 
+    pub(super) fn discard_relocation_choices(&mut self, participant: u16) {
+        let restart = self.restart_logic(participant);
+        self.inputs.retain(|input| match input {
+            Input::MapTravel {
+                participant: owner, ..
+            } => *owner != participant,
+            Input::Logic(Message::Reached {
+                event: RESTART,
+                target,
+                ..
+            }) => Some(target.ghost) != restart || target.entity != 1,
+            _ => true,
+        });
+    }
+
+    pub(super) fn restart_logic(&self, participant: u16) -> Option<u16> {
+        self.entries
+            .get(&participant)?
+            .race
+            .as_ref()?
+            .logics
+            .get(&Logic::Restart)
+            .copied()
+    }
+
     pub(super) fn map_travel_allowed(&self, participant: u16) -> bool {
         !self.failed
             && !self.restarts.contains_key(&participant)
@@ -715,6 +740,8 @@ impl State {
 /// One frame's event output.
 #[derive(Default)]
 struct Out {
+    checkpoints: Vec<diagnostics::Checkpoint>,
+    rival_timeouts: Vec<diagnostics::RivalTimedOut>,
     finished: Vec<diagnostics::Finished>,
     retired: Vec<diagnostics::Retired>,
     records: Vec<replication::Record>,
@@ -1304,6 +1331,50 @@ impl PlayerListener {
         let _ = state;
         self.pursuit.pursuing(participant)
     }
+    pub(super) fn map_travel_allowed(
+        &self,
+        state: &State,
+        participants: &nfs_world::participants::Lifecycle,
+        police: &super::pursuits::Lane,
+        participant: u16,
+    ) -> bool {
+        state.map_travel_allowed(participant)
+            && !police.holds_racer(participant)
+            && self.activity_runs.running(participant).is_none()
+            && matches!(
+                participants.stage(participant),
+                Some(
+                    nfs_world::participants::Stage::FreeRoam
+                        | nfs_world::participants::Stage::ReturnPrompted
+                )
+            )
+    }
+
+    pub(super) fn restart_blocked(&self, message: &Message) -> bool {
+        let Message::Reached {
+            event: RESTART,
+            target,
+            ..
+        } = message
+        else {
+            return false;
+        };
+        self.event_state.entries.keys().any(|&p| {
+            self.pursuit.holds_racer(p) && self.event_state.restart_logic(p) == Some(target.ghost)
+        })
+    }
+
+    /// A voluntary relocation and a new chase can arrive in one client batch.
+    /// Resolve police ownership first on those ticks.
+    pub(in crate::net) fn relocation_choice_pending(&self) -> bool {
+        self.event_state.inputs.iter().any(|input| {
+            matches!(
+                input,
+                Input::MapTravel { .. } | Input::Logic(Message::Reached { event: RESTART, .. })
+            )
+        })
+    }
+
     /// Whether a client call belongs to an owned event: a start-volume or checkpoint
     /// crossing, an event sequence's completion or the game mode's leave.
     pub(super) fn event_claims_rpc(&self, body: BitSpan<'_>) -> bool {
@@ -2095,6 +2166,12 @@ impl PlayerListener {
             None => None,
         };
         self.event_state = state;
+        for record in out.checkpoints {
+            record.emit();
+        }
+        for record in out.rival_timeouts {
+            record.emit();
+        }
         for record in out.finished {
             record.emit();
         }
@@ -2746,6 +2823,15 @@ impl PlayerListener {
                             (Exit::Abandon, leave)
                         };
                         if wanted != Some(target.ghost) || exiting {
+                            return Ok(());
+                        }
+                        if exit == Exit::Restart && self.pursuit.holds_racer(participant) {
+                            tracing::info!(
+                                participant,
+                                event_id = content.record_id(),
+                                reason = "active pursuit",
+                                "owned event restart refused"
+                            );
                             return Ok(());
                         }
                         // One relocation per participant at a time, within the
@@ -4470,6 +4556,10 @@ impl PlayerListener {
         };
         // The route goal follows every accepted crossing, the human's too when
         // it races alone (official TT020: `[n, n]` per checkpoint).
+        let goal = race
+            .route
+            .as_ref()
+            .and_then(|route| route.waypoint_goal(racer));
         if let Some(route) = race.route.as_mut() {
             ai::append(out, route.crossed(players, racer, progress)?);
         }
@@ -4577,14 +4667,18 @@ impl PlayerListener {
         } else if let Some(grid) = &mut race.ai {
             grid.deadlines.insert(racer, deadline);
         }
-        tracing::info!(
+        out.checkpoints.push(diagnostics::Checkpoint {
             participant,
+            event_id: race.event_id,
+            racer,
+            car: crossing.vehicle,
+            goal,
+            deadline,
             passed,
             next,
             lap,
             seconds,
-            "owned event checkpoint passed"
-        );
+        });
         // A drift contest or a time attack ends on its timer, not on the
         // route (official 029: the Waypoints state lasts the 120 s
         // EventTime; the time attack authors no FinishLine transition).

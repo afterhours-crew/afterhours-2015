@@ -1,5 +1,12 @@
 # A Restart while the racer's pursuit is live
 
+**Superseded on 13 December 2026.** Original Restart logic updates now show
+the phone disabling Restart at pursuit entry and restoring it when the
+pursuit root releases the driver. The Escape result precedes that release.
+The [new draft](../police/voluntary-travel-and-restart.feature) covers the
+eligibility rule. The December 8 observations below describe the old server.
+
+
 Proposed for the owner's decision. No file under `specs/` is changed by this proposal.
 
 No scenario says what happens to a pursuit when its racer restarts the event.

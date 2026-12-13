@@ -2216,7 +2216,10 @@ impl Listener for PlayerListener {
                     continue;
                 }
                 if self.event_claims_logic(&message) {
-                    event_inputs.push(Self::event_input_logic(&message));
+                    if !self.restart_blocked(&message) {
+                        event_inputs.push(Self::event_input_logic(&message));
+                    }
+
                     continue;
                 }
                 if let Some(content) = self.prologue.as_deref()
@@ -3832,15 +3835,7 @@ impl Listener for PlayerListener {
         }
         let travel = selected_destinations.ready(&map_confirmations, &world_cars, |p| {
             self.events.is_some()
-                && self.event_state.map_travel_allowed(p)
-                && self.activity_runs.running(p).is_none()
-                && matches!(
-                    participants.stage(p),
-                    Some(
-                        nfs_world::participants::Stage::FreeRoam
-                            | nfs_world::participants::Stage::ReturnPrompted
-                    )
-                )
+                && self.map_travel_allowed(&self.event_state, &participants, &self.pursuit, p)
         });
         if !travel.is_empty()
             && event_inputs.len() + travel.len()

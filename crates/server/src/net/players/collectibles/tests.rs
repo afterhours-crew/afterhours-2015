@@ -545,6 +545,66 @@ fn only_an_offered_prompt_is_accepted() {
     assert!(listener.story_pending.is_empty());
 }
 
+#[test]
+fn executes_pur_choice_003() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../specs/police/voluntary-travel-and-restart.feature"),
+        "PUR-CHOICE-003",
+        &[
+            "Given a driver has an outstanding donor part offer",
+            "When police start a pursuit before the part is granted",
+            "Then the pending request grants nothing and the offer is withdrawn",
+            "Then a new offer after release can be accepted",
+        ],
+        pursuit_refuses_an_offered_donor_and_its_queued_accept,
+    );
+}
+
+// Spec: PUR-CHOICE-003
+#[test]
+fn pursuit_refuses_an_offered_donor_and_its_queued_accept() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, p) = setup(&empty);
+    let collected = BTreeSet::new();
+    let donor = key("DonorCar_101");
+    offer_pass(&mut listener, &[(p, site(19))], &collected, Some(0.));
+    let call = prompt_call(
+        listener.players.objects().scene(SCENE).unwrap(),
+        selector_of(&listener, 21),
+        p,
+        0,
+    );
+    let prompt = |l: &PlayerListener| l.collectible_prompt(&l.players, call.span()).unwrap();
+    assert_eq!(prompt(&listener), Prompt::Accepted(p, donor));
+    listener.collectibles.accept(p, donor);
+    super::super::pursuits::tests::hold_for_admission(&mut listener, p);
+    assert_eq!(prompt(&listener), Prompt::Consumed);
+    let content = listener
+        .progression
+        .as_ref()
+        .unwrap()
+        .collectibles
+        .clone()
+        .unwrap();
+    listener
+        .advance_cinematics(&content, &collected, 1000)
+        .unwrap();
+    assert!(listener.collectibles.accepts.is_empty());
+    assert!(listener.collectibles.runs.is_empty());
+    assert!(listener.story_pending.is_empty());
+    assert_eq!(
+        offer_pass(&mut listener, &[(p, site(19))], &collected, Some(0.)),
+        [(DONOR_OFFER, false)]
+    );
+    listener.pursuit = Default::default();
+    assert_eq!(prompt(&listener), Prompt::Consumed);
+    assert_eq!(
+        offer_pass(&mut listener, &[(p, site(19))], &collected, Some(0.)),
+        [(DONOR_OFFER, true)]
+    );
+    assert_eq!(prompt(&listener), Prompt::Accepted(p, donor));
+}
+
 /// A vista's accept withdraws its offer and completes the spot when the
 /// cinematic's result time (2 s) has run, once; a repeated accept while the
 /// cinematic runs adds nothing.

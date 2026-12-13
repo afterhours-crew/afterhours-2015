@@ -521,6 +521,40 @@ async fn a_failed_commit_is_released_and_forged_requests_are_refused() {
     assert_eq!(repository.snapshot(account).unwrap().tables, empty.tables);
 }
 
+#[test]
+fn executes_pur_choice_004() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../specs/police/voluntary-travel-and-restart.feature"),
+        "PUR-CHOICE-004",
+        &[
+            "Given a driver is held by a pursuit in free roam",
+            "When the driver enters a speed run start area",
+            "Then the speed run stays inactive and awards nothing",
+            "Then the driver can start the speed run on re-entry after release",
+        ],
+        pursuit_blocks_activity_start_for_the_held_driver,
+    );
+}
+
+// Spec: PUR-CHOICE-004
+#[tokio::test]
+async fn pursuit_blocks_activity_start_for_the_held_driver() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::new(&empty);
+    h.advance(100);
+    h.inside(START, true);
+    super::super::pursuits::tests::hold_for_admission(&mut h.listener, h.participant);
+    h.advance(1000);
+    assert!(h.listener.activity_runs.running(h.participant).is_none());
+    assert!(h.listener.scoring_state.pending_awards.is_empty());
+    h.listener.pursuit = Default::default();
+    h.inside(START, false);
+    h.advance(100);
+    h.inside(START, true);
+    h.advance(4_300);
+    assert!(h.listener.activity_runs.running(h.participant).is_some());
+}
+
 /// A blocked participant (in an event, the intro or outside free roam)
 /// launches nothing, and a crossing on an unpublished membership is
 /// ignored; a disqualified run ends without a request.

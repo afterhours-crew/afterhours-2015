@@ -1678,6 +1678,14 @@ impl GarageLogic {
             })
             .transpose()
     }
+    /// The live Alive logic that owns the map confirmation and its permission.
+    pub fn map_travel_logic(&self, ghosts: &BTreeMap<u16, u16>) -> Option<u16> {
+        let EventTarget::Capture(capture) = self.map_travel_confirmation?.target else {
+            return None;
+        };
+        ghosts.get(&capture).copied()
+    }
+
     pub fn confirms_map_travel(
         &self,
         ghosts: &BTreeMap<u16, u16>,

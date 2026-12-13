@@ -383,7 +383,9 @@ impl PlayerListener {
         };
         match owner {
             Some(participant)
-                if method == 0 && self.collectibles.offered.contains(&(participant, spot.key)) =>
+                if method == 0
+                    && !self.pursuit.holds_racer(participant)
+                    && self.collectibles.offered.contains(&(participant, spot.key)) =>
             {
                 tracing::info!(
                     participant,
@@ -439,6 +441,12 @@ impl PlayerListener {
         // Keep the accepted prompt queued until its complete launch can be
         // admitted. A refused launch must not start a result timer or credit.
         while let Some(&(participant, key)) = self.collectibles.accepts.front() {
+            if self.pursuit.holds_racer(participant)
+                && !self.collectibles.runs.contains_key(&(participant, key))
+            {
+                self.collectibles.accepts.pop_front();
+                continue;
+            }
             let Some(spot) = content.spot(key) else {
                 self.collectibles.accepts.pop_front();
                 continue;
@@ -563,7 +571,8 @@ impl PlayerListener {
             // No offer while a cinematic holds the participant: its result
             // is due, or its replicated mode still runs (E1285: the prompt
             // comes back only after the cinematic's rejoin).
-            if spot.offer.is_none()
+            if self.pursuit.holds_racer(participant)
+                || spot.offer.is_none()
                 || self
                     .collectibles
                     .cinematics
@@ -737,7 +746,9 @@ impl PlayerListener {
             .activity_inside
             .iter()
             .filter(|&(&(participant, site), &inside)| {
-                inside && self.world_volumes.member(participant, site)
+                inside
+                    && !self.pursuit.holds_racer(participant)
+                    && self.world_volumes.member(participant, site)
             })
             .map(|(&key, _)| key)
             .collect();

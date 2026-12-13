@@ -799,7 +799,7 @@ fn official_traffic_and_cops(
 
 /// [`official_traffic_and_cops`] with the traffic content the population
 /// was placed from, for a test that also runs the traffic's own advance.
-fn official_traffic_cops_and_content(
+pub(super) fn official_traffic_cops_and_content(
     h: &mut Harness,
     persona: u64,
     cars: usize,
@@ -1053,84 +1053,41 @@ fn restart_with_cops_through_the_session(behind_a_call: bool) {
     }
 }
 
-/// A Restart while the racer's pursuit is live (issue #409, the case the
-/// Restart fix of 8 December left unexamined). No scenario gives the rule:
-/// `specs/police/pursuit-cut-short.feature` (DRAFT) lists "a racer
-/// restarting an event during a pursuit: never observed, not traced". This
-/// test shows that the session takes every pass and records what the
-/// server does, for the proposal
-/// `specs/proposals/restart-during-a-pursuit.md`.
-///
-/// The world: the race's racers, two traffic cars and three cops on the
-/// installed game's state endpoints (`official_traffic_and_cops`). The
-/// first cop's sighting and a CopSmash after four smashes create the
-/// pursuit at heat 2, the second cop joins the chase by its own sighting,
-/// and then the second cop's car departs (`Population::depart`: goals,
-/// actor and car gone, the participant kept because the pursuit still
-/// lists it). The third cop chases nobody; the pursuit's ghosts name it
-/// too.
-///
-/// Every pass runs the world loop's steps in its order (`world_ticks`:
-/// traffic, events, pursuit) and its queueing into a real session
-/// (`crate::net::queue_owned`), from the Restart choice until the teleport
-/// has been sent. The traffic step is the listener's own from the pass
-/// after the choice; in the choice's tick it ran before the event step,
-/// with the racer still a focus, and is left out.
-///
-/// What the server does (recorded, not specified): while the pursuit
-/// lives the world refuses to delete a cop its ghosts name, so the
-/// choice's clearing of the traffic is refused whole and left to the focus
-/// rule (`clear_world_ai`). The restarting racer is no focus, so a
-/// traffic advance soon after (here in the third pass after the choice,
-/// 150 ms) abandons the pursuit with no outcome (`abandon_pursuit`) and
-/// retires every car: the pursuit's ghosts go, the
-/// cops with cars leave the police list and are deleted with the traffic,
-/// their Leaves in their own frames instead of after the teleport, and the
-/// departed cop's participant is deleted without a second police-list
-/// removal.
-// Spec: EVT-RST-001 (partly: a constructed race restarts while the racer's pursuit is live and the session accepts every pass through the teleport; what becomes of the pursuit is given by no scenario and is recorded here as the server's behaviour)
 #[test]
-fn restart_during_a_live_pursuit_is_accepted_by_the_session_and_abandons_the_pursuit() {
-    use crate::net::players::pursuits::tests::{
-        LaneView, host_pursuits, lane_view, sighting, trigger_after_smashes,
-    };
-    use crate::net::players::test_wire;
-    use crate::traffic_content::population::tests::depart_cop;
-    use crate::traffic_content::population::{COPS_BIND_SELECTOR, COPS_SCENE};
-    let mut h = harness();
-    race(&mut h);
-    super::restart::configure(&mut h);
-    let persona = h.listener.persona;
-    let pursued = h.participant;
-    let ([traffic, cops], content) = official_traffic_cops_and_content(&mut h, persona, 2, 3);
-    let police = h.listener.players.objects().scene(COPS_SCENE).unwrap();
-    host_pursuits(&mut h.listener, None);
-    let removal = |rpc: &HostRpc, cop: u16| {
-        matches!(rpc, HostRpc::GameMode(c)
-            if c.target == police && c.selector == COPS_BIND_SELECTOR
-                && c.method == 1 && c.reference == Some(cop))
-    };
-
-    // The pursuit: created by the first cop, joined by the second.
-    trigger_after_smashes(&mut h.listener, 1_000, cops[0].participant, pursued, 4);
-    h.listener.advance_pursuit(1_050).unwrap();
-    sighting(&mut h.listener, 2_000, cops[1].participant, pursued);
-    h.listener.advance_pursuit(2_050).unwrap();
-    let before = lane_view(&h.listener);
-    let (racer, ghosts) = before.live.clone().expect("a live pursuit");
-    assert_eq!(racer, pursued);
-    assert!(!ghosts.is_empty());
-    assert_eq!(
-        before.chasers,
-        [cops[0].participant, cops[1].participant],
-        "both cops chase"
+fn executes_pur_choice_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../../specs/police/voluntary-travel-and-restart.feature"),
+        "PUR-CHOICE-001",
+        &[
+            "Given a road race is running and police hold its driver in a pursuit",
+            "When the driver requests Restart",
+            "Then the same race and pursuit continue with the same car and no relocation",
+        ],
+        restart_during_a_live_pursuit_preserves_the_race_and_chase,
     );
-    assert_eq!(before.racers.len(), 1, "the racer's offences are tracked");
-    let held = h.listener.pursuit_held_cops();
-    assert!(cops.iter().all(|cop| held.contains(&cop.participant)));
-    // The second cop's car departs; the pursuit still lists the cop.
+}
+
+// Spec: PUR-CHOICE-001
+#[test]
+fn restart_during_a_live_pursuit_preserves_the_race_and_chase() {
+    use crate::net::players::pursuits::tests::{host_pursuits, lane_view, trigger_after_smashes};
+    use crate::net::players::test_wire;
+
+    let mut h = super::ai::restartable_harness();
+    race(&mut h);
+    super::restart::configure_lifecycle(&mut h);
+    let p = h.participant;
+    let persona = h.listener.persona;
+    let ([traffic, cops], _) = official_traffic_cops_and_content(&mut h, persona, 2, 3);
+    host_pursuits(&mut h.listener, None);
+    trigger_after_smashes(&mut h.listener, 1_000, cops[0].participant, p, 4);
+    h.listener.advance_pursuit(1_050).unwrap();
+    let before = lane_view(&h.listener);
+    assert_eq!(before.live.as_ref().unwrap().0, p);
+    assert_eq!(before.chasers, [cops[0].participant]);
+    assert!(!before.racers.is_empty());
     let mut population = h.listener.traffic_population.take().unwrap();
-    let departed = depart_cop(
+    let departed = crate::traffic_content::population::tests::depart_cop(
         &mut population,
         &mut h.listener.players,
         HOST_SELECTOR as u8,
@@ -1138,150 +1095,32 @@ fn restart_during_a_live_pursuit_is_accepted_by_the_session_and_abandons_the_pur
         cops[1].participant,
     );
     assert!(departed.deleted.contains(&cops[1].vehicle));
-    assert!(!departed.deleted.contains(&cops[1].participant));
-    assert_eq!(
-        departed
-            .leave
-            .iter()
-            .filter(|rpc| removal(rpc, cops[1].participant))
-            .count(),
-        1,
-        "off the police list at its departure"
-    );
-    assert_eq!(population.departed_cops(), [cops[1].participant]);
     h.listener.traffic_population = Some(population);
-    assert!(h.world().get(cops[1].vehicle).is_none());
-    assert!(h.world().get(cops[1].participant).is_some());
-    assert!(
-        h.listener
-            .pursuit_held_cops()
-            .contains(&cops[1].participant)
-    );
-    assert!(
-        lane_view(&h.listener)
-            .chasers
-            .contains(&cops[1].participant)
-    );
-
-    // The session starts from this world; the setup's own output is not
-    // part of the passes under test.
+    let mode = h.race().game_mode;
+    let target = h.race().logics[&Logic::Restart];
+    assert_eq!(super::restart::choice_bool(&h, target), Some(true));
     h.listener.outbound = Default::default();
     let (mut host, clock) = test_wire::session_with_world(&h.listener);
-    let target = h.race().logics[&Logic::Restart];
-    let mut calls: Vec<HostRpc> = Vec::new();
-    let mut deleted: Vec<u16> = Vec::new();
-    let mut pass =
-        |h: &mut Harness, host: &mut nfs_world::session::Host, now: u64, inputs: Vec<Input>| {
-            let before = test_wire::queued(&h.listener);
-            h.listener
-                .advance_traffic(now)
-                .unwrap_or_else(|error| panic!("advance_traffic at {now}: {error:?}"));
-            h.listener.event_state.inputs.extend(inputs);
-            h.listener
-                .advance_events(now)
-                .unwrap_or_else(|error| panic!("advance_events at {now}: {error:?}"));
-            h.listener
-                .advance_pursuit(now)
-                .unwrap_or_else(|error| panic!("advance_pursuit at {now}: {error:?}"));
-            for section in h.listener.outbound.sections.iter().skip(before[0]) {
-                deleted.extend(section.deleted.iter().copied());
-            }
-            calls.extend(h.listener.outbound.rpcs.iter().skip(before[1]).copied());
-            for (section, entry) in h.listener.outbound.entries.iter().skip(before[2]) {
-                calls.extend(entry.iter().copied());
-                deleted.extend(section.deleted.iter().copied());
-            }
-            if let Err(end) = crate::net::queue_owned(&mut h.listener, host, now, 1) {
-                panic!("the session refused the pass at {now}: {end:?}");
-            }
-            host.poll(now);
-        };
-    let start = clock.max(5000);
-    let content_before = host.content_progress().0;
-    pass(&mut h, &mut host, start, vec![logic(RESTART, target)]);
-    assert_eq!(h.race().exit, Some(Exit::Restart), "the Restart is chosen");
-    h.listener.traffic_content = Some(Arc::new(content));
-    // The client leaves the mode once the host has asked it to.
-    let mut now = start + 50;
-    while !h.race().awaiting_leave {
-        assert!(now < start + 5_000, "the mode never asked for the leave");
-        pass(&mut h, &mut host, now, vec![]);
-        now += 50;
-    }
-    let leave = h.leave();
-    pass(&mut h, &mut host, now, vec![leave]);
-    now += 50;
-    // Until the teleport (session content) has been sent, with whatever
-    // was held for it.
-    let mut held_calls: Vec<HostRpc> = Vec::new();
-    loop {
-        assert!(now < start + 10_000, "the teleport never left");
-        held_calls.extend(
-            h.listener
-                .pending_teleport_calls
-                .iter()
-                .flat_map(|calls| calls.calls.iter().copied())
-                .filter(|rpc| !held_calls.contains(rpc))
-                .collect::<Vec<_>>(),
-        );
-        let (sent, waiting) = host.content_progress();
-        if sent > content_before && waiting == 0 && h.listener.pending_teleport_calls.is_empty() {
-            break;
-        }
-        pass(&mut h, &mut host, now, vec![]);
-        now += 50;
-    }
-    for _ in 0..40 {
-        pass(&mut h, &mut host, now, vec![]);
-        now += 50;
-    }
-    // The session took all of it and the listener holds nothing back.
-    assert_eq!(h.listener.outbound.len(), (0, 0, 0));
-    assert_eq!(host.rpc_progress().1, 0, "every call has been sent");
-    assert_eq!(host.replication_progress().1, 0);
-    // The pursuit is gone with no outcome: no live mode, no chaser, no cop
-    // held, no tracked racer (its remembered fines with it), nothing
-    // queued, and the lane still takes pursuits.
-    assert_eq!(lane_view(&h.listener), LaneView::default());
-    assert!(h.listener.pursuit_held_cops().is_empty());
-    for ghost in &ghosts {
-        assert!(h.world().get(*ghost).is_none(), "pursuit ghost {ghost}");
-        assert!(deleted.contains(ghost), "pursuit ghost {ghost} deleted");
-    }
-    // Every car of the world is gone, the departed cop's participant too.
-    let population = h.listener.traffic_population.as_ref().unwrap();
-    assert_eq!(population.count(), 0);
-    assert!(population.departed_cops().is_empty());
-    for car in traffic.iter().chain(&cops) {
-        for id in [car.participant, car.actor, car.vehicle] {
-            assert!(h.world().get(id).is_none(), "{car:?}");
-        }
-        assert!(deleted.contains(&car.participant), "{car:?}");
-    }
-    // Each cop with a car leaves the police list once; the departed cop
-    // left it at its departure and is not named again.
-    let all: Vec<HostRpc> = calls.iter().chain(&held_calls).copied().collect();
-    for (cop, expected) in [(&cops[0], 1), (&cops[1], 0), (&cops[2], 1)] {
-        assert_eq!(
-            all.iter()
-                .filter(|rpc| removal(rpc, cop.participant))
-                .count(),
-            expected,
-            "{cop:?}"
-        );
-    }
-    // Every car that still had its live state gets its STARTUP Leave, in
-    // its own frame or after the teleport.
-    for car in traffic.iter().chain([&cops[0], &cops[2]]) {
-        assert_eq!(
-            all.iter()
-                .filter(|rpc| matches!(rpc, HostRpc::Participant(n)
-                    if n.participant == car.participant
-                        && n.call == nfs_world::participants::Call::Leave))
-                .count(),
-            1,
-            "{car:?}"
-        );
+    h.listener
+        .event_state
+        .inputs
+        .push_back(logic(RESTART, target));
+    for elapsed in [0, 50, 150, 400] {
+        let now = clock.max(5000) + elapsed;
+        h.listener.advance_traffic(now).unwrap();
+        h.listener.advance_events(now).unwrap();
+        h.listener.advance_pursuit(now).unwrap();
+        assert!(crate::net::queue_owned(&mut h.listener, &mut host, now, 1).is_ok());
+        host.poll(now);
+        assert_eq!(h.race().exit, None);
+        assert_eq!(h.race().game_mode, mode);
+        assert!(h.listener.event_state.restarts.is_empty());
+        assert!(h.listener.pending_teleports.is_empty());
+        let after = lane_view(&h.listener);
+        assert_eq!(after.live, before.live);
+        assert_eq!(after.racers, before.racers);
+        assert!(h.world().get(h.car).is_some());
+        assert!(h.world().get(traffic[0].vehicle).is_some());
     }
 }
 

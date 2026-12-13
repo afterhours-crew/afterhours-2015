@@ -74,6 +74,10 @@ impl State {
     pub(super) fn position(&self, participant: u16) -> Option<Destination> {
         self.selected.get(&participant).map(|(_, point)| *point)
     }
+    pub(super) fn discard_street(&mut self, participant: u16) {
+        self.street.remove(&participant);
+    }
+
     pub(super) fn retain_street(&mut self, participants: &Lifecycle, now: u64) {
         self.street.retain(|&p, choice| {
             now < choice.until

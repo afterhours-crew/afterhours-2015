@@ -56,6 +56,11 @@ fn presentation_fixture(h: &mut Harness) {
     use crate::garage_logic::{GarageLogic, Which};
     use serde_json::json;
     let mut v = crate::garage_logic::tests::presentation_json();
+    let mut alive = v["spawn"]["entities"][1].clone();
+    alive["capture_id"] = json!(22);
+    alive["blueprint"] = json!({"scene_content_key": fixture::RACE});
+    alive["roles"][2] =
+        json!({"kind":"channel", "scene_content_key":fixture::RACE, "scene_serializer":2});
     let mut definition = v["entry"]["entities"][0].clone();
     definition["blueprint"] = json!({"scene_content_key": fixture::RACE});
     definition["roles"][1] =
@@ -90,6 +95,10 @@ fn presentation_fixture(h: &mut Harness) {
     v["arrive"]["delete_capture_ids"] = json!([18, 19]);
     v["arrived"]["delete_capture_ids"] = json!([20]);
     v["arrived"]["entities"] = json!(entities(&[22, 23, 24]));
+    v["arrived"]["entities"][0] = alive;
+    v["return_requested"] = json!({"scene_updates":[], "entities":[],
+        "events":[{"target":{"capture_id":22},"entity":1,"event":18}]});
+    v["map_travel_confirmation"] = json!({"capture_id":22, "entity":2, "event":33});
     v["in_world_teleport"]["delete_capture_ids"] = json!([21, 22, 23, 24]);
     v["in_world_teleport"]["entities"] = json!(entities(&[18, 19, 20, 21]));
     v["in_world_arrival"]["delete_capture_ids"] = json!([18, 19]);
@@ -1181,6 +1190,130 @@ fn free_roam_map_travel_rejects_stale_inputs_and_withdraws_a_stale_queued_car() 
     assert!(h.listener.pending_teleports.is_empty());
     assert!(h.listener.event_state.restarts.is_empty());
     assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
+}
+
+pub(super) fn choice_bool(h: &Harness, ghost: u16) -> Option<bool> {
+    let replication::Initial::Entity { fields, .. } = &h.world().get(ghost).unwrap().initial else {
+        panic!("expected logic entity");
+    };
+    fields.iter().find_map(|field| match field {
+        replication::entity::Initial::BoolProperty(value) => *value,
+        _ => None,
+    })
+}
+
+#[test]
+fn executes_pur_choice_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../../specs/police/voluntary-travel-and-restart.feature"),
+        "PUR-CHOICE-002",
+        &[
+            "Given a free-roam driver has queued a map travel request",
+            "When a pursuit starts before relocation",
+            "Then the map disables travel and the driver keeps the car in free roam",
+            "Then after police release the driver only a fresh request can relocate the car",
+        ],
+        map_confirmation_queued_before_pursuit_is_discarded_and_a_fresh_one_works_afterward,
+    );
+}
+
+// Spec: PUR-CHOICE-002
+#[test]
+fn map_confirmation_queued_before_pursuit_is_discarded_and_a_fresh_one_works_afterward() {
+    let mut h = super::ai::restartable_harness();
+    super::ai::race(&mut h);
+    configure_lifecycle(&mut h);
+    let p = h.participant;
+    super::selection::abandon(&mut h, 5_100);
+    let request = map_request(&h);
+    assert!(h.listener.map_travel_allowed(
+        &h.listener.event_state,
+        &h.listener.participants,
+        &h.listener.pursuit,
+        p
+    ));
+    h.listener.event_state.inputs.push_back(request.clone());
+    let persona = h.listener.persona;
+    let ([_, cops], _) =
+        super::departures::official_traffic_cops_and_content(&mut h, persona, 0, 1);
+    use crate::net::players::pursuits::tests::{host_pursuits, trigger_after_smashes};
+    host_pursuits(&mut h.listener, None);
+    trigger_after_smashes(&mut h.listener, 5_300, cops[0].participant, p, 4);
+    assert!(h.listener.relocation_choice_pending());
+    let alive = h.listener.logic_ghosts[&p][&22];
+    assert_eq!(choice_bool(&h, alive), Some(true));
+    // The police pass can defer without consuming the choice or changing the menu.
+    let queued = std::mem::take(&mut h.listener.outbound);
+    while h.listener.outbound.sections.len() < MAX_PENDING {
+        h.listener.outbound.push_section(packed(vec![], vec![]));
+    }
+    assert!(!h.listener.advance_pursuit(5_350).unwrap());
+    assert!(h.listener.relocation_choice_pending());
+    assert_eq!(choice_bool(&h, alive), Some(true));
+    h.listener.outbound = queued;
+    assert!(h.listener.advance_pursuit(5_400).unwrap());
+    assert!(!h.listener.relocation_choice_pending());
+    assert_eq!(choice_bool(&h, alive), Some(false));
+    let category = |owner, keys: &[u32], all| {
+        h.listener.held_mode_matches(
+            &h.listener.event_state,
+            &h.listener.collectibles,
+            owner,
+            &keys.iter().copied().collect(),
+            all,
+        )
+    };
+    assert_eq!(category(p, &[31, 32], true), Some(true));
+    assert_eq!(category(p, &[31, 45], false), Some(true));
+    assert_eq!(category(p, &[31, 45], true), Some(false));
+    assert_eq!(category(p + 1, &[31], false), Some(false));
+
+    assert!(!h.listener.map_travel_allowed(
+        &h.listener.event_state,
+        &h.listener.participants,
+        &h.listener.pursuit,
+        p
+    ));
+
+    h.run(5_500, vec![request.clone()]);
+    assert!(h.listener.event_state.inputs.is_empty());
+    assert!(h.listener.event_state.restarts.is_empty());
+    assert!(h.listener.pending_teleports.is_empty());
+    crate::net::players::pursuits::tests::course_focus::focus_at(
+        &mut h.listener,
+        p,
+        [2_000., 0., 0.],
+    );
+    let mut cooldown = false;
+    let mut outcome_before_release = false;
+    for now in (5_550..=120_000).step_by(50) {
+        if now == 6_000 {
+            crate::net::players::pursuits::tests::unseen(&mut h.listener, now, cops[0].participant);
+        }
+        h.listener.advance_pursuit(now).unwrap();
+        h.run(now, vec![]);
+        let chase = crate::net::players::pursuits::tests::session(&h.listener);
+        if chase.holds_racer() {
+            cooldown |= chase.state() == crate::pursuit::State::Cooldown;
+            outcome_before_release |= chase.pursuit().result().is_some();
+            assert_eq!(choice_bool(&h, alive), Some(false));
+        } else {
+            assert!(
+                cooldown && outcome_before_release,
+                "release at {now}, cooldown={cooldown}, outcome held={outcome_before_release}, result={:?}",
+                chase.pursuit().result()
+            );
+            assert!(
+                h.listener.pursuit.pursuing(p),
+                "enabled at release before mode deletion"
+            );
+            assert_eq!(choice_bool(&h, alive), Some(true));
+            assert!(h.listener.event_state.restarts.is_empty());
+            h.run(now + 50, vec![request]);
+            break;
+        }
+    }
+    assert!(h.listener.event_state.restarts.contains_key(&p));
 }
 
 /// Enter the start area and accept the prompt again after a restart.

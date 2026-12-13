@@ -1174,16 +1174,14 @@ fn world_ticks(
         }
         timing.record(loop_timing::Stage::Scoring, Instant::now());
         listener.replication_origin_ms = host.application().and_then(|a| a.origin_ms());
-        events_pass(listener, tick, connection, false)?;
+        let police_first = listener.relocation_choice_pending();
+        if !police_first || pursuit_pass(listener, tick, connection) {
+            events_pass(listener, tick, connection, false)?;
+        }
         listener.flush_deferred_scoring(tick);
         timing.record(loop_timing::Stage::Events, Instant::now());
-        if let Err(error) = listener.advance_pursuit(tick) {
-            warn!(
-                connection,
-                ?error,
-                "pursuit rejected; pursuits disabled for this session"
-            );
-            listener.disable_pursuit();
+        if !police_first {
+            pursuit_pass(listener, tick, connection);
         }
         // A bust inside an event ends the event in the tick of the busted
         // mode's deletion: the official host deletes the escape mode and the
@@ -1204,6 +1202,21 @@ fn world_ticks(
         }
     }
     Ok(())
+}
+
+fn pursuit_pass(listener: &mut players::PlayerListener, tick: u64, connection: u32) -> bool {
+    match listener.advance_pursuit(tick) {
+        Ok(committed) => committed,
+        Err(error) => {
+            warn!(
+                connection,
+                ?error,
+                "pursuit rejected; pursuits disabled for this session"
+            );
+            listener.disable_pursuit();
+            true
+        }
+    }
 }
 
 /// The tick's event step (`advance_events`), or with `busts` only the busts

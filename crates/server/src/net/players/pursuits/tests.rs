@@ -233,6 +233,7 @@ pub(in crate::net::players) fn host_pursuits(
         road: crate::pursuit::tracker::tests::road(),
         hooning: Some(crate::pursuit::tracker::tests::plb_hooning()),
         racing: std::collections::BTreeSet::from([RACING_CATEGORY]),
+        categories: [31, 32].into(),
         // The constructed save's main objective stands for `OutlawFMV01`.
         outlaw_threads: vec![30],
         cop_slots: Default::default(),
@@ -350,6 +351,10 @@ pub(in crate::net::players) fn trigger_after_smashes(
             selector: 4,
         },
     ));
+}
+
+pub(in crate::net::players) fn hold_for_admission(listener: &mut PlayerListener, racer: u16) {
+    listener.pursuit.session = Some((Session::held_for_test(racer), Default::default(), racer));
 }
 
 /// The ids of the racer's pre-mode plb.
@@ -619,7 +624,7 @@ fn far_traffic_step(
 }
 
 /// The cop reports losing sight of the racer (TargetVisibility method 3).
-fn unseen(listener: &mut PlayerListener, at: u64, cop: u16) {
+pub(in crate::net::players) fn unseen(listener: &mut PlayerListener, at: u64, cop: u16) {
     listener.pursuit.inputs.push((
         at,
         Claim::Input(ClientInput::Visibility {
@@ -2399,7 +2404,7 @@ fn an_emptied_meter_past_half_fines_resisted_arrest_then_fires_36() {
 }
 
 /// The live pursuit's session.
-fn session(listener: &PlayerListener) -> &Session {
+pub(in crate::net::players) fn session(listener: &PlayerListener) -> &Session {
     &listener.pursuit.session.as_ref().unwrap().0
 }
 

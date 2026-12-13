@@ -575,8 +575,6 @@ impl PlayerListener {
         categories: &BTreeSet<u32>,
         all: bool,
     ) -> Option<bool> {
-        let event =
-            events.matches_held_mode(participant, self.events.as_deref(), categories, all)?;
         let matches = |held: &BTreeSet<u32>| {
             if all {
                 categories.is_subset(held)
@@ -584,6 +582,13 @@ impl PlayerListener {
                 !categories.is_disjoint(held)
             }
         };
+        if self.pursuit.holds_racer(participant)
+            && matches(&self.progression.as_ref()?.pursuit.as_ref()?.0.categories)
+        {
+            return Some(true);
+        }
+        let event =
+            events.matches_held_mode(participant, self.events.as_deref(), categories, all)?;
         let mut held = vec![];
         if let Some(content) = self
             .progression

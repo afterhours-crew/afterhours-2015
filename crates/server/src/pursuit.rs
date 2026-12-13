@@ -1055,6 +1055,8 @@ pub struct Hosting {
     /// The categories of the plb's Racing context reporters
     /// (`AssetIndex::pursuit_plb_racing`).
     pub racing: std::collections::BTreeSet<u32>,
+    /// Categories published by the pursuit mode itself while its root holds the driver.
+    pub categories: std::collections::BTreeSet<u32>,
     /// The objectives whose completion completes each outlaw thread, in
     /// thread order ([`nfs_content::assets::AssetIndex::pursuit_outlaw_finales`]); the number completed
     /// indexes the free-roam heat cap ([`free_roam_range`]).
@@ -1092,6 +1094,7 @@ impl Hosting {
             },
             hooning,
             racing,
+            categories: index.pursuit_mode_categories()?,
             outlaw_threads: index.pursuit_outlaw_finales()?,
             wire,
             cop_slots,

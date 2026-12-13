@@ -736,6 +736,10 @@ fn installed_prompt_and_plb_road_match_the_content_dump() {
     );
     // The Racing input's two context reporters: authoredevent and
     // spontaneousevent, one category each (police-r8 trace).
+    assert_eq!(
+        index.pursuit_mode_categories().unwrap(),
+        [3018926455, 318947280].into()
+    );
     assert_eq!(index.pursuit_plb_racing().unwrap().len(), 2);
     let road = index.pursuit_plb_road().unwrap();
     assert_eq!(road.speed_limit_override, 70.0);

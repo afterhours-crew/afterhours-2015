@@ -215,15 +215,71 @@ pub(super) fn start_crossing(h: &Harness) -> Input {
 }
 
 fn crossing(h: &Harness, checkpoint: usize, seconds: f64) -> Input {
+    crossing_for(h, h.car, checkpoint, seconds)
+}
+
+fn crossing_for(h: &Harness, car: u16, checkpoint: usize, seconds: f64) -> Input {
     let (key, serializer) = h.content.event().game_mode.checkpoints[checkpoint];
     let (scene, selector) = endpoint(h, key, serializer);
     let t = seconds.to_bits();
     rpc(
-        &[scene, h.car],
+        &[scene, car],
         selector,
         2,
         &[(t >> 32, 32), (t & 0xffff_ffff, 32), (0, 7)],
     )
+}
+
+/// Six reports at the first gate of the installed Amy story sprint must stay
+/// attributable to the six respective drivers in the exported server log.
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn amy_story_sprint_logs_six_distinct_first_gate_crossings() {
+    let mut installed = installed().expect("requires AFTERHOURS_GAME_DIR");
+    let prepared = installed.prepare(&["gameplay/gamemodes/sprint_race_007_nar"]);
+    let world = world(&mut installed, &prepared);
+    let content = Arc::new(prepared.contents().next().unwrap().clone());
+    let (mut h, mut run, mut now, _, _) = drive_to_intro_end(&world, content);
+    let countdown = h.race().sequence.unwrap().1;
+    step(&mut h, vec![], &mut run, &mut now);
+    let completed = h.completed(countdown);
+    step(&mut h, vec![completed], &mut run, &mut now);
+    assert_eq!(h.race().phase, Phase::Racing);
+    let mut grid = vec![(h.participant, h.car)];
+    grid.extend(
+        h.race()
+            .ai
+            .as_ref()
+            .unwrap()
+            .racers
+            .members
+            .iter()
+            .map(|r| (r.ids.participant, r.ids.vehicle)),
+    );
+    assert_eq!(grid.len(), 6);
+    let log = crate::diagnostics::testing::capture(|| {
+        for (i, &(_, car)) in grid.iter().enumerate() {
+            let at = now + 7_000 + i as u64 * 750;
+            h.run(at, vec![crossing_for(&h, car, 0, at as f64 / 1000.)]);
+        }
+    });
+    let rows: Vec<_> = log
+        .lines()
+        .filter(|l| l.contains("owned event checkpoint passed"))
+        .collect();
+    assert_eq!(rows.len(), 6, "{log}");
+    for (racer, car) in grid {
+        let identity = format!(
+            "event_id={} racer={racer} car={car} goal=",
+            h.race().event_id
+        );
+        let matching: Vec<_> = rows.iter().filter(|l| l.contains(&identity)).collect();
+        assert_eq!(matching.len(), 1, "{identity}");
+        assert!(matching[0].contains(&format!(
+            "participant={} passed=0 next=1 lap=1",
+            h.participant
+        )));
+    }
 }
 
 /// The human participant's game-mode calls in a delivery.

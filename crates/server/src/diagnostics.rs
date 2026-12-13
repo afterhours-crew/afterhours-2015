@@ -230,7 +230,7 @@ pub(crate) mod testing {
             })
             .collect()
     }
-    pub(crate) fn capture(f: impl FnOnce()) -> String {
+    pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> String {
         share_callsite_interest();
         let buffer = Buffer::default();
         let writer = buffer.clone();

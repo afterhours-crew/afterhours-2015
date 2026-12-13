@@ -173,6 +173,11 @@ impl Commands {
         ))
     }
 
+    /// The active route command to correlate a crossing or withdrawal with AI telemetry.
+    pub fn waypoint_goal(&self, participant: u16) -> Option<u16> {
+        self.routes.get(&participant).map(|r| r.goal)
+    }
+
     pub fn pacing(&self) -> Option<u16> {
         self.pacing
     }

@@ -989,6 +989,24 @@ impl AssetIndex {
         })
     }
 
+    /// Categories of the pursuit's own EventDetails, used by free-roam admission rules.
+    pub fn pursuit_mode_categories(&mut self) -> Result<std::collections::BTreeSet<u32>, Error> {
+        use crate::graph::{Graph, Site};
+        let mut graph = Graph::new(&mut self.assets);
+        let mut matches = Vec::new();
+        for node in graph.read(Site::root(COPS_LOGIC))? {
+            if node.object.class == "EventDetailsEntityData"
+                && graph.target_field(&node.site, "Id")? == ("gameplay/gamemodes/pursuit".into(), 0)
+            {
+                matches.push(node.site);
+            }
+        }
+        let [details] = matches.as_slice() else {
+            return Err(bad("pursuit event details"));
+        };
+        crate::events::intro::results::categories(&mut graph, details)
+    }
+
     /// The categories the illegalactivityplb's Racing input tests: the
     /// `CategoryHash` of every category of its ParticipantContextReporters
     /// (EBX: Or #23 over #25 `authoredevent` and #24 `spontaneousevent`

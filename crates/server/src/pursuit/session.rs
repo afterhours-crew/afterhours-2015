@@ -697,6 +697,11 @@ impl Session {
     pub fn pursuit(&self) -> &Pursuit {
         self.host.pursuit()
     }
+    /// The root releases the racer in the end row, before the client acknowledges deletion.
+    pub fn holds_racer(&self) -> bool {
+        !self.ending_sent && !self.mode_deleted
+    }
+
     /// The mode is deleted: the session has nothing more to send.
     pub fn finished(&self) -> bool {
         self.mode_deleted

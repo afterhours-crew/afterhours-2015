@@ -686,6 +686,20 @@ impl PlayerListener {
                     .collect();
                 for participant in expired {
                     let progress = race.progress.as_mut().ok_or(replication::Error::Shape)?;
+                    let last = progress
+                        .participant(participant)
+                        .ok_or(replication::Error::Shape)?;
+                    let (next_gate, lap, crossings) = (last.next, last.lap, last.passed);
+                    let last_gate = crossings.checked_sub(1).map(|count| {
+                        usize::from(count) % content.event().game_mode.checkpoints.len()
+                    });
+                    let last_crossing_seconds = progress
+                        .crossing_seconds(participant)
+                        .filter(|_| crossings > 0);
+                    let goal = race
+                        .route
+                        .as_ref()
+                        .and_then(|r| r.waypoint_goal(participant));
                     if !progress.withdraw(participant) {
                         return Err(replication::Error::Shape);
                     }
@@ -738,6 +752,20 @@ impl PlayerListener {
                         .iter()
                         .position(|m| m.ids.participant == participant)
                         .ok_or(replication::Error::Shape)?;
+                    out.rival_timeouts.push(diagnostics::RivalTimedOut {
+                        event_id: race.event_id,
+                        participant: human,
+                        racer: participant,
+                        car: grid.racers.members[index].ids.vehicle,
+                        goal,
+                        next_gate,
+                        lap,
+                        crossings,
+                        last_gate,
+                        last_crossing_seconds,
+                        deadline: grid.deadlines[&participant],
+                        host_seconds: now,
+                    });
                     self.event_ai_adopt(players, &mut grid.racers, index, out)?;
                     grid.participants.retain(|&p| p != participant);
                     grid.deadlines.remove(&participant);

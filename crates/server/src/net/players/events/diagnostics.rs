@@ -7,6 +7,51 @@ use super::{Exit, Phase, Race};
 use nfs_diagnostics::Diagnostic;
 use serde::Serialize;
 
+pub(super) struct Checkpoint {
+    pub participant: u16,
+    pub event_id: u32,
+    pub racer: u16,
+    pub car: u16,
+    pub goal: Option<u16>,
+    pub passed: u32,
+    pub next: usize,
+    pub lap: u8,
+    pub seconds: f32,
+    pub deadline: f64,
+}
+
+impl Checkpoint {
+    pub fn emit(&self) {
+        // Keep the historical fields in order for existing support-bundle readers.
+        tracing::info!(
+            target: "nfs_server::net::players::events",
+            participant = self.participant, passed = self.passed, next = self.next,
+            lap = self.lap, seconds = self.seconds, event_id = self.event_id, racer = self.racer,
+            car = self.car, goal = self.goal, deadline = self.deadline,
+            "owned event checkpoint passed"
+        );
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct RivalTimedOut {
+    pub event_id: u32,
+    pub participant: u16,
+    pub racer: u16,
+    pub car: u16,
+    pub goal: Option<u16>,
+    pub next_gate: usize,
+    pub lap: u8,
+    pub crossings: u16,
+    pub last_gate: Option<usize>,
+    pub last_crossing_seconds: Option<f32>,
+    pub deadline: f64,
+    pub host_seconds: f64,
+}
+impl Diagnostic for RivalTimedOut {
+    const NAME: &'static str = "race.rival_checkpoint_timeout";
+}
+
 #[derive(Serialize)]
 pub(super) struct Finished {
     pub participant: u16,

@@ -380,6 +380,17 @@ pub(crate) fn event() -> Event {
             l
         })
         .collect();
+    let restart = game_mode_logics
+        .iter_mut()
+        .find(|logic| logic.blueprint == request::RESTART)
+        .unwrap();
+    restart.fields.push(field(
+        Kind::BoolProperty,
+        "SyncedBoolEntityData",
+        request::RESTART,
+        1,
+        None,
+    ));
     game_mode_logics[8].occurrence = 1;
     let mut driving = logic(
         request::DRIVING_STYLE,
@@ -973,7 +984,7 @@ pub(crate) fn scripted_ai_content_with(
     })
 }
 
-fn ai_content_with(
+pub(crate) fn ai_content_with(
     ai: crate::event_ai::Content,
     edit: impl FnOnce(&mut nfs_content::events::Event),
 ) -> Content {

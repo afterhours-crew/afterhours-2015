@@ -284,16 +284,8 @@ pub(super) fn map_travel(
     destination: nfs_content::events::restart::Destination,
     out: &mut Out,
 ) -> Result<(), replication::Error> {
-    if !state.map_travel_allowed(participant)
+    if !listener.map_travel_allowed(state, participants, &listener.pursuit, participant)
         || state.restarts.len() >= MAX_ENTRIES
-        || listener.activity_runs.running(participant).is_some()
-        || !matches!(
-            participants.stage(participant),
-            Some(
-                nfs_world::participants::Stage::FreeRoam
-                    | nfs_world::participants::Stage::ReturnPrompted
-            )
-        )
         || !players.owns_participant(HOST_SELECTOR as u8, listener.persona, participant)
         || listener.world_cars.get(&car) != Some(&(participant, true))
         || !matches!(catalog.destination_sequence(), Ok(Some(_)))

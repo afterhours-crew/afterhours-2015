@@ -54,6 +54,13 @@ fn start(
     .unwrap()
 }
 
+impl Session {
+    /// A real held root for testing admission in another gameplay system.
+    pub(crate) fn held_for_test(racer: u16) -> Self {
+        start(racer, racer + 1, range(1, 5), &[], None).0
+    }
+}
+
 /// Drive the session in 100 ms frames from creation with the inputs at
 /// their arrival times; every input must be taken. Returns the carriers
 /// with their times and the frames' results and withdrawals.

@@ -9,6 +9,10 @@ pub(super) fn harness() -> Harness {
     harness_with(fixture::ai_content)
 }
 
+pub(super) fn restartable_harness() -> Harness {
+    harness_with(|ai| fixture::ai_content_with(ai, super::restart::restartable))
+}
+
 fn harness_with(content: fn(crate::event_ai::Content) -> event_logic::Content) -> Harness {
     let (ai, mut world, mut registry) = rivals::event_fixture_with(HOST_SELECTOR as u8);
     let (rivals, _, _, messages) = rivals::fixture(HOST_SELECTOR as u8);
@@ -1160,16 +1164,54 @@ fn opponent_dnf_uses_its_own_refreshed_deadline_without_a_finish_or_award() {
     let deadline = h.race().ai.as_ref().unwrap().deadlines[&members[1].ids.participant];
     let due = (deadline * 1000.).ceil() as u64;
     // Only the human and the first opponent refresh their racing deadlines.
-    h.run(
-        10_000,
-        vec![
-            h.checkpoint(6, 10.),
-            checkpoint(&h, members[0].ids.vehicle, 6, 10.),
-        ],
-    );
+    let checkpoints = crate::diagnostics::testing::capture(|| {
+        h.run(
+            10_000,
+            vec![
+                h.checkpoint(6, 10.),
+                checkpoint(&h, members[0].ids.vehicle, 6, 10.),
+            ],
+        );
+    });
+    let rows: Vec<_> = checkpoints
+        .lines()
+        .filter(|l| l.contains("owned event checkpoint passed"))
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for ((racer, car), row) in [
+        (h.participant, h.car),
+        (members[0].ids.participant, members[0].ids.vehicle),
+    ]
+    .into_iter()
+    .zip(rows)
+    {
+        assert!(
+            row.contains(&format!("participant={} passed=0 ", h.participant)),
+            "{row}"
+        );
+        assert!(
+            row.contains(&format!(
+                "event_id={} racer={racer} car={car} goal=",
+                h.race().event_id
+            )),
+            "{row}"
+        );
+        assert!(row.contains("deadline="), "{row}");
+    }
     h.run(due - 1, vec![]);
     assert_eq!(h.race().ai.as_ref().unwrap().racers.members.len(), 2);
-    let expired = h.run(due, vec![]);
+    let mut expired = None;
+    let log = crate::diagnostics::testing::capture(|| expired = Some(h.run(due, vec![])));
+    let expired = expired.unwrap();
+    let timeout = crate::diagnostics::testing::records(&log, "race.rival_checkpoint_timeout");
+    assert_eq!(timeout.len(), 1);
+    let fields = &timeout[0]["fields"];
+    assert_eq!(fields["racer"], members[1].ids.participant);
+    assert_eq!(fields["participant"], h.participant);
+    assert_eq!(fields["car"], members[1].ids.vehicle);
+    assert_eq!(fields["crossings"], 0);
+    assert_eq!(fields["last_crossing_seconds"], serde_json::Value::Null);
+    assert_eq!(fields["deadline"], deadline);
     assert_eq!(h.race().phase, Phase::Racing);
     let grid = h.race().ai.as_ref().unwrap();
     assert_eq!(grid.racers.members.len(), 1);

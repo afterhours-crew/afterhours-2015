@@ -384,6 +384,12 @@ impl Lane {
             .as_ref()
             .is_some_and(|(_, _, pursued)| *pursued == participant)
     }
+    pub(super) fn holds_racer(&self, participant: u16) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|(session, _, racer)| *racer == participant && session.holds_racer())
+    }
+
     /// The cops whose participants a live pursuit keeps
     /// (`Population::hold_cops`): an S6 despawn takes such a cop's car and
     /// actor but leaves its participant until it is no longer held. They
@@ -1679,19 +1685,23 @@ impl PlayerListener {
         Ok(out)
     }
 
+    /// False if queue pressure deferred this tick, leaving the previous ownership in place.
     pub(in crate::net) fn advance_pursuit(
         &mut self,
         now_ms: u64,
-    ) -> Result<(), replication::Error> {
+    ) -> Result<bool, replication::Error> {
         let Some(hosting) = self.pursuit_hosting() else {
-            return Ok(());
+            return Ok(true);
         };
         let seconds = |ms: u64| ms as f64 / 1000.;
         let now = seconds(now_ms);
         // A scheduled escape REP is owed whatever the lane does next.
         self.release_escape_reps(now);
-        if self.pursuit.failed || self.outbound.sections.len() >= MAX_PENDING {
-            return Ok(());
+        if self.pursuit.failed {
+            return Ok(true);
+        }
+        if self.outbound.sections.len() >= MAX_PENDING {
+            return Ok(false);
         }
         let mut lane = self.pursuit.clone();
         let inputs = std::mem::take(&mut lane.inputs);
@@ -3158,12 +3168,37 @@ impl PlayerListener {
             .filter(|id| !released.contains(id))
             .collect();
         lane.record_deleted(&own);
+        // Reconcile against the live logic instances, including a Restart
+        // created after the pursuit started and an Alive recreated on arrival.
+        let event = changed_event.as_ref().unwrap_or(&self.event_state);
+        for &p in &participants {
+            let pursued = lane.holds_racer(p);
+            if let Some(ghost) = event.restart_logic(p) {
+                out.records.extend(super::synced_bools::update_choice(
+                    &mut players,
+                    ghost,
+                    pursued,
+                )?);
+            }
+            if let Some(ghost) = self
+                .logic
+                .as_ref()
+                .and_then(|logic| logic.map_travel_logic(self.logic_ghosts.get(&p)?))
+            {
+                let allowed = self.map_travel_allowed(event, &self.participants, &lane, p);
+                out.records.extend(super::synced_bools::update_choice(
+                    &mut players,
+                    ghost,
+                    allowed,
+                )?);
+            }
+        }
         // The pass is taken whole or not at all: without room for the course
         // calls nothing is committed, and the next pass finds the same change.
         if course_calls.len()
             > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
         {
-            return Ok(());
+            return Ok(false);
         }
         if out.records.is_empty() && out.calls.is_empty() && out.deleted.is_empty() {
             log_spotter_cleared(spotter_cleared);
@@ -3171,7 +3206,7 @@ impl PlayerListener {
             self.pursuit = lane;
             self.queue_course_calls(course_calls);
             self.report_pursuit(finished);
-            return Ok(());
+            return Ok(true);
         }
         let entries = match bust_split {
             Some((records, calls, deleted)) => {
@@ -3201,10 +3236,17 @@ impl PlayerListener {
             )?),
         };
         if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(event) = changed_event {
             self.event_state = event;
+        }
+        if let Some((_, _, participant)) = &lane.session
+            && lane.holds_racer(*participant)
+            && !self.pursuit.holds_racer(*participant)
+        {
+            self.selected_destinations.discard_street(*participant);
+            self.event_state.discard_relocation_choices(*participant);
         }
         self.players = players;
         log_spotter_cleared(spotter_cleared);
@@ -3213,7 +3255,7 @@ impl PlayerListener {
         self.queue_course_calls(course_calls);
         self.queue_entries(entries);
         self.report_pursuit(finished);
-        Ok(())
+        Ok(true)
     }
 
     /// Queue a race course's roadblock state calls (reservations at the
