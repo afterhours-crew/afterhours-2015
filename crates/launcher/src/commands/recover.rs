@@ -73,6 +73,7 @@ mod tests {
 
     fn context(data: &std::path::Path) -> Context {
         Context {
+            build: crate::contract::Build::LAUNCHER,
             bundled_server: None,
             data_dir: data.to_path_buf(),
             json: true,

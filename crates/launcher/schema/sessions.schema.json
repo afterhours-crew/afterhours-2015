@@ -203,6 +203,12 @@
           ],
           "description": "From `request.json`; `null` when it is missing or unreadable."
         },
+        "build": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "crash_dumps": {
           "description": "Game crash dumps written between the session's request and its\nlast status (or now, while it runs) plus two minutes. `null` when\nthe crash dump folder is unknown or the session has no start time.",
           "items": {
@@ -238,11 +244,30 @@
           "description": "More files exist than are listed.",
           "type": "boolean"
         },
+        "game_exit_code": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "id": {
           "description": "Session ID: 32 lowercase hexadecimal characters.",
           "type": "string"
         },
+        "launcher_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile_name": {
           "type": [
             "string",
             "null"
@@ -265,6 +290,12 @@
             }
           ],
           "description": "Summary of `server.stderr.log`; `null` when there is none or it\nwas not scanned (see `warnings`)."
+        },
+        "server_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "started_utc": {
           "description": "When the session was requested (the modification time of\n`request.json`), UTC.",

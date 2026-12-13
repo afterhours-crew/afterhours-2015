@@ -186,7 +186,20 @@ fn start_session(
     let data = report.data_directory.clone();
     std::fs::create_dir_all(&data)?;
     let id = new_session_id();
-    let run = paths::session_dir(&data, &id);
+    let build = if context.bundled_server.is_some()
+        && args.game.server.is_none()
+        && context.build.release != "development"
+        && paths::build_folder(context.build.release)
+    {
+        context.build.release.to_owned()
+    } else {
+        format!("dev-{}", &report.server_sha256[..12])
+    };
+    let stamp = crate::clock::now_iso().replace(['-', ':'], "");
+    let run = data
+        .join("artifacts/launcher")
+        .join(build)
+        .join(format!("{stamp}-{id}"));
     let (request_path, run, settings, pruned) = {
         // Hold the lock only while creating the session directory; the
         // supervisor takes it for the session itself.
@@ -206,6 +219,19 @@ fn start_session(
             server_sha256: report.server_sha256.clone(),
             bundled_server: context.bundled_server.is_some() && args.game.server.is_none(),
             player_name: args.player_name.clone(),
+            account_id: args.account_id.clone(),
+            initialize_account: args.initialize_account,
+            controller_pid: Some(std::process::id()),
+            launcher_version: std::env::var("AFTERHOURS_LAUNCHER_VERSION")
+                .ok()
+                .filter(|s| {
+                    s.len() <= 32
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+                }),
+            profile_name: std::env::var("AFTERHOURS_LAUNCHER_PROFILE")
+                .ok()
+                .filter(|s| s.chars().count() <= 32),
             record_protocol: args.record_protocol,
             events: args.events,
             api: args.api,
@@ -356,6 +382,7 @@ pub fn supervise(request_path: &Path, build: Build) -> Result<()> {
         Some(hub) => {
             let control = Arc::new(
                 crate::api::LiveControl::new(data.clone(), build)
+                    .for_account(request.account_id.clone())
                     .playing_elsewhere(request.remote.is_some()),
             );
             let bind = std::net::SocketAddrV4::new(
@@ -588,6 +615,11 @@ mod tests {
             server_sha256: "e".repeat(64),
             bundled_server: false,
             player_name: "Driver".into(),
+            account_id: None,
+            initialize_account: false,
+            controller_pid: None,
+            profile_name: None,
+            launcher_version: None,
             record_protocol: false,
             events: true,
             api: false,

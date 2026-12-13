@@ -206,6 +206,18 @@ pub fn restart_documents(
     )])
 }
 
+/// Parse the opaque storage identifier supplied by a local launcher.
+pub fn storage_id(text: &str) -> Option<[u8; 16]> {
+    if text.len() != 32 || !text.is_ascii() {
+        return None;
+    }
+    let mut id = [0; 16];
+    for (i, byte) in id.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(id)
+}
+
 impl Prepared {
     /// Construct and validate all state in memory before touching the filesystem.
     /// Positive persona/account IDs use distinct local domains. Item IDs are

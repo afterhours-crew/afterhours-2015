@@ -45,11 +45,17 @@ pub fn prune(data: &Path, keep: usize, new: &str) -> Pruned {
         if id == new || current.as_deref() == Some(id.as_str()) {
             continue;
         }
-        if let Err(error) = remove_folder(&launcher.join(&id)) {
+        if let Err(error) = remove_folder(&candidate.path) {
             pruned
                 .warnings
                 .push(format!("Session {id} could not be removed: {error}"));
             continue;
+        }
+        if let Some(parent) = candidate.path.parent()
+            && parent.parent() == Some(artifacts.join("launcher").as_path())
+        {
+            // Succeeds only when retention removed the last run for this build.
+            let _ = std::fs::remove_dir(parent);
         }
         if let Err(error) = remove_folder(&artifacts.join("runs").join(&id)) {
             pruned.warnings.push(format!(

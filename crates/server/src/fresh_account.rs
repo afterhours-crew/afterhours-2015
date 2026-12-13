@@ -38,6 +38,7 @@ enum Progression {
     PostIntro,
 }
 struct Args {
+    account_id: Option<nfs_storage::AccountId>,
     name: String,
     directory: PathBuf,
     policy: PathBuf,
@@ -53,6 +54,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let (mut game_dir, mut cache) = (None, None);
     let (mut progression, mut progression_content) = (None, None);
     let mut tester_resources = None;
+    let mut account_id = None;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or("missing option value")?;
         match flag.to_str() {
@@ -62,6 +64,15 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
                     Some("tester") => true,
                     _ => return Err("--starting-resources takes standard or tester".into()),
                 });
+            }
+            Some("--account-id") if account_id.is_none() => {
+                let text = value.to_str().ok_or("Invalid account ID")?;
+                let bytes: [u8; 16] =
+                    nfs_services::fresh_account::storage_id(text).ok_or("Invalid account ID")?;
+                account_id = Some(
+                    nfs_storage::AccountId::from_owned_config(bytes)
+                        .map_err(|_| "Invalid account ID")?,
+                );
             }
             Some("--name") if name.is_none() => {
                 name = Some(value.into_string().map_err(|_| "name must be UTF-8")?)
@@ -114,6 +125,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
         );
     }
     Ok(Args {
+        account_id,
         name: name.ok_or("--name is required")?,
         directory: directory.ok_or("--state-directory is required")?,
         policy: policy.ok_or("--account-policy is required")?,
@@ -174,9 +186,13 @@ fn run(
         }
     };
     let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
+    let mut seed = fresh::<SEED_BYTES>(&mut OsSeeds)?;
+    if let Some(id) = args.account_id {
+        seed[..16].copy_from_slice(&id.bytes());
+    }
     let mut prepared = Prepared::new(
         &args.name,
-        fresh::<SEED_BYTES>(&mut OsSeeds)?,
+        seed,
         nfs_storage::Timestamp(now),
         &policy,
         items,
@@ -381,6 +397,7 @@ mod tests {
         )
         .unwrap();
         let args = Args {
+            account_id: None,
             name: "Synthetic Driver".into(),
             directory: dir.join("account"),
             policy: policy.clone(),
@@ -406,6 +423,7 @@ mod tests {
         // A post-intro account from the same installation stores the intro
         // objectives completed, read back through the generated catalogs.
         let args = Args {
+            account_id: None,
             name: "Synthetic Driver".into(),
             directory: dir.join("post-intro"),
             policy,

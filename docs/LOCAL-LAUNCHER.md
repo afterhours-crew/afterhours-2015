@@ -359,22 +359,19 @@ pruning or diagnostic upload is performed.
 
 ### Manage a local career
 
-In the graphical launcher open **Profile → Games**. For a local NFS driver,
-**Open save folder** opens the account directory. Stop the local session before
-copying or deleting a career. The same operations are available on the command line.
+In **Profile → Games**, choose Need for Speed under the current player. **Open save folder** reveals its database. **Save a copy** creates a dated folder containing the selected database and an account record. **Restore a copy** accepts that folder, including copies made with 0.6.3. **Reset progress** returns the same driver to the beginning of the prologue. Both replacements show the player and game, save a recovery copy under `backups/careers`, and refresh the profile.
+
+The desktop launcher assigns the local career. It passes `--account-id` on setup and launch, and `--initialize-account` only when provisioning a new assignment. An ordinary launch refuses a missing career. For an offline read use `profile --assigned-account <id>`. A managed live host scopes profile and story reads to its assigned ID. Its authenticated `POST /v1/play/<id>` and the local `play --account-id <id>` verify the same assignment before starting the game.
+
+`profile --assigned-account <id> --json` reports `save.generation`. Use the generation displayed when confirming a replacement.
 
 ```sh
-Afterhours save-data --account-id <active-id> --copy-to <existing-folder>
-Afterhours save-data --account-id <active-id> --delete
+Afterhours save-data --account-id <id> --copy-to <existing-folder>
+Afterhours save-data --account-id <id> --restore-from <copy-folder> --expected-generation <generation>
+Afterhours save-data --account-id <id> --reset --expected-generation <generation>
 ```
 
-A copy gets a new directory containing its own account pointer and standalone
-SQLite database. Pass that directory to `--data-dir` to open the copy.
-Deletion checks the selected account and the writer and session locks. When several
-drivers share a folder the first remaining account ID in lexical order becomes active.
-After the final career is deleted, the next setup creates a fresh driver. Earlier
-copies remain available. Remote clients can view their driver's details and manage
-files on the PC that holds the save.
+The server owns the game-specific transaction, including exclusive writer access, checking the displayed generation, and backing up the current career. The graphical launcher can stop its own private idle host for maintenance. Connected players, a pending game start and shared hosts prevent an automatic stop. A fresh request can be made once the conflict is resolved. An explicit restore or reset affects only the assigned career. The standalone `save-data --delete` command still checks its legacy selection and clears it on deletion.
 
 ## What changes on the machine
 
@@ -404,7 +401,7 @@ unsafe code.
 
 ## Diagnostics and troubleshooting
 
-Each session gets a unique `artifacts/launcher/<session-id>/` containing
+Each new session gets a unique `artifacts/launcher/<server-build>/<UTC-timestamp>-<session-id>/` containing
 `request.json`, `status.json` and bounded stdout/stderr logs. Default server
 recordings contain route metadata and lengths, not request payloads. Each log
 file holds at most 4 MiB. When one fills up, its oldest part is removed: it
@@ -422,9 +419,11 @@ record. It excludes preparation children and works with compatibility filenames
 and bundled server roles. A receipt failure stops startup before game launch.
 The receipt is historical provenance; its PID does not prove a process is still
 alive, and server readiness does not establish playable-game acceptance.
+Historical flat session folders remain readable and can be opened by ID. Managed runs record the supplied launcher version and profile name alongside the server digest. A game exit receipt identifies the supervised process and its outcome. Server shutdown alone leaves the game outcome unknown. The graphical launcher can export a single run, including retained stderr rotations. Windows crash details require a matching Application Error event. Memory dumps are opt-in per export.
+
 These bounds are per run. When a session starts, only the newest 20 sessions
 are kept (as many as `sessions` lists by default): older ones lose their
-`artifacts/launcher/<session-id>/` folder and their `artifacts/runs/<session-id>/`
+session folder and their `artifacts/runs/<session-id>/`
 recording. The new session and the one `current-session.json` names are always
 kept, links are never followed, and saves, the account and settings are never
 touched. A folder that cannot be removed is reported and tried again at the next

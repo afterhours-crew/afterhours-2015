@@ -88,7 +88,7 @@ impl StdChild {
         let pumps = vec![
             pump(
                 stdout,
-                stdout_log,
+                (stdout_log, None),
                 spec.stdout_keeps,
                 Arc::clone(&shared),
                 spec.capture_first_line,
@@ -97,7 +97,14 @@ impl StdChild {
             ),
             pump(
                 stderr,
-                stderr_log,
+                (
+                    stderr_log,
+                    (spec
+                        .stderr_log
+                        .file_name()
+                        .is_some_and(|n| n == "server.stderr.log"))
+                    .then(|| spec.stderr_log.with_extension("segments")),
+                ),
                 Keep::End,
                 Arc::clone(&shared),
                 false,
@@ -148,7 +155,11 @@ struct Trimmed {
 /// [`RETAINED_LOG_BYTES`], from the first line start among them when one is
 /// near, behind one line saying how many bytes of output have been removed
 /// in all. Returns the new length.
-fn trim_to_newest(log: &mut std::fs::File, trimmed: &mut Trimmed) -> std::io::Result<usize> {
+fn trim_to_newest(
+    log: &mut std::fs::File,
+    trimmed: &mut Trimmed,
+    segment: Option<(&std::path::Path, u64)>,
+) -> std::io::Result<usize> {
     log.flush()?;
     let len = log.seek(SeekFrom::End(0))?;
     let start = len.saturating_sub(RETAINED_LOG_BYTES as u64);
@@ -164,6 +175,22 @@ fn trim_to_newest(log: &mut std::fs::File, trimmed: &mut Trimmed) -> std::io::Re
         .map_or(0, |at| at + 1);
     // The previous notice sits at the top and is removed with the rest.
     let dropped = start + cut as u64;
+    if let Some((dir, sequence)) = segment {
+        std::fs::create_dir_all(dir)?;
+        if !dir.symlink_metadata()?.is_dir() {
+            return Err(std::io::Error::other("Invalid segment folder"));
+        }
+        let path = |n| dir.join(format!("server.stderr.{n:06}.log"));
+        let mut output = std::fs::File::create_new(path(sequence))?;
+        log.seek(SeekFrom::Start(trimmed.notice))?;
+        std::io::copy(
+            &mut Read::by_ref(log).take(dropped.saturating_sub(trimmed.notice)),
+            &mut output,
+        )?;
+        if sequence > 8 {
+            std::fs::remove_file(path(sequence - 8))?;
+        }
+    }
     trimmed.removed += dropped.saturating_sub(trimmed.notice);
     let notice = format!(
         "[nfs-afterhours: {} earlier bytes removed to keep this log within {} MiB]\n",
@@ -181,7 +208,7 @@ fn trim_to_newest(log: &mut std::fs::File, trimmed: &mut Trimmed) -> std::io::Re
 
 fn pump(
     mut reader: impl Read + Send + 'static,
-    mut log: std::fs::File,
+    output: (std::fs::File, Option<std::path::PathBuf>),
     keep: Keep,
     shared: Arc<Mutex<Shared>>,
     capture_first: bool,
@@ -189,6 +216,8 @@ fn pump(
     queue_diagnostics: bool,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
+        let (mut log, segments) = output;
+        let mut sequence = 0u64;
         let mut buffer = [0u8; 4096];
         let mut kept = 0usize;
         let mut trimmed = Trimmed::default();
@@ -247,7 +276,12 @@ fn pump(
                 continue;
             }
             if keep == Keep::End && kept + count > MAX_LOG_BYTES {
-                match trim_to_newest(&mut log, &mut trimmed) {
+                sequence += 1;
+                match trim_to_newest(
+                    &mut log,
+                    &mut trimmed,
+                    segments.as_deref().map(|dir| (dir, sequence)),
+                ) {
                     Ok(len) => kept = len,
                     Err(e) => {
                         s.fault = Some(format!("Could not trim child log: {e}"));
@@ -414,7 +448,7 @@ mod tests {
         // 5 MiB of lines, then a trim.
         let first = 5 * 1024 * 1024 / 13;
         log.write_all(&numbered(0, first)).unwrap();
-        let len = trim_to_newest(&mut log, &mut trimmed).unwrap();
+        let len = trim_to_newest(&mut log, &mut trimmed, None).unwrap();
         assert_eq!(len as u64, std::fs::metadata(&path).unwrap().len());
         assert!(len <= RETAINED_LOG_BYTES + 128);
         let text = std::fs::read_to_string(&path).unwrap();
@@ -426,7 +460,7 @@ mod tests {
         )));
         // More output and a second trim: still one notice, with the total.
         log.write_all(&numbered(first, 100_000)).unwrap();
-        trim_to_newest(&mut log, &mut trimmed).unwrap();
+        trim_to_newest(&mut log, &mut trimmed, None).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let kept_from = assert_newest_lines(&text, first + 100_000 - 1);
         assert_eq!(trimmed.removed, kept_from as u64 * 13);

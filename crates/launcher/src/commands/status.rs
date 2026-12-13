@@ -41,8 +41,8 @@ pub(crate) fn stop_report(data: &Path) -> Result<StopReport> {
 }
 
 /// Ask the live `serve` supervisor to start the game; the `play` record.
-pub(crate) fn play_report(data: &Path) -> Result<PlayReport> {
-    let requested = session::request_play(data, || {
+pub(crate) fn play_report(data: &Path, account: Option<&str>) -> Result<PlayReport> {
+    let requested = session::request_play(data, account, || {
         // As `start` checks before launching: no second game or EA app. The
         // session's own server carries a Debug compatibility name.
         let running = platform::native().running_processes(platform::PLAY_CONFLICTS)?;
@@ -93,8 +93,8 @@ pub fn stop(context: &Context) -> Result<()> {
 }
 
 /// `play`: ask the live `serve` supervisor to start the game in its session.
-pub fn play(context: &Context) -> Result<()> {
-    context.emit(&play_report(&context.data_dir)?, || {
+pub fn play(context: &Context, account: Option<&str>) -> Result<()> {
+    context.emit(&play_report(&context.data_dir, account)?, || {
         "Requested the game. Follow it with `nfs-afterhours status`; the server keeps running after the game exits."
             .to_owned()
     })

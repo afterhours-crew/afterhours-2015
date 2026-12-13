@@ -73,6 +73,11 @@
           "const": "save-data",
           "description": "Copy or delete the selected local career with `save-data`.",
           "type": "string"
+        },
+        {
+          "const": "profile-saves",
+          "description": "A caller-bound career with initialization, reset and restore.",
+          "type": "string"
         }
       ]
     }

@@ -31,6 +31,7 @@ use std::path::PathBuf;
 pub struct Context {
     pub data_dir: PathBuf,
     pub json: bool,
+    pub build: Build,
     pub bundled_server: Option<PathBuf>,
 }
 
@@ -48,6 +49,7 @@ impl Context {
         Ok(Self {
             data_dir,
             json: global.json,
+            build: Build::LAUNCHER,
             bundled_server: None,
         })
     }
@@ -100,6 +102,7 @@ fn dispatch(cli: Cli, bundled_server: Option<PathBuf>, build: Build) -> Result<(
     }
     let mut context = Context::from(&cli.global)?;
     context.bundled_server = bundled_server;
+    context.build = build;
     match cli.command {
         Command::Check(args) => launch::check(&context, &args),
         Command::Setup(args) => launch::launch(
@@ -142,7 +145,7 @@ fn dispatch(cli: Cli, bundled_server: Option<PathBuf>, build: Build) -> Result<(
         Command::Relay(args) => relay::relay(&args),
         Command::Status => status::status(&context),
         Command::Stop => status::stop(&context),
-        Command::Play => status::play(&context),
+        Command::Play { account_id } => status::play(&context, account_id.as_deref()),
         Command::Api => status::api(&context),
         Command::Profile(args) => profile::profile(&context, &args),
         Command::Story(args) => story::story(&context, &args),
@@ -153,8 +156,27 @@ fn dispatch(cli: Cli, bundled_server: Option<PathBuf>, build: Build) -> Result<(
         Command::SaveData {
             account_id,
             copy_to,
+            restore_from,
+            reset,
+            expected_generation,
+            idle_owner,
             ..
-        } => save_data::run(&context, &account_id, copy_to.as_deref()),
+        } => {
+            if let Some(pid) = idle_owner {
+                save_data::stop_idle(&context.data_dir, &account_id, pid, expected_generation)?;
+            }
+            if reset || restore_from.is_some() {
+                save_data::replace(
+                    &context,
+                    &account_id,
+                    expected_generation
+                        .ok_or_else(|| Failure::refused("Refresh the displayed save."))?,
+                    restore_from.as_deref(),
+                )
+            } else {
+                save_data::run(&context, &account_id, copy_to.as_deref())
+            }
+        }
         Command::Recover { account_id } => recover::recover(&context, &account_id),
         Command::Supervise { request } => launch::supervise(&request, build),
         Command::Version | Command::Schema { .. } => unreachable!("handled above"),

@@ -238,7 +238,7 @@ pub trait Control: Send + Sync + 'static {
     /// `stop --json`.
     fn stop(&self) -> Result<StopReport>;
     /// `play --json`.
-    fn play(&self) -> Result<PlayReport>;
+    fn play(&self, account: Option<&str>) -> Result<PlayReport>;
     /// `settings --json`.
     fn settings(&self) -> Result<SettingsReport>;
     /// `settings --json` with `--traffic` and `--rivals`, given as checked
@@ -626,7 +626,14 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
         ("GET", "/v1/status") => answer(&mut stream, control.status()),
         ("GET", "/v1/events") => stream_events(&mut stream, shared),
         ("POST", "/v1/stop") => answer(&mut stream, control.stop()),
-        ("POST", "/v1/play") => answer(&mut stream, control.play()),
+        ("POST", path)
+            if path
+                .strip_prefix("/v1/play/")
+                .is_some_and(crate::records::is_id) =>
+        {
+            answer(&mut stream, control.play(path.strip_prefix("/v1/play/")))
+        }
+        ("POST", "/v1/play") => answer(&mut stream, control.play(None)),
         ("GET", "/v1/settings") => answer(&mut stream, control.settings()),
         ("PUT", "/v1/settings") => save_settings(&mut stream, &head, length, control.as_ref()),
         ("GET", "/v1/profile") => answer(&mut stream, control.profile()),
@@ -713,6 +720,7 @@ fn stream_events(stream: &mut TcpStream, shared: &Shared) -> std::io::Result<()>
 pub struct LiveControl {
     data: PathBuf,
     build: crate::contract::Build,
+    assigned_account: Option<String>,
     /// One settings save at a time: each reads, changes and replaces the
     /// file, and the temporary file is named after this process.
     saving: Mutex<()>,
@@ -727,8 +735,14 @@ impl LiveControl {
             data,
             build,
             saving: Mutex::new(()),
+            assigned_account: None,
             remote: false,
         }
+    }
+
+    pub(crate) fn for_account(mut self, account: Option<String>) -> Self {
+        self.assigned_account = account;
+        self
     }
 
     /// For a `start --remote` session: refuse what the server elsewhere keeps.
@@ -757,8 +771,11 @@ impl Control for LiveControl {
     fn stop(&self) -> Result<StopReport> {
         crate::commands::status::stop_report(&self.data)
     }
-    fn play(&self) -> Result<PlayReport> {
-        crate::commands::status::play_report(&self.data)
+    fn play(&self, account: Option<&str>) -> Result<PlayReport> {
+        crate::commands::status::play_report(
+            &self.data,
+            account.or(self.assigned_account.as_deref()),
+        )
     }
     fn settings(&self) -> Result<SettingsReport> {
         self.here()?;
@@ -775,18 +792,38 @@ impl Control for LiveControl {
     }
     fn profile(&self) -> Result<Profile> {
         self.here()?;
-        crate::commands::profile::profile_report(&self.data, &crate::cli::ProfileArgs::default())
+        crate::commands::profile::profile_report(
+            &self.data,
+            &crate::cli::ProfileArgs {
+                assigned_account: self.assigned_account.clone(),
+                ..Default::default()
+            },
+        )
     }
     fn story(&self) -> Result<crate::story::StoryReport> {
         self.here()?;
-        crate::story::report(&self.data, None, None)
+        crate::story::report(&self.data, self.assigned_account.as_deref(), None)
     }
     fn profiles(&self) -> Result<crate::profile::Listing> {
         self.here()?;
-        crate::commands::profile::profile_list_report(&self.data, None)
+        crate::commands::profile::profile_list_scoped(
+            &self.data,
+            None,
+            self.assigned_account.as_deref(),
+        )
     }
     fn profile_of(&self, account_id: &str) -> Result<Profile> {
         self.here()?;
+        if self
+            .assigned_account
+            .as_ref()
+            .is_some_and(|id| id != account_id)
+        {
+            return Err(Failure::refused("This career belongs to another profile."));
+        }
+        if self.assigned_account.is_some() {
+            return self.profile();
+        }
         let args = crate::cli::ProfileArgs {
             account_id: Some(account_id.to_owned()),
             ..Default::default()

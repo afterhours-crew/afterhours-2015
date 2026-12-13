@@ -64,7 +64,7 @@ impl Control for Fake {
             Some("stop".into()),
         ))
     }
-    fn play(&self) -> Result<PlayReport> {
+    fn play(&self, _account: Option<&str>) -> Result<PlayReport> {
         Err(Failure::refused(
             "The game is already running in this session.",
         ))

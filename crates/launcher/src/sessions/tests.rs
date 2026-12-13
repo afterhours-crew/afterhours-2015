@@ -85,6 +85,34 @@ fn an_absent_or_empty_data_directory_lists_nothing() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+// Spec: LCH-HIS-001
+// Spec: LCH-HIS-002
+#[test]
+fn mixed_layouts_preserve_run_identity_and_only_observed_game_exits() {
+    let data = scratch("mixed-history");
+    let old = session(&data, &id('1'), t0());
+    status(&old, &id('1'), State::Finished, t0());
+    let new = session(&data, &id('2'), t0() + Duration::from_secs(5));
+    let build = new.parent().unwrap().join("v0.6.4");
+    std::fs::create_dir(&build).unwrap();
+    let folder = build.join(format!("20261213T010203Z-{}", id('2')));
+    std::fs::rename(new, &folder).unwrap();
+    records::replace_json(
+        &folder.join("game-exit.json"),
+        &serde_json::json!({"pid":31,"code":0xc0000005_u32 as i32}),
+    )
+    .unwrap();
+    let list = listed(&data, &options());
+    assert_eq!(list.sessions.len(), 2);
+    let known = list.sessions.iter().find(|r| r.id == id('2')).unwrap();
+    assert_eq!(known.build.as_deref(), Some("v0.6.4"));
+    assert_eq!(known.game_exit_code, Some(0xc0000005_u32 as i32));
+    assert_eq!(paths::session_dir(&data, &known.id), folder);
+    let legacy = list.sessions.iter().find(|r| r.id == id('1')).unwrap();
+    assert_eq!((legacy.build.as_ref(), legacy.game_exit_code), (None, None));
+    std::fs::remove_dir_all(data).unwrap();
+}
+
 #[test]
 fn sessions_are_newest_first_limited_and_filtered() {
     let data = scratch("sessions-order");

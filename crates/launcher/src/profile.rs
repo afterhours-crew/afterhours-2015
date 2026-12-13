@@ -810,6 +810,10 @@ impl Saves {
     /// Validate the data path and find `artifacts/account`. A data directory
     /// without saves is not an error here; callers decide.
     pub fn open(data: &Path) -> Result<Self> {
+        Self::for_account(data, None)
+    }
+
+    pub fn for_account(data: &Path, assigned: Option<&str>) -> Result<Self> {
         let data = paths::checked_data_path(data, None)?;
         let artifacts = data.join("artifacts");
         let directory = artifacts.join("account");
@@ -823,7 +827,10 @@ impl Saves {
             None
         };
         let pointer = data.join("account.json");
-        let active = if pointer.exists() {
+        let active = if let Some(id) = assigned {
+            parse_account(id)?;
+            Some(id.to_owned())
+        } else if pointer.exists() {
             let record: records::AccountRecord = records::read_json(&pointer)?;
             record.validate()?;
             Some(record.local_account)
@@ -880,8 +887,14 @@ impl Saves {
     /// Every save in the account directory, in account-ID order. A save
     /// that cannot be read is listed with its error.
     pub fn list(&self, content: &Content) -> Result<Listing> {
+        self.list_scoped(content, None)
+    }
+
+    pub(crate) fn list_scoped(&self, content: &Content, assigned: Option<&str>) -> Result<Listing> {
         let mut ids = Vec::new();
-        if let Some((directory, _)) = &self.repository {
+        if let Some(id) = assigned {
+            ids.push(id.to_owned());
+        } else if let Some((directory, _)) = &self.repository {
             for entry in std::fs::read_dir(directory)?.take(MAX_ACCOUNT_ENTRIES) {
                 let name = entry?.file_name();
                 if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".sqlite"))

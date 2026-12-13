@@ -127,7 +127,16 @@ impl Deployment {
             .map_err(crate::authentication_failure)?;
         let auth = nfs_services::authentication::Profile::new(
             config.clone(),
-            identity.clone(),
+            match crate::identity::launcher_name() {
+                Some(name) => nfs_services::authentication::Identity::new(
+                    identity.storage_account(),
+                    identity.persona_id(),
+                    identity.account_id(),
+                    name,
+                )
+                .map_err(crate::authentication_failure)?,
+                None => identity.clone(),
+            },
             tokens,
             endpoints.auxiliary,
         )
