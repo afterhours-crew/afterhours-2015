@@ -541,6 +541,7 @@ pub async fn prepare_world(
             garage_logic: prepared.garage_logic,
             scoring: prepared.scoring,
             events: prepared.events,
+            police_game_mode: prepared.police_game_mode,
             ai,
             map_feed: None,
         },
@@ -644,6 +645,7 @@ struct Prepared {
     garage_logic: Option<Arc<nfs_server::garage_logic::GarageLogic>>,
     scoring: Option<Arc<nfs_server::scoring::Content>>,
     events: Option<Arc<nfs_server::event_logic::catalog::Catalog>>,
+    police_game_mode: Option<Arc<nfs_content::police::EscapeGameMode>>,
     prologue: Option<Arc<nfs_server::prologue::Content>>,
     entitlements: Option<(
         nfs_storage::AccountId,
@@ -868,6 +870,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
     // Free-roam scoring compiles the installed driving participants directly
     // from the installation; without it (or without garage logic) scoring stays off.
     let mut events = None;
+    let mut police_game_mode = None;
     let mut prologue = None;
     let scoring = match (&args.game_dir, garage_logic.is_some()) {
         (Some(game_dir), true) => {
@@ -920,6 +923,22 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 let messages = nfs_server::messages::Content::prepare(&mut index);
                 let tutorials = nfs_server::tutorials::Content::prepare(&mut index);
                 let chapters = nfs_server::chapter_notifications::Content::prepare(&mut index);
+                let escape_gm = match runtime_cache.as_ref() {
+                    Some(cache) => cache.prepare(
+                        "police-escape-game-mode",
+                        b"v1",
+                        |bytes| {
+                            serde_json::from_slice(bytes)
+                                .map_err(|_| nfs_content::Error::Cache("police escape gm JSON"))
+                        },
+                        || {
+                            let gm = nfs_content::police::extract_escape_game_mode(&mut index)?;
+                            serde_json::to_vec(&gm)
+                                .map_err(|_| nfs_content::Error::Cache("police escape gm encode"))
+                        },
+                    ),
+                    None => nfs_content::police::extract_escape_game_mode(&mut index),
+                };
                 tracing::info!(
                     phase = "shared_content",
                     elapsed_ms = stage.elapsed().as_millis(),
@@ -987,7 +1006,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 );
                 Ok::<_, nfs_content::Error>((
                     scoring, road, nitrous, event, story, hides, messages, tutorials, chapters,
-                    keepers,
+                    keepers, escape_gm,
                 ))
             })
             .await
@@ -1004,7 +1023,21 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     tutorials,
                     chapters,
                     keepers,
+                    escape_gm,
                 )) => {
+                    match escape_gm {
+                        Ok(gm) => {
+                            tracing::info!(
+                                fields = gm.layout.fields.len(),
+                                "police EscapeGameMode layout read from the installation"
+                            );
+                            police_game_mode = Some(Arc::new(gm));
+                        }
+                        Err(error) => tracing::warn!(
+                            %error,
+                            "police EscapeGameMode unavailable; pursuit HUD stays off"
+                        ),
+                    }
                     match chapters {
                         Ok(chapters) => {
                             if let Some(current) = progression.take() {
@@ -1263,6 +1296,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
         garage_logic,
         scoring,
         events,
+        police_game_mode,
         prologue,
         entitlements,
         kickback,
@@ -1292,6 +1326,7 @@ async fn run(args: Args) -> Result<(), Failure> {
         garage_logic,
         scoring,
         events,
+        police_game_mode,
         prologue,
         entitlements,
         kickback,
@@ -1410,6 +1445,7 @@ async fn run(args: Args) -> Result<(), Failure> {
         garage_logic,
         scoring,
         events,
+        police_game_mode,
         catalogs,
         entitlements,
         user_settings,

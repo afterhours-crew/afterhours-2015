@@ -354,7 +354,7 @@ fn class_kind(rules: &Rules, class: &str) -> Result<Option<Kind>, Error> {
         .ok_or_else(|| bad(&format!("unsupported event class {class}")))
 }
 /// The reference class a channel class binds, or the channel class a reference names.
-fn channel_class(reference: &str) -> Option<&'static str> {
+pub(crate) fn channel_class(reference: &str) -> Option<&'static str> {
     Some(match reference {
         "LinkedSchematicChannelReferenceEntityData" => "LinkedSchematicChannelEntityData",
         "WaypointListChannelReferenceEntityData" => WAYPOINTS_CHANNEL,
@@ -410,7 +410,7 @@ pub(crate) fn fields(
 /// `spawner`, in declared order: a linked-schematic reference takes the next
 /// unused target with its channel asset; a typed reference takes the next unused
 /// target of its channel class.
-fn bind<S: Source>(
+pub(crate) fn bind<S: Source>(
     graph: &mut Graph<S>,
     references: &[(Site, String)],
     root: &Site,

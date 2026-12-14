@@ -68,6 +68,7 @@ pub struct Config {
     pub scoring: Option<Arc<crate::scoring::Content>>,
     /// The owned race event, compiled from the installation (with scoring).
     pub events: Option<Arc<crate::event_logic::catalog::Catalog>>,
+    pub police_game_mode: Option<Arc<nfs_content::police::EscapeGameMode>>,
     pub user_settings: Option<Arc<crate::user_settings::Store>>,
     pub catalogs: Option<Arc<nfs_services::control_catalogs::Catalog>>,
     pub entitlements: Option<(
@@ -110,6 +111,7 @@ pub struct WorldServe {
     pub garage_logic: Option<Arc<crate::garage_logic::GarageLogic>>,
     pub scoring: Option<Arc<crate::scoring::Content>>,
     pub events: Option<Arc<crate::event_logic::catalog::Catalog>>,
+    pub police_game_mode: Option<Arc<nfs_content::police::EscapeGameMode>>,
     pub ai: crate::ai_settings::Live,
     pub map_feed: Option<crate::map_feed::Board>,
 }
@@ -776,6 +778,7 @@ pub async fn serve(
                 let scoring = config.scoring.clone();
                 let events = config.events.clone();
                 let prologue = config.prologue.clone();
+                let police_game_mode = config.police_game_mode.clone();
                 let catalogs = config.catalogs.clone();
                 let entitlements = config.entitlements.clone();
                 let user_settings = config.user_settings.clone();
@@ -849,6 +852,7 @@ pub async fn serve(
                             garage_logic,
                             scoring,
                             events,
+                            police_game_mode,
                             ai,
                             map_feed,
                         },
@@ -1272,6 +1276,7 @@ pub async fn run_world<I: WorldIo>(
         garage_logic,
         scoring,
         events,
+        police_game_mode,
         mut ai,
         map_feed,
     } = serve;
@@ -1392,7 +1397,8 @@ pub async fn run_world<I: WorldIo>(
         .with_crashes(crashes)
         .with_garage_logic(garage_logic)
         .with_scoring(scoring, io.unix_micros().max(0) as u64)
-        .with_events(events);
+        .with_events(events)
+        .with_police_game_mode(police_game_mode);
     let mut items = items::Exchanges::new(inventory, connection);
     if let Some(content) = &content
         && let Err(error) = listener.initialize_world(content)

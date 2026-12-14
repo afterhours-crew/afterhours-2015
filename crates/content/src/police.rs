@@ -7,9 +7,21 @@
 //! `gameplay/cops/gamemodes/escapegamemodestateprefab`, and `Levels/Genesis01/Cops`).
 //! Runtime pursuit simulation, fine persistence and AI lifecycle belong to
 //! `nfs-world`, `nfs-services` and `nfs-server`.
-use crate::{Error, assets::AssetIndex};
+use crate::{
+    Error,
+    assets::AssetIndex,
+    events::{Binding, Field, Layout},
+    graph::{
+        Graph, Site,
+        scenes::{SceneLookup, embedded_bus, scene_roots},
+    },
+    participant_logic::Rules,
+    world::StartupKind,
+};
 use nfs_frostbite::ebx::{Object, Value};
+use nfs_world::replication::entity::{Kind, creation::Asset};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub const FORMAT: &str = "nfs-police-content";
@@ -22,7 +34,32 @@ pub const MAX_CONTENT_BYTES: u64 = 4 << 20;
 const COPS_LOGIC: &str = "gameplay/cops/copslogic";
 const ESCAPE_GAME_MODE: &str = "gameplay/cops/gamemodes/escapegamemode";
 const ESCAPE_STATE_PREFAB: &str = "gameplay/cops/gamemodes/escapegamemodestateprefab";
+const COOLDOWN_STATE_PREFAB: &str = "gameplay/cops/gamemodes/cooldowngamemodestateprefab";
+const EVADED_STATE_PREFAB: &str = "gameplay/cops/gamemodes/evadedgamemodestateprefab";
+const BUSTED_STATE_PREFAB: &str = "gameplay/cops/gamemodes/bustedgamemodestateprefab";
+const SURRENDERED_STATE_PREFAB: &str = "gameplay/cops/gamemodes/surrenderedgamemodestateprefab";
+const FINAL_STATE_PREFAB: &str = "gameplay/gamemodes/gamemodefinalstateprefab";
 const COPS_SUBLEVEL: &str = "Levels/Genesis01/Cops";
+const MANAGER_SCENE: &str = "levels/genesis01/gameplay";
+const MANAGER_CLASSES: [&str; 3] = [
+    "GameTimeEntityData",
+    "GameModeManagerEntityData",
+    "ParticipantManagerEntityData",
+];
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EscapeGameMode {
+    pub layout: Layout,
+    pub root_bindings: [(u32, usize); 3],
+    pub launcher_scene_key: u32,
+    pub launcher_serializer: usize,
+    pub escape_state: usize,
+    pub cooldown_state: usize,
+    pub evaded_state: usize,
+    pub busted_state: usize,
+    pub surrendered_state: usize,
+    pub final_state: usize,
+}
 
 fn bad(message: &str) -> Error {
     Error::Content(format!("police: {message}"))
@@ -425,6 +462,187 @@ pub fn extract(index: &mut AssetIndex) -> Result<Content, Error> {
     };
     content.validate()?;
     Ok(content)
+}
+
+/// Extract the replicated `EscapeGameMode` blueprint layout, manager bindings,
+/// channel bindings and state serializer indices from an opened installation.
+pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode, Error> {
+    let rules = Rules::from_json(&index.identity.participant_logic.to_json())?;
+    let scene_rules = index.identity.scenes.clone();
+    let startup = index.startup_entries(&scene_rules.level)?;
+    let cops_scene_lower = COPS_SUBLEVEL.to_lowercase();
+    let bundle = startup
+        .iter()
+        .position(|e| {
+            e.kind == StartupKind::SubLevel && e.name.eq_ignore_ascii_case(&cops_scene_lower)
+        })
+        .and_then(|i| u16::try_from(i + 1).ok())
+        .ok_or_else(|| bad("cops sublevel bundle is not loaded"))?;
+    let catalog = index.catalog(&cops_scene_lower)?;
+    let gm_ref = index.reference(&cops_scene_lower, ESCAPE_GAME_MODE)?;
+
+    let mut graph = Graph::new(&mut index.assets);
+    let mut scenes = SceneLookup {
+        roots: scene_roots(&mut graph, &scene_rules.level, &startup)?,
+        rules: &scene_rules,
+        endpoints: BTreeMap::new(),
+        loaded: BTreeSet::new(),
+    };
+    let cops_root = scenes
+        .roots
+        .get(&cops_scene_lower)
+        .ok_or_else(|| bad("cops sublevel root missing"))?
+        .clone();
+    let cops_nodes = graph.read(cops_root)?;
+    let launcher = cops_nodes
+        .iter()
+        .find(|n| n.object.class == "PursuitManagerEntityData")
+        .ok_or_else(|| bad("PursuitManagerEntityData missing in cops scene"))?
+        .site
+        .clone();
+    let (launcher_scene_key, launcher_serializer) = scenes.endpoint(&mut graph, &launcher)?;
+
+    let gm_nodes = graph.read(Site::root(ESCAPE_GAME_MODE))?;
+    let (gm_buses, gm_fields) = crate::events::fields(&gm_nodes, &rules, "GameModeEntityData")?;
+    let gm_root = gm_fields[0].0.clone();
+
+    // Channels linked from the GameMode root bind to the launcher in Cops;
+    // channels internal to sub-prefabs (if any) bind to matching local channels.
+    let root_linked: BTreeSet<Site> = graph
+        .links(&gm_root, rules.root_channels)?
+        .into_iter()
+        .filter(|e| e.port == 0)
+        .map(|e| e.site)
+        .collect();
+    let external_channels: Vec<(Site, String)> = gm_fields
+        .iter()
+        .filter(|(site, class, kind)| {
+            *kind == Kind::RpcReference
+                && crate::events::channel_class(class).is_some()
+                && root_linked.contains(site)
+        })
+        .map(|(site, class, _)| (site.clone(), class.clone()))
+        .collect();
+    let bound_external =
+        crate::events::bind(&mut graph, &external_channels, &gm_root, &launcher, &rules)?;
+    let mut gm_binding = BTreeMap::new();
+    for ((reference, _), target) in external_channels.iter().zip(bound_external) {
+        let (content_key, serializer) = scenes.endpoint(&mut graph, &target)?;
+        gm_binding.insert(
+            reference.clone(),
+            Binding::Scene {
+                content_key,
+                serializer,
+            },
+        );
+    }
+
+    // Bind internal LinkedSchematicChannelReferenceEntityData to matching local
+    // LinkedSchematicChannelEntityData inside EscapeGameMode by ChannelAsset.
+    let mut local_channels: Vec<(usize, (String, usize))> = Vec::new();
+    for (idx, (site, class, kind)) in gm_fields.iter().enumerate() {
+        if *kind == Kind::Rpc
+            && class == "LinkedSchematicChannelEntityData"
+            && let Ok(asset) = graph.target_field(site, "ChannelAsset")
+        {
+            local_channels.push((idx, asset));
+        }
+    }
+    for (site, class, kind) in &gm_fields {
+        if *kind == Kind::RpcReference
+            && class == "LinkedSchematicChannelReferenceEntityData"
+            && !gm_binding.contains_key(site)
+            && let Ok(asset) = graph.target_field(site, "ChannelAsset")
+            && let Some((serializer, _)) = local_channels.iter().find(|(_, a)| *a == asset)
+        {
+            gm_binding.insert(
+                site.clone(),
+                Binding::GameMode {
+                    serializer: *serializer,
+                },
+            );
+        }
+    }
+
+    let manager_root = scenes
+        .roots
+        .get(MANAGER_SCENE)
+        .ok_or_else(|| bad("manager scene missing"))?
+        .clone();
+    let manager_nodes = graph.read(manager_root)?;
+    let mut root_bindings = [(0, 0); 3];
+    let mut game_mode_bus = None;
+    for (slot, class) in MANAGER_CLASSES.iter().enumerate() {
+        let node = manager_nodes
+            .iter()
+            .find(|n| n.object.class == *class)
+            .ok_or_else(|| bad(&format!("manager scene has no {class}")))?;
+        root_bindings[slot] = scenes.endpoint(&mut graph, &node.site)?;
+        if slot == 1 {
+            game_mode_bus = Some(embedded_bus(&manager_nodes, &node.site)?);
+        }
+    }
+
+    let gm_fields_out: Vec<Field> = gm_fields
+        .iter()
+        .map(|(site, class, kind)| {
+            Ok(Field {
+                kind: *kind,
+                class: class.clone(),
+                asset: site.key.0.clone(),
+                object: site.key.1,
+                binding: gm_binding.get(site).copied(),
+                mirrors: None,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
+
+    let find_state = |asset: &str, class: &str| {
+        gm_fields_out
+            .iter()
+            .position(|f| f.asset.eq_ignore_ascii_case(asset) && f.class == class)
+            .ok_or_else(|| bad(&format!("missing state {class} in {asset}")))
+    };
+
+    let escape_state = find_state(ESCAPE_STATE_PREFAB, "EscapeGameModeStateEntityData")?;
+    let cooldown_state = find_state(COOLDOWN_STATE_PREFAB, "CooldownGameModeStateEntityData")?;
+    let evaded_state = find_state(EVADED_STATE_PREFAB, "SimpleGameModeStateEntityData")?;
+    let busted_state = find_state(
+        BUSTED_STATE_PREFAB,
+        "ParticipantSequenceSpawnerGameModeStateEntityData",
+    )?;
+    let surrendered_state = find_state(SURRENDERED_STATE_PREFAB, "SimpleGameModeStateEntityData")?;
+    let final_state = find_state(FINAL_STATE_PREFAB, "SimpleGameModeStateEntityData")?;
+
+    let layout = Layout {
+        blueprint: ESCAPE_GAME_MODE.into(),
+        asset: Asset {
+            bundle,
+            type_id: u16::try_from(gm_ref.class_id)
+                .map_err(|_| bad("escape game mode class ID"))?,
+            local_index: u16::try_from(gm_ref.local_index)
+                .map_err(|_| bad("escape game mode ordinal"))?,
+        },
+        catalog,
+        bus_count: gm_buses,
+        sub_id: game_mode_bus.ok_or_else(|| bad("game mode manager bus"))?,
+        occurrence: 0,
+        fields: gm_fields_out,
+    };
+    layout.profile()?;
+
+    Ok(EscapeGameMode {
+        layout,
+        root_bindings,
+        launcher_scene_key,
+        launcher_serializer,
+        escape_state,
+        cooldown_state,
+        evaded_state,
+        busted_state,
+        surrendered_state,
+        final_state,
+    })
 }
 
 #[cfg(test)]
