@@ -62,6 +62,11 @@ impl Blueprint {
                         | Kind::WaypointList
                         | Kind::RpcGuid
                         | Kind::RpcSet64
+                        | Kind::RpcBoolUpdate
+                        | Kind::RpcChaseUpdate
+                        | Kind::RpcCopFineTracker
+                        | Kind::RpcCopMapUpdate
+                        | Kind::RpcTargetVisibilityUpdate
                 )
             })
         {
@@ -201,6 +206,19 @@ impl Blueprint {
                     Initial::RpcSet64(next_rpc()?),
                     Some(Update::Set64(Some(Set64 { entries: None }))),
                 ),
+                Kind::RpcBoolUpdate => (Initial::RpcBoolUpdate(next_rpc()?), None),
+                Kind::RpcChaseUpdate => (Initial::RpcChaseUpdate(next_rpc()?), None),
+                Kind::RpcCopFineTracker => (
+                    Initial::RpcCopFineTracker {
+                        rpc: next_rpc()?,
+                        snapshot: crate::replication::entity::FineSnapshot::default(),
+                    },
+                    None,
+                ),
+                Kind::RpcCopMapUpdate => (Initial::RpcCopMapUpdate(next_rpc()?), None),
+                Kind::RpcTargetVisibilityUpdate => {
+                    (Initial::RpcTargetVisibilityUpdate(next_rpc()?), None)
+                }
                 _ => return Err(Error::Unsupported),
             };
             initial.push(field);

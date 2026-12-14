@@ -181,10 +181,16 @@ impl State {
                             .unwrap_or_default(),
                     ),
                     Kind::RpcGhostReference => Update::GhostReference(None),
-                    Kind::BoolProperty => Update::BoolProperty(None),
+                    Kind::BoolProperty | Kind::RpcBoolUpdate => Update::BoolProperty(None),
                     Kind::FloatProperty => Update::FloatProperty(None),
                     Kind::I32Property => Update::I32Property(None),
                     Kind::StringProperty => Update::StringProperty(None),
+                    Kind::RpcChaseUpdate => Update::Chase(super::ChaseUpdate::default()),
+                    Kind::RpcCopFineTracker => Update::CopFineTracker(None),
+                    Kind::RpcCopMapUpdate => Update::CopMap(None),
+                    Kind::RpcTargetVisibilityUpdate => {
+                        Update::TargetVisibility(super::TargetVisibilityUpdate::default())
+                    }
                 })
             })
             .collect();
