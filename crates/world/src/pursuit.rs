@@ -17,14 +17,25 @@ const MAX_DT_SECONDS: f32 = 1.0;
 
 /// Default cooldown evasion duration (seconds) when not overridden.
 pub const DEFAULT_COOLDOWN_DURATION: f32 = 15.0;
-/// Default speeding infraction threshold (m/s, ~75 mph).
-pub const DEFAULT_SPEEDING_MPS: f32 = 33.5;
-/// Default excessive speeding threshold (m/s, ~110 mph).
-pub const DEFAULT_EXCESSIVE_SPEEDING_MPS: f32 = 49.0;
+/// Default speeding infraction threshold (m/s, ~173 km/h).
+pub const DEFAULT_SPEEDING_MPS: f32 = 48.0;
+/// Default excessive speeding threshold (m/s, ~220 km/h).
+pub const DEFAULT_EXCESSIVE_SPEEDING_MPS: f32 = 61.0;
 /// Default patrol sight range (meters).
 pub const DEFAULT_SIGHT_RANGE: f32 = 140.0;
 /// Default base periodic fine added each `periodic_fine_time` interval.
 pub const DEFAULT_PERIODIC_BASE_FINE: u32 = 50;
+/// Conversion factor from km/h (used by authored bust speed rules) to m/s.
+pub const KMH_TO_MPS: f32 = 1000.0 / 3600.0;
+/// Speed (m/s, ~9 km/h) at or below which the player counts as pulled over.
+pub const DEFAULT_SURRENDER_STOP_SPEED_MPS: f32 = 2.5;
+/// Seconds the player must stay stopped near a cruiser to complete pull-over.
+pub const DEFAULT_SURRENDER_STOP_HOLD_S: f32 = 2.0;
+/// Maximum seconds allowed to pull over before escalating to resisting arrest.
+pub const DEFAULT_SURRENDER_ALLOWED_TIME_S: f32 = 30.0;
+/// Penalty fine added when escalating from pull-over to resisting arrest if no
+/// authored `IGNORED_SURRENDER` / `RESISTED_ARREST` rule is present.
+pub const DEFAULT_RESISTING_ARREST_FINE: u32 = 500;
 
 /// Authored fine action IDs from `IllegalActivityTrackerEntityData`.
 pub mod actions {
@@ -191,6 +202,8 @@ pub struct Snapshot {
     pub duration_ms: u64,
     pub siren_active: bool,
     pub cop_goal: CopGoal,
+    pub surrender_prompt: bool,
+    pub resisting_arrest: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -231,6 +244,11 @@ pub enum Event {
     },
     EnteredCooldown,
     ReturnedToChase,
+    ResistingArrest {
+        fine: u32,
+        heat: u8,
+        visual_heat: u8,
+    },
     Completed(Outcome),
 }
 
@@ -255,6 +273,11 @@ pub struct Engine {
     /// Last trigger time (ms) per action ID for `FineLimiter::Timer` and
     /// `FineLimiter::OncePerChase`.
     action_history: BTreeMap<u32, u64>,
+    surrender_eligible: bool,
+    surrender_prompt: bool,
+    surrender_elapsed_s: f32,
+    surrender_stop_hold_s: f32,
+    resisting_arrest: bool,
 }
 
 impl Engine {
@@ -272,6 +295,11 @@ impl Engine {
             cooldown_seconds: 0.0,
             periodic_accumulator: 0.0,
             action_history: BTreeMap::new(),
+            surrender_eligible: false,
+            surrender_prompt: false,
+            surrender_elapsed_s: 0.0,
+            surrender_stop_hold_s: 0.0,
+            resisting_arrest: false,
         })
     }
 
@@ -341,6 +369,8 @@ impl Engine {
             },
             siren_active: self.phase == Phase::Chasing,
             cop_goal,
+            surrender_prompt: self.surrender_prompt,
+            resisting_arrest: self.resisting_arrest,
         }
     }
 
@@ -402,16 +432,74 @@ impl Engine {
                 }
                 self.update_heat(prev_heat, &mut events);
 
-                // Check busting progression.
-                let bust_range = if self.bust_progress > 0.0 {
-                    self.config.bust_target_end_min_range
-                } else {
-                    self.config.bust_target_begin_max_range
-                };
-                let busting_cops = count_cops_within(input.player_position, input.cops, bust_range);
-                if busting_cops > 0 && input.player_speed_mps <= self.config.bust_max_target_speed {
-                    let speed_factor =
-                        if input.player_speed_mps <= self.config.bust_min_target_speed {
+                // Pull-over / fine payment at low heat vs resisting-arrest escalation.
+                if self.surrender_eligible {
+                    self.surrender_elapsed_s += dt;
+                    let cop_collision = all_infractions.contains(&actions::COP_SMASH);
+                    let escalated = cop_collision
+                        || self.heat > self.config.surrender_heat_level_threshold
+                        || self.surrender_elapsed_s >= DEFAULT_SURRENDER_ALLOWED_TIME_S;
+                    if escalated {
+                        self.surrender_eligible = false;
+                        self.surrender_prompt = false;
+                        self.surrender_stop_hold_s = 0.0;
+                        self.resisting_arrest = true;
+                        let heat_before = self.heat;
+                        if self.rule(actions::RESISTED_ARREST).is_some() {
+                            self.apply_infraction(actions::RESISTED_ARREST, input.now_ms);
+                        } else if self.rule(actions::IGNORED_SURRENDER).is_some() {
+                            self.apply_infraction(actions::IGNORED_SURRENDER, input.now_ms);
+                        } else {
+                            self.fine = self.fine.saturating_add(DEFAULT_RESISTING_ARREST_FINE);
+                        }
+                        self.update_heat(heat_before, &mut events);
+                        events.push(Event::ResistingArrest {
+                            fine: self.fine,
+                            heat: self.heat,
+                            visual_heat: self.visual_heat(),
+                        });
+                    } else {
+                        self.surrender_prompt = true;
+                        if min_cop_dist.is_some_and(|d| d <= self.config.far_cop_radius)
+                            && input.player_speed_mps <= DEFAULT_SURRENDER_STOP_SPEED_MPS
+                        {
+                            self.surrender_stop_hold_s += dt;
+                            if self.surrender_stop_hold_s >= DEFAULT_SURRENDER_STOP_HOLD_S {
+                                let outcome = Outcome::Surrendered {
+                                    fine: self.fine,
+                                    heat: self.heat,
+                                    visual_heat: self.visual_heat(),
+                                    duration_ms: input.now_ms.saturating_sub(self.started_ms),
+                                };
+                                self.reset_state();
+                                events.push(Event::Completed(outcome));
+                                return Ok(TickOutput {
+                                    snapshot: self.snapshot(input.now_ms),
+                                    events,
+                                });
+                            }
+                        } else {
+                            self.surrender_stop_hold_s = 0.0;
+                        }
+                    }
+                }
+
+                // Check busting progression (only active once resisting arrest or
+                // ineligible for low-heat pull-over).
+                if !self.surrender_eligible {
+                    let bust_range = if self.bust_progress > 0.0 {
+                        self.config.bust_target_end_min_range
+                    } else {
+                        self.config.bust_target_begin_max_range
+                    };
+                    let busting_cops =
+                        count_cops_within(input.player_position, input.cops, bust_range);
+                    if busting_cops > 0
+                        && input.player_speed_mps <= self.config.bust_max_target_speed
+                    {
+                        let speed_factor = if input.player_speed_mps
+                            <= self.config.bust_min_target_speed
+                        {
                             1.0
                         } else {
                             let span = (self.config.bust_max_target_speed
@@ -422,15 +510,16 @@ impl Engine {
                                 .clamp(0.0, 1.0);
                             1.0 - 0.75 * t
                         };
-                    let cop_bonus = 1.0
-                        + (busting_cops.saturating_sub(1) as f32)
-                            * self.config.busting_multiple_cop_bonus;
-                    self.bust_progress = (self.bust_progress
-                        + (dt / self.config.bust_time) * speed_factor * cop_bonus)
-                        .clamp(0.0, 1.0);
-                } else if self.bust_progress > 0.0 {
-                    self.bust_progress =
-                        (self.bust_progress - dt / self.config.bust_escape_time).max(0.0);
+                        let cop_bonus = 1.0
+                            + (busting_cops.saturating_sub(1) as f32)
+                                * self.config.busting_multiple_cop_bonus;
+                        self.bust_progress = (self.bust_progress
+                            + (dt / self.config.bust_time) * speed_factor * cop_bonus)
+                            .clamp(0.0, 1.0);
+                    } else if self.bust_progress > 0.0 {
+                        self.bust_progress =
+                            (self.bust_progress - dt / self.config.bust_escape_time).max(0.0);
+                    }
                 }
 
                 if self.bust_progress >= 1.0 {
@@ -526,6 +615,12 @@ impl Engine {
         self.apply_infraction(actions::SPOTTED, now_ms);
         self.apply_infraction(trigger, now_ms);
         self.heat = self.compute_heat();
+        let no_surrender =
+            self.rule(trigger).is_some_and(|r| r.is_no_surrender) || trigger == actions::COP_SMASH;
+        self.surrender_eligible =
+            !no_surrender && self.heat <= self.config.surrender_heat_level_threshold;
+        self.surrender_prompt = self.surrender_eligible;
+        self.resisting_arrest = !self.surrender_eligible;
         events.push(Event::Activated {
             trigger_action: trigger,
             fine: self.fine,
@@ -630,6 +725,11 @@ impl Engine {
         self.cooldown_seconds = 0.0;
         self.periodic_accumulator = 0.0;
         self.action_history.clear();
+        self.surrender_eligible = false;
+        self.surrender_prompt = false;
+        self.surrender_elapsed_s = 0.0;
+        self.surrender_stop_hold_s = 0.0;
+        self.resisting_arrest = false;
     }
 }
 
@@ -768,7 +868,7 @@ mod tests {
         assert!(out.snapshot.siren_active);
         assert_eq!(out.snapshot.cop_goal, CopGoal::Chase);
 
-        // Takedown escalates heat to level 2 (fine 2650 -> threshold 1500, cop_limit 2).
+        // Takedown (+2500) + resisting-arrest escalation (+500) escalates heat to level 3 (fine 3150 -> threshold 3000, cop_limit 2).
         let out = engine
             .advance(TickInput {
                 now_ms: 3000,
@@ -778,12 +878,12 @@ mod tests {
                 infractions: &[actions::COP_TAKEDOWN],
             })
             .unwrap();
-        assert_eq!(out.snapshot.heat, 2);
+        assert_eq!(out.snapshot.heat, 3);
         assert_eq!(out.snapshot.desired_cops, 2);
         assert!(
             out.events
                 .iter()
-                .any(|e| matches!(e, Event::HeatChanged { heat: 2, .. }))
+                .any(|e| matches!(e, Event::HeatChanged { heat: 3, .. }))
         );
 
         // Lose cops (> 250m away) after time_before_cooldown_allowed (5s) + hidden (4s).
@@ -841,9 +941,9 @@ mod tests {
             Outcome::Escaped {
                 fine, rep, heat, ..
             } => {
-                assert!(fine >= 2650);
-                assert_eq!(heat, 2);
-                assert_eq!(rep, 1000);
+                assert!(fine >= 3150);
+                assert_eq!(heat, 3);
+                assert_eq!(rep, 2500);
             }
             other => panic!("expected Escaped, got {other:?}"),
         }
@@ -921,5 +1021,83 @@ mod tests {
             Outcome::Busted { fine, .. } => assert!(fine >= 250),
             other => panic!("expected Busted, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn pull_over_pays_fine_and_resisting_arrest_escalates() {
+        let mut engine = Engine::new(test_config()).unwrap();
+        let cop_close = [CopObservation {
+            participant: 41,
+            position: [5.0, 0.0, 0.0],
+        }];
+
+        // Trigger low-heat speeding pursuit -> surrender prompt is active.
+        let out = engine
+            .advance(TickInput {
+                now_ms: 1000,
+                player_position: [0.0, 0.0, 0.0],
+                player_speed_mps: 40.0,
+                cops: &cop_close,
+                infractions: &[],
+            })
+            .unwrap();
+        assert!(out.snapshot.in_pursuit);
+        assert!(out.snapshot.surrender_prompt);
+        assert!(!out.snapshot.resisting_arrest);
+
+        // Stop near cruiser for 2s -> Surrendered (fine paid), no bust progress.
+        let out1 = engine
+            .advance(TickInput {
+                now_ms: 2000,
+                player_position: [0.0, 0.0, 0.0],
+                player_speed_mps: 0.0,
+                cops: &cop_close,
+                infractions: &[],
+            })
+            .unwrap();
+        assert_eq!(out1.snapshot.bust_progress, 0.0);
+        let out2 = engine
+            .advance(TickInput {
+                now_ms: 3000,
+                player_position: [0.0, 0.0, 0.0],
+                player_speed_mps: 0.0,
+                cops: &cop_close,
+                infractions: &[],
+            })
+            .unwrap();
+        assert!(matches!(
+            out2.events.as_slice(),
+            [Event::Completed(Outcome::Surrendered { fine: 150, .. })]
+        ));
+        assert_eq!(out2.snapshot.phase, Phase::Idle);
+
+        // New speeding pursuit, then hit the cop -> escalates to ResistingArrest!
+        let _ = engine
+            .advance(TickInput {
+                now_ms: 5000,
+                player_position: [0.0, 0.0, 0.0],
+                player_speed_mps: 40.0,
+                cops: &cop_close,
+                infractions: &[],
+            })
+            .unwrap();
+        let out = engine
+            .advance(TickInput {
+                now_ms: 6000,
+                player_position: [0.0, 0.0, 0.0],
+                player_speed_mps: 20.0,
+                cops: &cop_close,
+                infractions: &[actions::COP_SMASH],
+            })
+            .unwrap();
+        assert!(!out.snapshot.surrender_prompt);
+        assert!(out.snapshot.resisting_arrest);
+        assert!(
+            out.events
+                .iter()
+                .any(|e| matches!(e, Event::ResistingArrest { .. }))
+        );
+        // Fine jumped by COP_SMASH (150) + resisting arrest penalty (500).
+        assert!(out.snapshot.fine >= 800);
     }
 }
