@@ -17,8 +17,8 @@ const MAX_DT_SECONDS: f32 = 1.0;
 
 /// Default cooldown evasion duration (seconds) when not overridden.
 pub const DEFAULT_COOLDOWN_DURATION: f32 = 15.0;
-/// Default speeding infraction threshold (m/s, ~173 km/h).
-pub const DEFAULT_SPEEDING_MPS: f32 = 48.0;
+/// Default speeding infraction threshold (m/s, ~130 km/h).
+pub const DEFAULT_SPEEDING_MPS: f32 = 36.0;
 /// Default excessive speeding threshold (m/s, ~220 km/h).
 pub const DEFAULT_EXCESSIVE_SPEEDING_MPS: f32 = 61.0;
 /// Default patrol sight range (meters).

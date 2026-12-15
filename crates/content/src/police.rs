@@ -40,6 +40,9 @@ const BUSTED_STATE_PREFAB: &str = "gameplay/cops/gamemodes/bustedgamemodestatepr
 const SURRENDERED_STATE_PREFAB: &str = "gameplay/cops/gamemodes/surrenderedgamemodestateprefab";
 const FINAL_STATE_PREFAB: &str = "gameplay/gamemodes/gamemodefinalstateprefab";
 const COPS_SUBLEVEL: &str = "Levels/Genesis01/Cops";
+const PURSUIT_STATS_LOGIC: &str = "gameplay/cops/pursuitstatsplb";
+const PURSUIT_VFX_LOGIC: &str = "gameplay/cops/pursuitvfxplb";
+const LOCK_VEHICLE_INPUT_LOGIC: &str = "gameplay/lockvehicleinputparticipantlogic";
 const MANAGER_SCENE: &str = "levels/genesis01/gameplay";
 const MANAGER_CLASSES: [&str; 3] = [
     "GameTimeEntityData",
@@ -50,6 +53,9 @@ const MANAGER_CLASSES: [&str; 3] = [
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EscapeGameMode {
     pub layout: Layout,
+    pub stats_logic: Layout,
+    pub vfx_logic: Layout,
+    pub lock_input_logic: Option<Layout>,
     pub root_bindings: [(u32, usize); 3],
     pub launcher_scene_key: u32,
     pub launcher_serializer: usize,
@@ -480,6 +486,24 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         .ok_or_else(|| bad("cops sublevel bundle is not loaded"))?;
     let catalog = index.catalog(&cops_scene_lower)?;
     let gm_ref = index.reference(&cops_scene_lower, ESCAPE_GAME_MODE)?;
+    let stats_ref = index.reference(&cops_scene_lower, PURSUIT_STATS_LOGIC)?;
+    let vfx_ref = index.reference(&cops_scene_lower, PURSUIT_VFX_LOGIC)?;
+    let lock_reg = match index.reference(&cops_scene_lower, LOCK_VEHICLE_INPUT_LOGIC) {
+        Ok(r) => Some((bundle, catalog.clone(), r)),
+        Err(_) => startup
+            .iter()
+            .position(|e| {
+                e.kind == StartupKind::SubLevel && e.name.eq_ignore_ascii_case(MANAGER_SCENE)
+            })
+            .and_then(|i| u16::try_from(i + 1).ok())
+            .and_then(|b| {
+                let c = index.catalog(MANAGER_SCENE).ok()?;
+                let r = index
+                    .reference(MANAGER_SCENE, LOCK_VEHICLE_INPUT_LOGIC)
+                    .ok()?;
+                Some((b, c, r))
+            }),
+    };
 
     let mut graph = Graph::new(&mut index.assets);
     let mut scenes = SceneLookup {
@@ -583,6 +607,108 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         }
     }
 
+    let gm_index: BTreeMap<Site, usize> = gm_fields
+        .iter()
+        .enumerate()
+        .map(|(i, (site, _, _))| (site.clone(), i))
+        .collect();
+
+    let extract_logic = |graph: &mut Graph<crate::scan::Assets>,
+                         scenes: &mut SceneLookup<'_>,
+                         bp: &str,
+                         logic_bundle: u16,
+                         logic_catalog: &[(u32, u32)],
+                         logic_ref: crate::assets::AssetReference|
+     -> Result<Layout, Error> {
+        let spawner = gm_nodes
+            .iter()
+            .find(|n| {
+                n.object.class == "ParticipantLogicSpawnerEntityData"
+                    && graph
+                        .target_field(&n.site, "ParticipantLogicBlueprint")
+                        .is_ok_and(|(name, _)| name.eq_ignore_ascii_case(bp))
+            })
+            .ok_or_else(|| bad(&format!("spawner for {bp} missing")))?
+            .site
+            .clone();
+        let nodes = graph.read(Site::root(bp))?;
+        let (buses, field_sites) = crate::participant_logic::shape(&nodes, &rules)?;
+        let refs: Vec<(Site, String)> = field_sites
+            .iter()
+            .filter(|(_, k)| *k == Kind::RpcReference)
+            .map(|(s, _)| Ok((s.clone(), graph.object(s)?.class)))
+            .collect::<Result<_, Error>>()?;
+        let targets = crate::events::bind(graph, &refs, &field_sites[0].0, &spawner, &rules)?;
+        let mut bindings = BTreeMap::new();
+        for ((reference, _), target) in refs.iter().zip(targets) {
+            let binding = if let Some(&index) = gm_index.get(&target) {
+                Binding::GameMode { serializer: index }
+            } else {
+                let (content_key, serializer) = scenes.endpoint(graph, &target)?;
+                Binding::Scene {
+                    content_key,
+                    serializer,
+                }
+            };
+            bindings.insert(reference.clone(), binding);
+        }
+        let sub_id = embedded_bus(&gm_nodes, &spawner)?;
+        let fields_out = field_sites
+            .iter()
+            .map(|(site, kind)| {
+                let class = graph.object(site)?.class;
+                Ok(Field {
+                    kind: *kind,
+                    class,
+                    asset: site.key.0.clone(),
+                    object: site.key.1,
+                    binding: bindings.get(site).copied(),
+                    mirrors: None,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let layout = Layout {
+            blueprint: bp.to_lowercase(),
+            asset: Asset {
+                bundle: logic_bundle,
+                type_id: u16::try_from(logic_ref.class_id)
+                    .map_err(|_| bad("police logic class ID"))?,
+                local_index: u16::try_from(logic_ref.local_index)
+                    .map_err(|_| bad("police logic ordinal"))?,
+            },
+            catalog: logic_catalog.to_vec(),
+            bus_count: buses,
+            sub_id,
+            occurrence: 0,
+            fields: fields_out,
+        };
+        layout.profile()?;
+        Ok(layout)
+    };
+
+    let stats_logic = extract_logic(
+        &mut graph,
+        &mut scenes,
+        PURSUIT_STATS_LOGIC,
+        bundle,
+        &catalog,
+        stats_ref,
+    )?;
+    let vfx_logic = extract_logic(
+        &mut graph,
+        &mut scenes,
+        PURSUIT_VFX_LOGIC,
+        bundle,
+        &catalog,
+        vfx_ref,
+    )?;
+    let lock_input_logic = match lock_reg {
+        Some((b, c, r)) => {
+            extract_logic(&mut graph, &mut scenes, LOCK_VEHICLE_INPUT_LOGIC, b, &c, r).ok()
+        }
+        None => None,
+    };
+
     let gm_fields_out: Vec<Field> = gm_fields
         .iter()
         .map(|(site, class, kind)| {
@@ -633,6 +759,9 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
 
     Ok(EscapeGameMode {
         layout,
+        stats_logic,
+        vfx_logic,
+        lock_input_logic,
         root_bindings,
         launcher_scene_key,
         launcher_serializer,

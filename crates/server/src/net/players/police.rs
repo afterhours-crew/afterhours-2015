@@ -45,7 +45,7 @@ const MAX_ACTIVE_COPS: usize = 5;
 const COP_COLLISION_RADIUS_SQ: f32 = 14.0 * 14.0;
 /// Direct physical contact distance (meters) that triggers `COP_SMASH` when
 /// bumping a patrol cop even if no scoring collision report arrives.
-const COP_BUMP_RADIUS_SQ: f32 = 7.5 * 7.5;
+const COP_BUMP_RADIUS_SQ: f32 = 4.2 * 4.2;
 
 /// Bit tag reserving pursuit batch IDs in the listener's session batch space
 /// so they never collide with driving-scoring or event-completion batch IDs.
@@ -248,6 +248,7 @@ struct EscapeSession {
     launcher_sent: bool,
     spawned_at_ms: u64,
     cleanup: EscapeCleanup,
+    child_logics: Vec<u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -528,6 +529,55 @@ fn build_escape_game_mode_creation(
     let content = entity::creation::Content::new(vec![catalog], vec![(layout.asset, profile)])?;
     creation.encode(&content)?;
     Ok((creation, content))
+}
+
+fn spawn_escape_child_logic(
+    players: &mut Players,
+    layout: &nfs_content::events::Layout,
+    gm_layout: &nfs_content::events::Layout,
+    gm_ghost: u16,
+    participant: u16,
+) -> Result<replication::Record, replication::Error> {
+    let world = players.objects();
+    let creation = event_logic::logic_creation(
+        layout,
+        gm_ghost,
+        participant,
+        |binding| match binding {
+            EventBinding::Scene {
+                content_key,
+                serializer,
+            } => world
+                .scene_endpoint(content_key, serializer)
+                .ok_or(replication::Error::UnknownObject),
+            EventBinding::GameMode { serializer } => {
+                let sel = event_logic::selector(gm_layout, serializer)?;
+                Ok((gm_ghost, sel))
+            }
+            EventBinding::Participant { .. } => Err(replication::Error::Unsupported),
+        },
+        &|_, _| None,
+    )?;
+    let entries: Vec<(u16, u16)> = layout
+        .catalog
+        .iter()
+        .map(|&(class_id, count)| {
+            Ok((
+                u16::try_from(class_id).map_err(|_| replication::Error::Bound)?,
+                u16::try_from(count).map_err(|_| replication::Error::Bound)?,
+            ))
+        })
+        .collect::<Result<_, replication::Error>>()?;
+    let catalog = entity::creation::Catalog::new(layout.asset.bundle, &entries)?;
+    let kinds: Vec<entity::Kind> = layout.fields.iter().map(|f| f.kind).collect();
+    let profile = entity::Profile::new(&kinds)?;
+    let content = entity::creation::Content::new(vec![catalog], vec![(layout.asset, profile)])?;
+    creation.encode(&content)?;
+    players
+        .spawn_entities(vec![creation], &content)?
+        .into_iter()
+        .next()
+        .ok_or(replication::Error::Shape)
 }
 
 fn escape_synced_fields(
@@ -1234,6 +1284,7 @@ impl PlayerListener {
                     {
                         // Finish tearing down any lingering previous game mode before spawning a new one.
                         let old_ghost = existing.ghost;
+                        to_delete_entities.extend(existing.child_logics.iter().copied());
                         if let Ok(final_sel) = event_logic::selector(&gm.layout, gm.final_state) {
                             if let Ok(c) = event_logic::call(
                                 players.objects(),
@@ -1278,6 +1329,7 @@ impl PlayerListener {
                                                     launcher_sent: false,
                                                     spawned_at_ms: now_ms,
                                                     cleanup: EscapeCleanup::Active,
+                                                    child_logics: Vec::new(),
                                                 });
                                                 tracing::info!(
                                                     participant,
@@ -1324,6 +1376,39 @@ impl PlayerListener {
                             {
                                 calls.push(HostRpc::GameMode(call));
                                 session.launcher_sent = true;
+                                for (name, logic_layout) in [
+                                    ("pursuitstatsplb", &gm.stats_logic),
+                                    ("pursuitvfxplb", &gm.vfx_logic),
+                                ] {
+                                    match spawn_escape_child_logic(
+                                        &mut players,
+                                        logic_layout,
+                                        &gm.layout,
+                                        gm_ghost,
+                                        participant,
+                                    ) {
+                                        Ok(rec) => {
+                                            tracing::info!(
+                                                participant,
+                                                game_mode = gm_ghost,
+                                                logic = name,
+                                                ghost = rec.id,
+                                                "pursuit HUD/VFX participant logic spawned"
+                                            );
+                                            session.child_logics.push(rec.id);
+                                            records.push(rec);
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!(
+                                                participant,
+                                                game_mode = gm_ghost,
+                                                logic = name,
+                                                ?error,
+                                                "pursuit participant logic spawn failed"
+                                            );
+                                        }
+                                    }
+                                }
                                 tracing::info!(
                                     participant,
                                     game_mode = gm_ghost,
@@ -1429,6 +1514,19 @@ impl PlayerListener {
                                     calls.push(HostRpc::GameMode(exit_call));
                                 }
                                 session.state = next_state;
+                                if next_state == EscapeState::Busted
+                                    && let Some(lock_layout) = gm.lock_input_logic.as_ref()
+                                    && let Ok(rec) = spawn_escape_child_logic(
+                                        &mut players,
+                                        lock_layout,
+                                        &gm.layout,
+                                        gm_ghost,
+                                        participant,
+                                    )
+                                {
+                                    session.child_logics.push(rec.id);
+                                    records.push(rec);
+                                }
                                 tracing::info!(
                                     participant,
                                     game_mode = gm_ghost,
@@ -1491,6 +1589,7 @@ impl PlayerListener {
                                 }
                             }
                         }
+                        to_delete_entities.append(&mut session.child_logics);
                         to_delete_entities.push(gm_ghost);
                         entry.game_mode = None;
                         if let Some(info_id) = entry.info_ghost.take() {
