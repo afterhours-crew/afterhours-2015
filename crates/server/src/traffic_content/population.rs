@@ -599,7 +599,7 @@ impl Population {
             connection,
             persona,
             key,
-            vec![police_goal_record(goal, target_participant)],
+            police_goal_records(goal, target_participant),
             None,
         )?;
         changes.records.extend(goal_changes.records);
@@ -632,7 +632,7 @@ impl Population {
             connection,
             persona,
             key,
-            vec![police_goal_record(goal, target_participant)],
+            police_goal_records(goal, target_participant),
             None,
         )?;
         changes.records.extend(goal_changes.records);
@@ -668,37 +668,48 @@ impl Population {
     }
 }
 
-pub(crate) fn police_goal_record(
+pub(crate) fn police_goal_records(
     goal: nfs_world::pursuit::CopGoal,
     target_participant: u16,
-) -> (
+) -> Vec<(
     nfs_world::replication::Initial,
     nfs_world::replication::Update,
-) {
+)> {
     use nfs_world::replication::{Initial, Update, target_goal, wander};
     match goal {
-        nfs_world::pursuit::CopGoal::Patrol => (
-            Initial::LookForLawbreakersGoal(target_goal::LookForLawbreakers {
-                allocation_serial: 0,
-                target: target_participant,
-                flag: false,
-            }),
-            Update::LookForLawbreakersGoal,
-        ),
-        nfs_world::pursuit::CopGoal::Chase => (
+        // Inactive patrol cops wander the city road network while scanning for
+        // lawbreakers (matching the native wander + targetless scan pair).
+        nfs_world::pursuit::CopGoal::Patrol => vec![
+            (
+                Initial::WanderGoal(wander::Initial {
+                    allocation_serial: 0,
+                    flags: [false, false, true],
+                }),
+                Update::WanderGoal,
+            ),
+            (
+                Initial::LookForLawbreakersGoal(target_goal::LookForLawbreakers {
+                    allocation_serial: 0,
+                    target: 0,
+                    flag: true,
+                }),
+                Update::LookForLawbreakersGoal,
+            ),
+        ],
+        nfs_world::pursuit::CopGoal::Chase => vec![(
             Initial::ChaseTargetGoal(target_goal::Chase {
                 allocation_serial: 0,
                 target: target_participant,
             }),
             Update::ChaseTargetGoal,
-        ),
-        nfs_world::pursuit::CopGoal::Search => (
+        )],
+        nfs_world::pursuit::CopGoal::Search => vec![(
             Initial::WanderGoal(wander::Initial {
                 allocation_serial: 0,
                 flags: [false, false, true],
             }),
             Update::WanderGoal,
-        ),
+        )],
     }
 }
 

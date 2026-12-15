@@ -250,6 +250,8 @@ struct EscapeSession {
     launcher_sent: bool,
     spawned_at_ms: u64,
     cleanup: EscapeCleanup,
+    stats_logic_ghost: Option<u16>,
+    vfx_logic_ghost: Option<u16>,
     child_logics: Vec<u16>,
     busted_sequence: Option<u16>,
     busted_outcome: bool,
@@ -1181,10 +1183,10 @@ impl PlayerListener {
                                             connection,
                                             self.persona,
                                             car_key,
-                                            vec![crate::traffic_content::population::police_goal_record(
+                                            crate::traffic_content::population::police_goal_records(
                                                 target_goal,
                                                 target_id,
-                                            )],
+                                            ),
                                             None,
                                         );
                                         let lights_res = if target_siren || target_light {
@@ -1466,6 +1468,8 @@ impl PlayerListener {
                                                     launcher_sent: false,
                                                     spawned_at_ms: now_ms,
                                                     cleanup: EscapeCleanup::Active,
+                                                    stats_logic_ghost: None,
+                                                    vfx_logic_ghost: None,
                                                     child_logics: Vec::new(),
                                                     busted_sequence: None,
                                                     busted_outcome: false,
@@ -1534,6 +1538,11 @@ impl PlayerListener {
                                                 ghost = rec.id,
                                                 "pursuit HUD/VFX participant logic spawned"
                                             );
+                                            if name == "pursuitstatsplb" {
+                                                session.stats_logic_ghost = Some(rec.id);
+                                            } else if name == "pursuitvfxplb" {
+                                                session.vfx_logic_ghost = Some(rec.id);
+                                            }
                                             session.child_logics.push(rec.id);
                                             records.push(rec);
                                         }
@@ -1635,6 +1644,27 @@ impl PlayerListener {
                                             },
                                         }));
                                     }
+                                    // Fire pursuitstatsplb's own networked cooldown
+                                    // enter (row 8) / cooldown exit (row 10) events
+                                    // so the chase HUD switches to the Cooldown HUD
+                                    // and restores if cooldown is interrupted.
+                                    if let Some(stats_ghost) = session.stats_logic_ghost {
+                                        let stats_event = match desired_state {
+                                            EscapeState::Cooldown => Some(8u32),
+                                            EscapeState::Escape => Some(10u32),
+                                            _ => None,
+                                        };
+                                        if let Some(event) = stats_event {
+                                            calls.push(HostRpc::Event(nfs_world::logic::Fire {
+                                                event,
+                                                player: None,
+                                                target: nfs_world::logic::EntityRef {
+                                                    ghost: stats_ghost,
+                                                    entity: 1,
+                                                },
+                                            }));
+                                        }
+                                    }
                                     if desired_state == EscapeState::Cooldown
                                         && let Some(timer_idx) = gm.cooldown_timer_field
                                         && let Ok(timer_sel) =
@@ -1727,6 +1757,17 @@ impl PlayerListener {
                                     calls.push(HostRpc::GameMode(exit_call));
                                 }
                                 session.state = next_state;
+                                // Remove pursuitstatsplb / pursuitvfxplb immediately
+                                // on outcome so the active chase HUD does not overlap
+                                // the Escaped / Surrendered / Busted results HUD.
+                                for ghost_slot in
+                                    [&mut session.stats_logic_ghost, &mut session.vfx_logic_ghost]
+                                {
+                                    if let Some(id) = ghost_slot.take() {
+                                        session.child_logics.retain(|&g| g != id);
+                                        to_delete_entities.push(id);
+                                    }
+                                }
                                 let end_events = match next_state {
                                     EscapeState::Busted => &gm.events.busted,
                                     EscapeState::Surrendered => &gm.events.surrendered,

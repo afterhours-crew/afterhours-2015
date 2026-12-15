@@ -628,28 +628,48 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         .ok_or_else(|| bad("manager scene missing"))?
         .clone();
     let manager_nodes = graph.read(manager_root)?;
-    let mut police_personas: Vec<crate::rivals::Persona> = Vec::new();
-    for (ordinal, node) in manager_nodes
-        .iter()
-        .chain(cops_nodes.iter())
-        .filter(|n| n.object.class == "PersonaEntityData")
-        .enumerate()
-    {
-        if let Ok(p) = crate::rivals::extract::persona(&mut graph, &node.site.key, ordinal) {
-            let n = p.name.to_ascii_lowercase();
-            if n.contains("cop") || n.contains("crown") || n.contains("police") {
-                police_personas.push(p);
+    // Scan startup sublevels for an authored police PersonaEntityData (matched
+    // by its VehicleItemData referencing a police interceptor rather than its
+    // localization PersonaNameId, so it carries the complete bumper/lightbar/livery
+    // part list).
+    let mut police_persona: Option<crate::rivals::Persona> = None;
+    let all_roots: Vec<Site> = scenes.roots.values().cloned().collect();
+    'persona_search: for root in all_roots {
+        let Ok(nodes) = graph.read(root) else {
+            continue;
+        };
+        for (ordinal, node) in nodes
+            .iter()
+            .filter(|n| n.object.class == "PersonaEntityData")
+            .enumerate()
+        {
+            let is_police_vehicle =
+                graph
+                    .target_field(&node.site, "VehicleItemData")
+                    .is_ok_and(|(veh_asset, _)| {
+                        let lower = veh_asset.to_ascii_lowercase();
+                        lower.contains("crownvictoriapoliceinterceptor") || lower.contains("police")
+                    });
+            if !is_police_vehicle {
+                continue;
+            }
+            if let Ok(p) = crate::rivals::extract::persona(&mut graph, &node.site.key, ordinal) {
+                let prefers = p.preset.additional.len()
+                    > police_persona
+                        .as_ref()
+                        .map_or(0, |cur| cur.preset.additional.len());
+                if police_persona.is_none() || prefers {
+                    police_persona = Some(p);
+                }
+                if police_persona
+                    .as_ref()
+                    .is_some_and(|cur| !cur.preset.additional.is_empty())
+                {
+                    break 'persona_search;
+                }
             }
         }
     }
-    let police_persona = police_personas
-        .iter()
-        .find(|p| {
-            let n = p.name.to_ascii_lowercase();
-            n.contains("slow") || n.contains("crown") || n.contains("patrol")
-        })
-        .or_else(|| police_personas.first())
-        .cloned();
     let mut root_bindings = [(0, 0); 3];
     let mut game_mode_bus = None;
     for (slot, class) in MANAGER_CLASSES.iter().enumerate() {
