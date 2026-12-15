@@ -27,11 +27,11 @@ pub const DEFAULT_SIGHT_RANGE: f32 = 140.0;
 pub const DEFAULT_PERIODIC_BASE_FINE: u32 = 50;
 /// Conversion factor from km/h (used by authored bust speed rules) to m/s.
 pub const KMH_TO_MPS: f32 = 1000.0 / 3600.0;
-/// Speed (m/s, ~22 km/h) at or below which the player counts as pulled over.
-pub const DEFAULT_SURRENDER_STOP_SPEED_MPS: f32 = 6.0;
-/// Seconds the player must stay stopped near a cruiser to complete pull-over.
-pub const DEFAULT_SURRENDER_STOP_HOLD_S: f32 = 1.5;
-/// Maximum distance (meters) from a cruiser within which stopping completes pull-over.
+/// Speed (m/s, ~32 km/h / 20 mph) at or below which the interactive Pay Fine prompt opens.
+pub const DEFAULT_SURRENDER_START_SPEED_MPS: f32 = 8.94;
+/// Speed (m/s, ~48 km/h / 30 mph) above which an open Pay Fine prompt closes.
+pub const DEFAULT_SURRENDER_END_SPEED_MPS: f32 = 13.41;
+/// Maximum distance (meters) from a cruiser within which the Pay Fine prompt can open.
 pub const DEFAULT_SURRENDER_RANGE_M: f32 = 65.0;
 /// Maximum seconds allowed to pull over before escalating to resisting arrest.
 pub const DEFAULT_SURRENDER_ALLOWED_TIME_S: f32 = 30.0;
@@ -283,7 +283,6 @@ pub struct Engine {
     surrender_eligible: bool,
     surrender_prompt: bool,
     surrender_elapsed_s: f32,
-    surrender_stop_hold_s: f32,
     resisting_arrest: bool,
 }
 
@@ -305,7 +304,6 @@ impl Engine {
             surrender_eligible: false,
             surrender_prompt: false,
             surrender_elapsed_s: 0.0,
-            surrender_stop_hold_s: 0.0,
             resisting_arrest: false,
         })
     }
@@ -458,7 +456,6 @@ impl Engine {
                     if escalated {
                         self.surrender_eligible = false;
                         self.surrender_prompt = false;
-                        self.surrender_stop_hold_s = 0.0;
                         self.resisting_arrest = true;
                         let heat_before = self.heat;
                         if self.rule(actions::RESISTED_ARREST).is_some() {
@@ -493,30 +490,19 @@ impl Engine {
                             visual_heat: self.visual_heat(),
                         });
                     } else {
-                        self.surrender_prompt = true;
+                        // Show the interactive Pay Fine prompt only while slowed
+                        // down near a cruiser (20 mph start / 30 mph end hysteresis).
+                        // Fine payment only occurs on explicit player confirmation
+                        // via `Engine::surrender`, never automatically on a timer.
                         let surrender_range =
                             self.config.far_cop_radius.max(DEFAULT_SURRENDER_RANGE_M);
-                        if min_cop_dist.is_some_and(|d| d <= surrender_range)
-                            && input.player_speed_mps <= DEFAULT_SURRENDER_STOP_SPEED_MPS
-                        {
-                            self.surrender_stop_hold_s += dt;
-                            if self.surrender_stop_hold_s >= DEFAULT_SURRENDER_STOP_HOLD_S {
-                                let outcome = Outcome::Surrendered {
-                                    fine: self.fine,
-                                    heat: self.heat,
-                                    visual_heat: self.visual_heat(),
-                                    duration_ms: input.now_ms.saturating_sub(self.started_ms),
-                                };
-                                self.reset_state();
-                                events.push(Event::Completed(outcome));
-                                return Ok(TickOutput {
-                                    snapshot: self.snapshot(input.now_ms),
-                                    events,
-                                });
-                            }
+                        let near_cop = min_cop_dist.is_some_and(|d| d <= surrender_range);
+                        let speed_ok = if self.surrender_prompt {
+                            input.player_speed_mps <= DEFAULT_SURRENDER_END_SPEED_MPS
                         } else {
-                            self.surrender_stop_hold_s = 0.0;
-                        }
+                            input.player_speed_mps <= DEFAULT_SURRENDER_START_SPEED_MPS
+                        };
+                        self.surrender_prompt = near_cop && speed_ok;
                     }
                 }
 
@@ -654,7 +640,7 @@ impl Engine {
         let no_surrender = self.rule(trigger).is_some_and(|r| r.is_no_surrender);
         self.surrender_eligible =
             !no_surrender && self.heat <= self.config.surrender_heat_level_threshold;
-        self.surrender_prompt = self.surrender_eligible;
+        self.surrender_prompt = false;
         self.resisting_arrest = !self.surrender_eligible;
         events.push(Event::Activated {
             trigger_action: trigger,
@@ -775,7 +761,6 @@ impl Engine {
         self.surrender_eligible = false;
         self.surrender_prompt = false;
         self.surrender_elapsed_s = 0.0;
-        self.surrender_stop_hold_s = 0.0;
         self.resisting_arrest = false;
     }
 }
@@ -1080,7 +1065,7 @@ mod tests {
             position: [5.0, 0.0, 0.0],
         }];
 
-        // Trigger low-heat speeding pursuit -> surrender prompt is active.
+        // Trigger low-heat speeding pursuit -> surrender is eligible, prompt waits until slowed.
         let out = engine
             .advance(TickInput {
                 now_ms: 1000,
@@ -1091,10 +1076,11 @@ mod tests {
             })
             .unwrap();
         assert!(out.snapshot.in_pursuit);
-        assert!(out.snapshot.surrender_prompt);
+        assert!(out.snapshot.surrender_eligible);
+        assert!(!out.snapshot.surrender_prompt);
         assert!(!out.snapshot.resisting_arrest);
 
-        // Stop near cruiser for 2s -> Surrendered (fine paid), no bust progress.
+        // Stop near cruiser for 2s -> prompt opens, NO auto-payment, no bust progress.
         let out1 = engine
             .advance(TickInput {
                 now_ms: 2000,
@@ -1104,6 +1090,7 @@ mod tests {
                 infractions: &[],
             })
             .unwrap();
+        assert!(out1.snapshot.surrender_prompt);
         assert_eq!(out1.snapshot.bust_progress, 0.0);
         let out2 = engine
             .advance(TickInput {
@@ -1114,11 +1101,17 @@ mod tests {
                 infractions: &[],
             })
             .unwrap();
+        assert_eq!(out2.snapshot.phase, Phase::Chasing);
+        assert!(out2.snapshot.surrender_prompt);
+        assert!(out2.events.is_empty());
+
+        // Explicit player confirmation pays the fine and ends the pursuit.
+        let outcome = engine.surrender(3500);
         assert!(matches!(
-            out2.events.as_slice(),
-            [Event::Completed(Outcome::Surrendered { fine: 150, .. })]
+            outcome,
+            Some(Outcome::Surrendered { fine: 150, .. })
         ));
-        assert_eq!(out2.snapshot.phase, Phase::Idle);
+        assert_eq!(engine.snapshot(3500).phase, Phase::Idle);
 
         // New speeding pursuit, then hit the cop -> escalates to ResistingArrest!
         let _ = engine
