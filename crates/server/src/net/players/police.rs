@@ -699,7 +699,6 @@ fn escape_synced_fields(
     let mut fields = vec![None; gm.layout.fields.len()];
     let bust_q = (snapshot.bust_progress.clamp(0.0, 1.0) * 100.0).round() / 100.0;
     let cooldown_q = quantize_progress(snapshot.cooldown_progress);
-    let busting_enabled = !snapshot.surrender_eligible;
     let closest_cop_dist = player_pos
         .and_then(|pos| {
             units
@@ -738,9 +737,8 @@ fn escape_synced_fields(
                 "gameplay/cops/gamemodes/escapegamemodestateprefab",
                 3,
             ) => {
-                // Property 483901375: false during low-heat pull-over grace period
-                // (displays "PULL OVER TO PAY"), true once resisting arrest / active
-                // chase begins (switches HUD to the pursuit timer).
+                // Property 483901375: BustingEnabled / active chase (false during
+                // low-heat pull-over grace period, true once resisting arrest begins).
                 fields[i] = Some(entity::Update::BoolProperty(Some(
                     snapshot.resisting_arrest,
                 )));
@@ -750,8 +748,12 @@ fn escape_synced_fields(
                 "gameplay/cops/gamemodes/escapegamemodestateprefab",
                 4,
             ) => {
-                // Property -497476105 is BustingEnabled.
-                fields[i] = Some(entity::Update::BoolProperty(Some(busting_enabled)));
+                // Property -497476105: CanSurrender / Pull Over status (true during
+                // grace period -> displays "PULL OVER TO PAY FINE"; false after
+                // grace period -> displays the pursuit timer).
+                fields[i] = Some(entity::Update::BoolProperty(Some(
+                    snapshot.surrender_eligible,
+                )));
             }
             (
                 entity::Kind::FloatProperty,

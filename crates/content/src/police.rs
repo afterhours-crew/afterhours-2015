@@ -552,24 +552,6 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         .ok_or_else(|| bad("cops sublevel root missing"))?
         .clone();
     let cops_nodes = graph.read(cops_root)?;
-    let mut police_personas: Vec<crate::rivals::Persona> = Vec::new();
-    for (ordinal, node) in cops_nodes
-        .iter()
-        .filter(|n| n.object.class == "PersonaEntityData")
-        .enumerate()
-    {
-        if let Ok(p) = crate::rivals::extract::persona(&mut graph, &node.site.key, ordinal) {
-            police_personas.push(p);
-        }
-    }
-    let police_persona = police_personas
-        .iter()
-        .find(|p| {
-            let n = p.name.to_ascii_lowercase();
-            n.contains("crown") || n.contains("slow") || n.contains("patrol")
-        })
-        .or_else(|| police_personas.first())
-        .cloned();
     let launcher = cops_nodes
         .iter()
         .find(|n| n.object.class == "PursuitManagerEntityData")
@@ -646,6 +628,28 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         .ok_or_else(|| bad("manager scene missing"))?
         .clone();
     let manager_nodes = graph.read(manager_root)?;
+    let mut police_personas: Vec<crate::rivals::Persona> = Vec::new();
+    for (ordinal, node) in manager_nodes
+        .iter()
+        .chain(cops_nodes.iter())
+        .filter(|n| n.object.class == "PersonaEntityData")
+        .enumerate()
+    {
+        if let Ok(p) = crate::rivals::extract::persona(&mut graph, &node.site.key, ordinal) {
+            let n = p.name.to_ascii_lowercase();
+            if n.contains("cop") || n.contains("crown") || n.contains("police") {
+                police_personas.push(p);
+            }
+        }
+    }
+    let police_persona = police_personas
+        .iter()
+        .find(|p| {
+            let n = p.name.to_ascii_lowercase();
+            n.contains("slow") || n.contains("crown") || n.contains("patrol")
+        })
+        .or_else(|| police_personas.first())
+        .cloned();
     let mut root_bindings = [(0, 0); 3];
     let mut game_mode_bus = None;
     for (slot, class) in MANAGER_CLASSES.iter().enumerate() {
