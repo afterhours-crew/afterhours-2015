@@ -781,7 +781,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
         })
         .transpose()?
         .map(Arc::new);
-    let (rivals, installation_index) = if let Some(path) = &args.rival_content {
+    let (mut rivals, installation_index) = if let Some(path) = &args.rival_content {
         let path = args.root.join(path);
         let item_path = args
             .root
@@ -926,7 +926,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 let escape_gm = match runtime_cache.as_ref() {
                     Some(cache) => cache.prepare(
                         "police-escape-game-mode",
-                        b"v5",
+                        b"v6",
                         |bytes| {
                             serde_json::from_slice(bytes)
                                 .map_err(|_| nfs_content::Error::Cache("police escape gm JSON"))
@@ -1027,6 +1027,33 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 )) => {
                     match escape_gm {
                         Ok(gm) => {
+                            if let Some(persona) = gm.police_persona.clone()
+                                && let Some(current_rivals) = rivals.take()
+                            {
+                                let updated = args
+                                    .item_content
+                                    .as_ref()
+                                    .and_then(|p| {
+                                        nfs_services::item_content::ItemContent::load(
+                                            &args.root.join(p),
+                                        )
+                                        .ok()
+                                    })
+                                    .map(|items| {
+                                        tracing::info!(
+                                            persona = %persona.name,
+                                            parts = persona.preset.additional.len(),
+                                            "authored police vehicle persona loaded"
+                                        );
+                                        Arc::new(
+                                            (*current_rivals)
+                                                .clone()
+                                                .with_police_persona(persona, &items),
+                                        )
+                                    })
+                                    .unwrap_or(current_rivals);
+                                rivals = Some(updated);
+                            }
                             tracing::info!(
                                 fields = gm.layout.fields.len(),
                                 "police EscapeGameMode layout read from the installation"

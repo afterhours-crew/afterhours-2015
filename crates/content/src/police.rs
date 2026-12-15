@@ -63,7 +63,7 @@ pub struct EscapeEvents {
     pub evaded: Vec<u32>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EscapeGameMode {
     pub layout: Layout,
     pub stats_logic: Layout,
@@ -83,6 +83,7 @@ pub struct EscapeGameMode {
     pub fine_tracker_field: Option<usize>,
     pub cooldown_timer_field: Option<usize>,
     pub events: EscapeEvents,
+    pub police_persona: Option<crate::rivals::Persona>,
 }
 
 fn bad(message: &str) -> Error {
@@ -551,6 +552,24 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         .ok_or_else(|| bad("cops sublevel root missing"))?
         .clone();
     let cops_nodes = graph.read(cops_root)?;
+    let mut police_personas: Vec<crate::rivals::Persona> = Vec::new();
+    for (ordinal, node) in cops_nodes
+        .iter()
+        .filter(|n| n.object.class == "PersonaEntityData")
+        .enumerate()
+    {
+        if let Ok(p) = crate::rivals::extract::persona(&mut graph, &node.site.key, ordinal) {
+            police_personas.push(p);
+        }
+    }
+    let police_persona = police_personas
+        .iter()
+        .find(|p| {
+            let n = p.name.to_ascii_lowercase();
+            n.contains("crown") || n.contains("slow") || n.contains("patrol")
+        })
+        .or_else(|| police_personas.first())
+        .cloned();
     let launcher = cops_nodes
         .iter()
         .find(|n| n.object.class == "PursuitManagerEntityData")
@@ -914,6 +933,7 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         fine_tracker_field,
         cooldown_timer_field,
         events,
+        police_persona,
     })
 }
 

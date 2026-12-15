@@ -536,24 +536,26 @@ impl Players {
             .ok_or(Error::UnknownObject)?
             .vehicle;
         let Some(state::Object {
-            current: Update::Vehicle { binding, fields },
+            current: Update::Vehicle { binding, .. },
             ..
         }) = self.objects.get(id)
         else {
             return Err(Error::TypeMismatch);
         };
+        let profile = binding.vehicle_profile()?.clone();
         let mut any = false;
-        let updates = fields
+        let updates = profile
+            .kinds()
             .iter()
-            .map(|f| match f {
-                Some(vehicle::Update::Siren { .. }) => {
+            .map(|k| match k {
+                vehicle::Kind::Siren => {
                     any = true;
                     Some(vehicle::Update::Siren {
                         flags: [Some(siren), Some(siren)],
                         trigger: false,
                     })
                 }
-                Some(vehicle::Update::SearchLight(_)) => {
+                vehicle::Kind::SearchLight => {
                     any = true;
                     Some(vehicle::Update::SearchLight(Some(search_light)))
                 }

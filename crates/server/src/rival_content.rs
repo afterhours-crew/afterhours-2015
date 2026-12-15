@@ -86,6 +86,22 @@ impl Content {
         self
     }
 
+    /// Replace the fallback police preset with an authored `PersonaEntityData`
+    /// extracted from `Levels/Genesis01/Cops` (with full livery, lightbar and
+    /// bodykit parts).
+    pub fn with_police_persona(
+        mut self,
+        persona: nfs_content::rivals::Persona,
+        items: &nfs_services::item_content::ItemContent,
+    ) -> Self {
+        if let (Some(catalog), Some(slots)) = (items.inventory(), items.purchase_offers())
+            && let Ok(collection) = self.vehicles.rival_preset(&persona.preset, catalog, slots)
+        {
+            self.police = Some((persona, Arc::new(collection)));
+        }
+        self
+    }
+
     pub fn racers(&self) -> usize {
         self.data.racers.len()
     }

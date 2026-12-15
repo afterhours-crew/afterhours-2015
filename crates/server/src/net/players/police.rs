@@ -738,10 +738,11 @@ fn escape_synced_fields(
                 "gameplay/cops/gamemodes/escapegamemodestateprefab",
                 3,
             ) => {
-                // Property 483901375 is CanSurrender (true = pull-over allowed,
-                // false = resisting arrest / active chase).
+                // Property 483901375: false during low-heat pull-over grace period
+                // (displays "PULL OVER TO PAY"), true once resisting arrest / active
+                // chase begins (switches HUD to the pursuit timer).
                 fields[i] = Some(entity::Update::BoolProperty(Some(
-                    snapshot.surrender_eligible,
+                    snapshot.resisting_arrest,
                 )));
             }
             (
