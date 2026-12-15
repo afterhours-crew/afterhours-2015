@@ -38,13 +38,14 @@ fn status(state: State) -> Status {
 #[derive(Default)]
 struct Fake {
     stops: Mutex<u32>,
-    saves: Mutex<Vec<(Option<u16>, Option<Rivals>)>>,
+    saves: Mutex<Vec<settings::Change>>,
 }
 
 fn settings_report(traffic_percent: u16, rival_limit: Option<u16>, saved: bool) -> SettingsReport {
     let values = settings::Settings {
         traffic_percent,
         rival_limit,
+        ..settings::Settings::default()
     };
     SettingsReport::new(&values, "settings.json".into(), saved)
 }
@@ -72,17 +73,15 @@ impl Control for Fake {
     fn settings(&self) -> Result<SettingsReport> {
         Ok(settings_report(100, None, false))
     }
-    fn save_settings(
-        &self,
-        traffic: Option<u16>,
-        rivals: Option<Rivals>,
-    ) -> Result<SettingsReport> {
-        self.saves.lock().unwrap().push((traffic, rivals));
-        let limit = match rivals {
+    fn save_settings(&self, change: settings::Change) -> Result<SettingsReport> {
+        self.saves.lock().unwrap().push(change);
+        let limit = match change.rivals {
             Some(Rivals::Count(count)) => Some(count),
             _ => None,
         };
-        Ok(settings_report(traffic.unwrap_or(100), limit, true))
+        let mut report = settings_report(change.traffic.unwrap_or(100), limit, true);
+        report.open_events = change.open_events.unwrap_or(false);
+        Ok(report)
     }
     fn profile(&self) -> Result<Profile> {
         Err(Failure::no_session("No saved driver is selected."))
@@ -480,6 +479,33 @@ fn settings_are_saved_from_a_small_checked_json_body() {
         assert_eq!(code, 200, "{body}: {answer}");
         let report: serde_json::Value = serde_json::from_str(&answer).unwrap();
         assert_eq!(report["saved"], true);
+        let saved = fake.saves.lock().unwrap().pop().unwrap();
+        assert_eq!(saved.open_events, None, "{body}");
+        assert_eq!((saved.traffic, saved.rivals), expected, "{body}");
+    }
+    // Open events alone or beside the amounts (EVT-OPEN-005: the same
+    // saved file the command writes).
+    for (body, expected) in [
+        (
+            r#"{"open_events":true}"#,
+            settings::Change {
+                open_events: Some(true),
+                ..settings::Change::default()
+            },
+        ),
+        (
+            r#"{"open_events":false,"traffic_percent":50}"#,
+            settings::Change {
+                traffic: Some(50),
+                rivals: None,
+                open_events: Some(false),
+            },
+        ),
+    ] {
+        let (code, _, answer) = put_json(&server, body);
+        assert_eq!(code, 200, "{body}: {answer}");
+        let report: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(report["open_events"], expected.open_events.unwrap());
         assert_eq!(fake.saves.lock().unwrap().pop(), Some(expected), "{body}");
     }
     // Media type parameters are fine; the bound is inclusive.
@@ -506,6 +532,9 @@ fn settings_are_saved_from_a_small_checked_json_body() {
         (r#"{"traffic_percent":1.5}"#, "invalid type"),
         (r#"{"rival_limit":16}"#, "null or 0 to 15"),
         (r#"{"rival_limit":"original"}"#, "invalid type"),
+        (r#"{"open_events":null}"#, "invalid type: null"),
+        (r#"{"open_events":"on"}"#, "invalid type"),
+        (r#"{"open_events":1}"#, "invalid type"),
         (
             r#"{"traffic_percent":5,"traffic_percent":6}"#,
             "duplicate field",
@@ -622,7 +651,11 @@ fn request_bodies_are_bounded_and_need_their_length() {
     assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
     assert_eq!(
         *fake.saves.lock().unwrap(),
-        [(Some(250), Some(Rivals::Count(3)))]
+        [settings::Change {
+            traffic: Some(250),
+            rivals: Some(Rivals::Count(3)),
+            open_events: None,
+        }]
     );
 }
 
@@ -1018,7 +1051,12 @@ fn a_game_against_a_server_elsewhere_answers_no_saves_or_settings_here() {
     let control = LiveControl::new(data.clone(), Build::LAUNCHER).playing_elsewhere(true);
     for failure in [
         control.settings().unwrap_err(),
-        control.save_settings(Some(100), None).unwrap_err(),
+        control
+            .save_settings(settings::Change {
+                traffic: Some(100),
+                ..settings::Change::default()
+            })
+            .unwrap_err(),
         control.profile().unwrap_err(),
         control.story().unwrap_err(),
         control.profiles().unwrap_err(),
@@ -1201,7 +1239,8 @@ fn the_live_api_reads_and_saves_settings_and_reads_the_profile_as_the_commands_d
     assert_eq!(code, 200, "{body}");
     let report: serde_json::Value = serde_json::from_str(&body).unwrap();
     crate::contract::testing::validate("settings", &report);
-    let command = crate::commands::settings::settings_report(&data, None, None).unwrap();
+    let command =
+        crate::commands::settings::settings_report(&data, settings::Change::default()).unwrap();
     assert_eq!(report, serde_json::to_value(&command).unwrap());
     assert_eq!(
         (&report["traffic_percent"], &report["rival_limit"]),

@@ -1994,11 +1994,12 @@ impl PlayerListener {
                 return;
             }
         }
+        let section_limit = self.section_admit_limit();
         let state = &mut self.scoring_state;
         if state.dirty.is_empty() && state.dirty_deleted.is_empty() {
             return;
         }
-        if self.outbound.sections.len() >= MAX_PENDING {
+        if self.outbound.sections.len() >= section_limit {
             return;
         }
         // Creations and deletions never wait: host calls on these objects
@@ -2166,7 +2167,9 @@ impl PlayerListener {
             .scoring_state
             .trace
             .then(|| tracing::info_span!("scoring_advance", world_ms = now_ms).entered());
-        if !self.outbound.entries.is_empty() || self.outbound.sections.len() >= MAX_PENDING {
+        if !self.outbound.entries.is_empty()
+            || self.outbound.sections.len() >= self.section_admit_limit()
+        {
             return Ok(());
         }
         let desired_ai = self.desired_ai_scoring(&content)?;

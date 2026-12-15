@@ -74,6 +74,10 @@ mod test_wire;
 mod vehicles;
 
 const MAX_PENDING: usize = 32;
+/// Sections other producers must leave free while an event race still owes
+/// leave or checkpoint frames, so ambient inflow cannot starve DNF exit
+/// (Spike circuitrace_005_nar 2026-12-15: pending=31 room=1, exit needed 2).
+const EVENT_SECTION_HEADROOM: usize = 4;
 const MAX_WORLD_CARS: usize = 128;
 /// Delay from the first glass report to the host teleport (E101 676 ms,
 /// E742 870 ms). The spawn assignment follows the teleport (`PendingSpawn`).
@@ -1488,7 +1492,10 @@ impl PlayerListener {
     /// New player-chosen amounts while the session runs. Populations read
     /// them on their next tick: more traffic fills in at the spawn pacing,
     /// less lets cars retire as they leave the retain range, and a lower
-    /// rival count retires rivals only where no car is shown.
+    /// rival count retires rivals only where no car is shown. The event map
+    /// reads the open-events setting on its next pass
+    /// (`events::discovery`): events appear or go as their unlock
+    /// notifications change, like a REP level change.
     pub(super) fn set_ai_settings(&mut self, ai: crate::ai_settings::AiSettings) {
         self.ai = ai;
         if let Some(traffic) = &mut self.traffic_population {
@@ -4237,7 +4244,8 @@ impl Listener for PlayerListener {
             (
                 "sections",
                 section_slots,
-                MAX_PENDING.saturating_sub(self.outbound.sections.len()),
+                self.section_admit_limit()
+                    .saturating_sub(self.outbound.sections.len()),
             ),
             (
                 "entries",

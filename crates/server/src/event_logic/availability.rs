@@ -21,6 +21,10 @@ pub(crate) use content::tests::level_fixture;
 #[cfg(test)]
 pub(crate) use content::tests::map_volume_fixture;
 #[cfg(test)]
+pub(crate) use content::tests::rep_gated_fixture;
+#[cfg(test)]
+pub(crate) use content::tests::rep_swap_fixture;
+#[cfg(test)]
 pub(crate) use content::tests::swap_fixture;
 #[cfg(test)]
 pub(crate) use content::tests::teleport_fixture;

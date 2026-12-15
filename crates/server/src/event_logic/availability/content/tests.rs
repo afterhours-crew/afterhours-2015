@@ -379,6 +379,104 @@ pub(crate) fn level_fixture(event: &crate::event_logic::Content) -> Arc<Content>
     Arc::new(Content::new(source, &BTreeSet::new()).unwrap())
 }
 
+/// The membership `player ∩ REP level in minimum..=99`, united with the
+/// story condition when `story`, with its range registered on the saved
+/// `RepValuesTable.RepLevel`: the REP half of an installed unlock
+/// notification (READ sprint_race_007, notification 130: "REP level in
+/// 2..=99, or its story mission complete").
+fn rep_unlock(source: &mut Source, manager: &Identity, minimum: i32, story: bool) -> Program {
+    use nfs_content::events::discovery::integers::Store;
+    let id = |index| Identity {
+        asset: "constructed/level".into(),
+        index,
+        instances: vec![],
+    };
+    let (range, input) = (id(1), id(10));
+    source.availability.integers.insert(
+        input.clone(),
+        Store {
+            table: "RepValuesTable".into(),
+            column: "RepLevel".into(),
+            player_manager: manager.clone(),
+        },
+    );
+    let ops = if story {
+        json!([
+            {"Fact":{"Player":manager}}, {"Fact":{"IntegerRange":range}},
+            {"Fact":{"Boolean":"story"}}, {"Combine":["Union",1,2]},
+            {"Combine":["Intersection",0,3]}
+        ])
+    } else {
+        json!([
+            {"Fact":{"Player":manager}}, {"Fact":{"IntegerRange":range}},
+            {"Combine":["Intersection",0,1]}
+        ])
+    };
+    serde_json::from_value(json!({
+        "ops": ops,
+        "ranges": [[range, {"input":input,"input_port":0,"minimum":minimum,"maximum":99}]],
+        "empty_sets": []
+    }))
+    .unwrap()
+}
+
+/// Constructed definition of an ordinary event with the installed unlock
+/// shape, for the open-events setting (DRAFT
+/// `specs/events/open-events.feature`). Its eligibility (area)
+/// notifications hold for the player at a REP level in `minimum..=99` or
+/// with the story condition ([`rep_unlock`]); its mission-switch (scene)
+/// notifications and its start volume hold for the player alone (READ:
+/// installed start-volume programs carry no level range).
+pub(crate) fn rep_gated_fixture(
+    event: &crate::event_logic::Content,
+    minimum: i32,
+) -> Arc<Content> {
+    let base = gated_fixture(event);
+    let mut source = base.source.clone();
+    let manager = base.player_manager().clone();
+    let e = event.event();
+    for program in source.availability.start_volumes.values_mut() {
+        *program = program_of(&manager);
+    }
+    let unlock = rep_unlock(&mut source, &manager, minimum, true);
+    for binding in &mut source.availability.memberships {
+        binding.program = if e
+            .area_notifications
+            .contains(&binding.notification.serializer)
+        {
+            unlock.clone()
+        } else {
+            program_of(&manager)
+        };
+    }
+    Arc::new(Content::new(source, &known()).unwrap())
+}
+
+/// [`swap_fixture`] whose ordinary event is also locked by REP level: its
+/// eligibility (area) notifications hold for the player at a REP level in
+/// `minimum..=99` only, while its other notifications keep the swap (off
+/// while the story condition holds). The narrative variant is unchanged.
+pub(crate) fn rep_swap_fixture(
+    ordinary: (&crate::event_logic::Content, usize),
+    narrative: (&crate::event_logic::Content, usize),
+    minimum: i32,
+) -> Arc<Content> {
+    let base = swap_fixture(ordinary, narrative);
+    let mut source = base.source.clone();
+    let manager = base.player_manager().clone();
+    let e = ordinary.0.event();
+    let unlock = rep_unlock(&mut source, &manager, minimum, false);
+    for binding in &mut source.availability.memberships {
+        if binding.notification.scene_key == e.scene_content_key
+            && e.area_notifications
+                .contains(&binding.notification.serializer)
+        {
+            binding.program = unlock.clone();
+        }
+    }
+    Arc::new(Content::new(source, &known()).unwrap())
+}
+
 #[test]
 fn eligibility_switches_variants_per_participant_and_requires_negative_inputs() {
     let mut state = State::new(content()).unwrap();

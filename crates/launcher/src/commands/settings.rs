@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `settings`: show or change the saved traffic and rival amounts.
+//! `settings`: show or change the saved traffic and rival amounts and the
+//! open-events setting.
 
 use super::Context;
 use crate::{
@@ -10,13 +11,18 @@ use crate::{
     contract::SettingsReport,
     exit::Result,
     paths,
-    settings::{self, Rivals},
+    settings::{self, Change},
 };
 use std::path::Path;
 
 /// Print the saved amounts, or save new ones when an option is given.
 pub fn settings(context: &Context, args: &SettingsArgs) -> Result<()> {
-    let (values, report) = apply(&context.data_dir, args.traffic, args.rivals)?;
+    let change = Change {
+        traffic: args.traffic,
+        rivals: args.rivals,
+        open_events: args.open_events,
+    };
+    let (values, report) = apply(&context.data_dir, change)?;
     context.emit(&report, || {
         let mut lines = Vec::new();
         if report.saved {
@@ -32,46 +38,47 @@ pub fn settings(context: &Context, args: &SettingsArgs) -> Result<()> {
     })
 }
 
-/// The `settings` record, after saving `traffic` and `rivals` when either is
-/// given; the session API's `/v1/settings` answers with it ([`crate::api`]).
-pub(crate) fn settings_report(
-    data: &Path,
-    traffic: Option<u16>,
-    rivals: Option<Rivals>,
-) -> Result<SettingsReport> {
-    Ok(apply(data, traffic, rivals)?.1)
+/// The `settings` record, after saving the values `change` gives, if any;
+/// the session API's `/v1/settings` answers with it ([`crate::api`]).
+pub(crate) fn settings_report(data: &Path, change: Change) -> Result<SettingsReport> {
+    Ok(apply(data, change)?.1)
 }
 
 /// Load the settings, or apply and save the given changes. Saving needs no
 /// session lock: the file is replaced atomically, a session that is starting
 /// reads either version, and a running server applies the new one when it
 /// sees the file change.
-fn apply(
-    data: &Path,
-    traffic: Option<u16>,
-    rivals: Option<Rivals>,
-) -> Result<(settings::Settings, SettingsReport)> {
+fn apply(data: &Path, change: Change) -> Result<(settings::Settings, SettingsReport)> {
     let data = paths::checked_data_path(data, None)?;
-    let change = traffic.is_some() || rivals.is_some();
-    let values = if change {
+    let save = !change.is_empty();
+    let values = if save {
         std::fs::create_dir_all(&data)?;
-        settings::resolve(&data, traffic, rivals)?
+        settings::resolve(&data, change)?
     } else {
         settings::load(&data)?
     };
-    let report = SettingsReport::new(&values, data.join(settings::FILE), change);
+    let report = SettingsReport::new(&values, data.join(settings::FILE), save);
     Ok((values, report))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::Lock;
+    use crate::{session::Lock, settings::Rivals};
+
+    /// A change of the amounts alone.
+    fn amounts(traffic: Option<u16>, rivals: Option<Rivals>) -> Change {
+        Change {
+            traffic,
+            rivals,
+            open_events: None,
+        }
+    }
 
     #[test]
     fn reading_changes_nothing_and_saving_works_while_a_session_runs() {
         let data = crate::testing::scratch("settings-command");
-        let (values, report) = apply(&data, None, None).unwrap();
+        let (values, report) = apply(&data, Change::default()).unwrap();
         assert_eq!(values, settings::Settings::default());
         assert!(!report.saved && !report.file.exists());
         assert_eq!(
@@ -85,12 +92,12 @@ mod tests {
         );
         crate::contract::testing::validate("settings", &report);
 
-        let (values, report) = apply(&data, Some(200), Some(Rivals::Count(0))).unwrap();
+        let (values, report) = apply(&data, amounts(Some(200), Some(Rivals::Count(0)))).unwrap();
         assert_eq!((values.traffic_percent, values.rival_limit), (200, Some(0)));
         assert!(report.saved && report.file.exists());
         assert_eq!((report.traffic_percent, report.rival_limit), (200, Some(0)));
         crate::contract::testing::validate("settings", &report);
-        let (_, report) = apply(&data, None, None).unwrap();
+        let (_, report) = apply(&data, Change::default()).unwrap();
         assert_eq!((report.traffic_percent, report.rival_limit), (200, Some(0)));
         assert!(!report.saved);
 
@@ -103,7 +110,7 @@ mod tests {
             (Some(0), Some(Rivals::Count(0)), (0, Some(0))),
             (Some(100), Some(Rivals::Original), (100, None)),
         ] {
-            let (_, report) = apply(&data, traffic, rivals).unwrap();
+            let (_, report) = apply(&data, amounts(traffic, rivals)).unwrap();
             assert!(report.saved);
             assert_eq!((report.traffic_percent, report.rival_limit), expected);
             let saved = settings::load(&data).unwrap();
@@ -117,13 +124,13 @@ mod tests {
         assert_eq!(leftovers, 0);
         drop(session);
         // A later session starts with the last saved values.
-        let (_, report) = apply(&data, None, None).unwrap();
+        let (_, report) = apply(&data, Change::default()).unwrap();
         assert_eq!((report.traffic_percent, report.rival_limit), (100, None));
 
         // A damaged file is reported, not replaced.
         std::fs::write(data.join(settings::FILE), b"{\"traffic_percent\": 900}").unwrap();
-        assert!(apply(&data, None, None).is_err());
-        assert!(apply(&data, Some(100), None).is_err());
+        assert!(apply(&data, Change::default()).is_err());
+        assert!(apply(&data, amounts(Some(100), None)).is_err());
         std::fs::remove_dir_all(data).unwrap();
     }
 }

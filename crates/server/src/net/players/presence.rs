@@ -105,7 +105,9 @@ impl PlayerListener {
         let Some(content) = self.presence_content() else {
             return Ok(());
         };
-        if self.presence.state.failed() || self.outbound.sections.len() >= MAX_PENDING {
+        if self.presence.state.failed()
+            || self.outbound.sections.len() >= self.section_admit_limit()
+        {
             return Ok(());
         }
         let participants: Vec<u16> = self.players.player_participants().collect();
@@ -134,7 +136,8 @@ impl PlayerListener {
         } else {
             split_scenes(records, nfs_world::application::OUTBOUND_FRAME_BITS - 96)?
         };
-        if sections.len() > MAX_PENDING.saturating_sub(self.outbound.sections.len()) {
+        if sections.len() > self.section_admit_limit().saturating_sub(self.outbound.sections.len())
+        {
             return Ok(());
         }
         for participant in &participants {

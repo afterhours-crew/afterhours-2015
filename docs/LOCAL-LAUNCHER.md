@@ -84,6 +84,10 @@ when the game is started.
 
 ## Build from source
 
+On Windows, after the tools below are installed, you can use the root helpers
+`build.bat`, `start.bat`, and `save-edit.bat` (open events, local cash/REP
+edits). Details: [SOURCE-PLAY-WINDOWS.md](SOURCE-PLAY-WINDOWS.md).
+
 Open an ordinary, unelevated terminal and clone the public repository:
 
 ```sh

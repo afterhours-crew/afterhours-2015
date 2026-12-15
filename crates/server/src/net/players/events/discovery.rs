@@ -45,6 +45,9 @@ struct Model {
 struct Memo {
     roster: BTreeSet<u64>,
     presented_level: Option<i32>,
+    /// The open-events setting of the evaluation
+    /// ([`availability::Content::rep_level_gate`]).
+    open_events: bool,
     states: Vec<(u64, Vec<Site>, bool)>,
     result: BTreeMap<u64, availability::Participant>,
     /// Every participant's notifications of `result` (what `wanted` is set to).
@@ -96,6 +99,7 @@ impl State {
         roster: &BTreeSet<u64>,
         scene: Option<&crate::prologue::membership::Session>,
         presented_level: Option<i32>,
+        open_events: bool,
     ) -> Result<(), String> {
         if self
             .model
@@ -127,6 +131,7 @@ impl State {
             && let Some(memo) = &model.memo
             && memo.roster == *roster
             && memo.presented_level == presented_level
+            && memo.open_events == open_events
             && memo.states.iter().all(|(participant, sites, value)| {
                 states_value(scene, *participant, sites) == Some(*value)
             })
@@ -163,6 +168,17 @@ impl State {
                         }
                         value
                     }
+                    // Open events (`ai_settings::AiSettings::open_events`,
+                    // DRAFT `specs/events/open-events.feature`): every
+                    // authored REP-level range is answered as met, so an
+                    // ordinary event's unlock notification holds whatever
+                    // the saved level or story progress. No other fact is
+                    // answered differently: the variant switch, the
+                    // free-roam states and Prestige mode keep their
+                    // authored outcome.
+                    Fact::IntegerRange(id) if open_events && content.rep_level_gate(id) => {
+                        Some(true)
+                    }
                     Fact::IntegerRange(id) if presented_level.is_some() => {
                         let (range, store) = content.integer(id)?;
                         if store.table == "RepValuesTable" && store.column == "RepLevel" {
@@ -187,6 +203,7 @@ impl State {
             model.memo = Some(Memo {
                 roster: roster.clone(),
                 presented_level,
+                open_events,
                 states,
                 result: result.clone(),
                 wanted: self.wanted.clone(),
@@ -331,6 +348,7 @@ impl PlayerListener {
                             &roster,
                             self.published_membership.as_ref(),
                             None,
+                            self.ai.open_events(),
                         )
                     }
                     _ => Err("committed save or progression content missing".into()),
@@ -479,6 +497,7 @@ impl PlayerListener {
         };
         let roster = self.event_map_roster();
         let scene = self.published_membership.as_ref();
+        let open_events = self.ai.open_events();
         let mut projection = self.event_discovery.clone();
         let result = (|| {
             projection.project(
@@ -488,9 +507,18 @@ impl PlayerListener {
                 &roster,
                 scene,
                 Some(old_level),
+                open_events,
             )?;
             let old = std::mem::take(&mut projection.wanted);
-            projection.project(content, progression, loaded, &roster, scene, None)?;
+            projection.project(
+                content,
+                progression,
+                loaded,
+                &roster,
+                scene,
+                None,
+                open_events,
+            )?;
             let changes: Vec<_> = old
                 .difference(&projection.wanted)
                 .filter(|site| projection.enabled.contains(site))

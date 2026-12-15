@@ -1832,4 +1832,5 @@ fn the_post_309_story_races_are_in_the_startup_roster_as_dual_legs() {
 }
 
 mod memo;
+mod open_events;
 mod pool;

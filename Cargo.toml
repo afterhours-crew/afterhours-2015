@@ -17,6 +17,7 @@ members = [
     "crates/launcher",
     "crates/launcher-sys",
     "crates/bundle",
+    "crates/save-edit",
 ]
 resolver = "3"
 

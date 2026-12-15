@@ -1188,6 +1188,21 @@ impl PlayerListener {
         self.events = events;
         self
     }
+    /// Whether an in-progress race or restart still needs section headroom for
+    /// its own leave and checkpoint frames.
+    fn event_reserves_section_headroom(&self) -> bool {
+        self.event_state.entries.values().any(|e| e.race.is_some())
+            || !self.event_state.restarts.is_empty()
+    }
+    /// Section queue depth ambient producers may fill to. The event step itself
+    /// still uses [`MAX_PENDING`] so it can spend the reserved slots.
+    pub(in crate::net::players) fn section_admit_limit(&self) -> usize {
+        if self.event_reserves_section_headroom() {
+            MAX_PENDING.saturating_sub(EVENT_SECTION_HEADROOM)
+        } else {
+            MAX_PENDING
+        }
+    }
     /// Schedule transactional teardown after a fault. Keep command ownership and
     /// delegation until its release can be published. A second fault in teardown
     /// requires closing the session instead of abandoning owned objects.
@@ -1546,13 +1561,29 @@ impl PlayerListener {
         let mut completions = Vec::new();
         // This event path implements normal-mode humans; AI
         // racers and roaming rivals are outside the authored invitation set.
-        for content in catalog.iter().filter(|_| full) {
+        // Hold catalog invitation writes while a race still owns the driver:
+        // open-events can owe many invitation sections at once, and bundling
+        // them into the same transactional pass as checkpoints or DNF exit
+        // rolls the whole pass back when the section queue is tight (Spike
+        // circuitrace_005_nar 2026-12-15).
+        let hold_invitations = state.entries.values().any(|e| e.race.is_some())
+            || !state.restarts.is_empty();
+        // Open-events can flip many invitation flags at once. Publish a few
+        // per pass so free-roam unlocks drain without filling the section
+        // queue ahead of a later race.
+        const INVITATION_BATCH: usize = 8;
+        let mut invitation_budget = INVITATION_BATCH;
+        for content in catalog.iter().filter(|_| full && !hold_invitations) {
+            if invitation_budget == 0 {
+                break;
+            }
             let eligible_humans = players
                 .player_participants()
                 .filter(|&p| self.event_available(content, p))
                 .count();
             if let Some(record) = content.invitation_update(&mut players, eligible_humans)? {
                 out.records.push(record);
+                invitation_budget -= 1;
             }
         }
         let (resumed, active) = self.event_active(&state);
@@ -2127,21 +2158,66 @@ impl PlayerListener {
             Some((sessions, requests))
         };
         let tutorial_requests = tutorials.as_ref().map_or(0, |(_, r)| r.len());
-        if out.rpcs.len()
+        let sections_needed =
+            sections.len() + usize::from(next_frame.is_some()) + out.result_sections.len();
+        let exit_chosen = state.entries.iter().any(|(participant, entry)| {
+            entry.race.as_ref().is_some_and(|race| {
+                race.exit.is_some()
+                    && self
+                        .event_state
+                        .entries
+                        .get(participant)
+                        .and_then(|live| live.race.as_ref())
+                        .is_none_or(|live| live.exit != race.exit)
+            })
+        });
+        let capacity_exceeded = out.rpcs.len()
             > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
             || out.entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())
-            || sections.len() + usize::from(next_frame.is_some()) + out.result_sections.len()
-                > MAX_PENDING.saturating_sub(self.outbound.sections.len())
+            || sections_needed > MAX_PENDING.saturating_sub(self.outbound.sections.len())
             || out.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
             || out.teleports.len() > MAX_PENDING.saturating_sub(self.pending_teleports.len())
             || out.speedwalls.len() + out.result_sections.len()
                 > MAX_PENDING
                     .saturating_sub(self.pending_speedwalls.len() + self.speedwall_sections.len())
             || out.story.len() + tutorial_requests
-                > MAX_PENDING.saturating_sub(self.story_pending.len())
-        {
-            // Retry the same inputs and allocations after the queues drain.
-            return Ok(());
+                > MAX_PENDING.saturating_sub(self.story_pending.len());
+        if capacity_exceeded {
+            // A leave/DNF choice that needs more than one free section otherwise
+            // retries forever while ambient producers keep the queue at
+            // MAX_PENDING-1 (Spike circuitrace_005_nar: TimedOut every tick,
+            // driver stuck in the race). Drop the oldest queued sections until
+            // this exit fits; other deferred passes still wait for a drain.
+            if exit_chosen {
+                while sections_needed > MAX_PENDING.saturating_sub(self.outbound.sections.len()) {
+                    if self.outbound.sections.pop_front().is_none() {
+                        break;
+                    }
+                }
+            }
+            if out.rpcs.len()
+                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
+                || out.entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())
+                || sections_needed > MAX_PENDING.saturating_sub(self.outbound.sections.len())
+                || out.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
+                || out.teleports.len() > MAX_PENDING.saturating_sub(self.pending_teleports.len())
+                || out.speedwalls.len() + out.result_sections.len()
+                    > MAX_PENDING.saturating_sub(
+                        self.pending_speedwalls.len() + self.speedwall_sections.len(),
+                    )
+                || out.story.len() + tutorial_requests
+                    > MAX_PENDING.saturating_sub(self.story_pending.len())
+            {
+                // Retry the same inputs and allocations after the queues drain.
+                return Ok(());
+            }
+            if exit_chosen {
+                tracing::warn!(
+                    pending = self.outbound.sections.len(),
+                    sections_needed,
+                    "owned event exit made room in a full section queue"
+                );
+            }
         }
         let mut population = self.population.clone();
         if let Some(registrations) = out.registrations {

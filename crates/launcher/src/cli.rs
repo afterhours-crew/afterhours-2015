@@ -110,6 +110,15 @@ pub struct SessionArgs {
     #[arg(long, value_name = "COUNT", value_parser = crate::settings::parse_rivals)]
     pub rivals: Option<crate::settings::Rivals>,
 
+    /// Open every race on the map: `on` or `off`.
+    ///
+    /// With `on` every event is open whatever your REP level or story
+    /// progress; a story mission still shows its own version of a race
+    /// while it is open. `off` is the original game. Saved in settings.json
+    /// in the data directory like --traffic.
+    #[arg(long, value_name = "ON|OFF", value_parser = crate::settings::parse_switch)]
+    pub open_events: Option<bool>,
+
     /// Report the session as JSON lines on stdout instead of console text.
     ///
     /// One object per line: `session` when the session directory exists,
@@ -314,6 +323,11 @@ pub struct SettingsArgs {
     /// `original`.
     #[arg(long, value_name = "COUNT", value_parser = crate::settings::parse_rivals)]
     pub rivals: Option<crate::settings::Rivals>,
+
+    /// Save whether every race on the map is open whatever your REP level
+    /// or story progress: `on` or `off` (the original game).
+    #[arg(long, value_name = "ON|OFF", value_parser = crate::settings::parse_switch)]
+    pub open_events: Option<bool>,
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -433,14 +447,14 @@ pub enum Command {
     /// game crash dumps written during the session. Every read is bounded.
     Sessions(SessionsArgs),
 
-    /// Show or change the saved traffic and rival amounts.
+    /// Show or change the saved traffic and rival amounts and open events.
     ///
     /// Without options, prints the values in settings.json in the data
     /// directory, or the original ones when there is no file yet, and
-    /// changes nothing. --traffic and --rivals save new values, as they do on
-    /// `start` and `serve`; a running session applies them within about a
-    /// second and later sessions start with them. The record also gives the
-    /// largest values this build accepts.
+    /// changes nothing. --traffic, --rivals and --open-events save new
+    /// values, as they do on `start` and `serve`; a running session applies
+    /// them within about a second and later sessions start with them. The
+    /// record also gives the largest values this build accepts.
     Settings(SettingsArgs),
 
     /// Show the version, the JSON record versions and the capabilities.
@@ -697,9 +711,31 @@ mod tests {
             .unwrap()
             .command
         {
-            Command::Settings(args) => assert_eq!((args.traffic, args.rivals), (None, None)),
+            Command::Settings(args) => assert_eq!(
+                (args.traffic, args.rivals, args.open_events),
+                (None, None, None)
+            ),
             other => panic!("{other:?}"),
         }
+        for (value, expected) in [("on", true), ("off", false)] {
+            match Cli::try_parse_from(["nfs-afterhours", "settings", "--open-events", value])
+                .unwrap()
+                .command
+            {
+                Command::Settings(args) => assert_eq!(
+                    (args.traffic, args.rivals, args.open_events),
+                    (None, None, Some(expected))
+                ),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(
+            Cli::try_parse_from(["nfs-afterhours", "settings", "--open-events"]).is_err(),
+            "the switch needs on or off"
+        );
+        assert!(
+            Cli::try_parse_from(["nfs-afterhours", "settings", "--open-events", "yes"]).is_err()
+        );
         match Cli::try_parse_from([
             "nfs-afterhours",
             "settings",

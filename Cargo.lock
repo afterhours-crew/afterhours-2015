@@ -447,6 +447,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nfs-save-edit"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "nfs-services",
+ "nfs-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nfs-server"
 version = "0.1.0"
 dependencies = [

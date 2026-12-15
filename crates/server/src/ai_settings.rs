@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Player-chosen amounts of ambient traffic and roaming rivals. The defaults
+//! Player-chosen amounts of ambient traffic and roaming rivals, and whether
+//! every event's REP-level gate is treated as met (open events). The defaults
 //! reproduce the original game; any other value is explicit host policy.
 
 use nfs_world::replication::players::ai::MAX_AI;
@@ -30,6 +31,7 @@ const _: () = assert!(RIVAL_CAR_RESERVE < MAX_AI);
 pub struct AiSettings {
     traffic_percent: u16,
     rival_limit: Option<u16>,
+    open_events: bool,
 }
 
 impl Default for AiSettings {
@@ -37,6 +39,7 @@ impl Default for AiSettings {
         Self {
             traffic_percent: 100,
             rival_limit: None,
+            open_events: false,
         }
     }
 }
@@ -46,7 +49,8 @@ pub enum Error {
     TrafficPercent,
     RivalLimit,
     /// Not the launcher's `settings.json` shape: a JSON object with only
-    /// `traffic_percent` (integer) and `rival_limit` (integer or null).
+    /// `traffic_percent` (integer), `rival_limit` (integer or null) and
+    /// `open_events` (Boolean).
     File,
 }
 
@@ -57,7 +61,7 @@ impl std::fmt::Display for Error {
             Self::RivalLimit => write!(f, "rivals must be 0 to {MAX_RIVALS}"),
             Self::File => write!(
                 f,
-                "settings must be an object with traffic_percent and rival_limit"
+                "settings must be an object with traffic_percent, rival_limit and open_events"
             ),
         }
     }
@@ -86,7 +90,18 @@ impl AiSettings {
         Ok(Self {
             traffic_percent,
             rival_limit,
+            open_events: false,
         })
+    }
+
+    /// The same amounts with open events switched on or off. While on, the
+    /// host treats every event's authored REP-level gate as met, so each
+    /// ordinary event is offered whatever the driver's REP level or story
+    /// progress; every other authored condition still applies (a story
+    /// variant replaces its ordinary event while its mission is open).
+    pub fn with_open_events(mut self, open_events: bool) -> Self {
+        self.open_events = open_events;
+        self
     }
 
     pub fn traffic_percent(&self) -> u16 {
@@ -97,6 +112,10 @@ impl AiSettings {
         self.rival_limit
     }
 
+    pub fn open_events(&self) -> bool {
+        self.open_events
+    }
+
     /// Parse the launcher's `settings.json`: missing fields are the
     /// originals, unknown fields and out-of-range values are refused.
     pub fn from_json(bytes: &[u8]) -> Result<Self, Error> {
@@ -104,10 +123,14 @@ impl AiSettings {
         let object = value.as_object().ok_or(Error::File)?;
         if object
             .keys()
-            .any(|key| key != "traffic_percent" && key != "rival_limit")
+            .any(|key| key != "traffic_percent" && key != "rival_limit" && key != "open_events")
         {
             return Err(Error::File);
         }
+        let open_events = match object.get("open_events") {
+            None => false,
+            Some(value) => value.as_bool().ok_or(Error::File)?,
+        };
         let traffic_percent = match object.get("traffic_percent") {
             None => 100,
             Some(value) => match value.as_u64().ok_or(Error::File)? {
@@ -129,7 +152,7 @@ impl AiSettings {
                 limit => Some(u16::try_from(limit).map_err(|_| Error::RivalLimit)?),
             },
         };
-        Self::new(traffic_percent, rival_limit)
+        Ok(Self::new(traffic_percent, rival_limit)?.with_open_events(open_events))
     }
 }
 
@@ -245,6 +268,44 @@ mod tests {
             ("", Error::File),
         ] {
             assert_eq!(read(text), Err(error), "{text}");
+        }
+    }
+
+    // Spec: EVT-OPEN-005 (partly: the server reads the saved key and refuses a malformed one; saving it and starting a session with it are the launcher's)
+    #[test]
+    fn open_events_is_off_by_default_and_read_from_the_settings_file() {
+        assert!(!AiSettings::default().open_events());
+        let open = AiSettings::default().with_open_events(true);
+        assert!(open.open_events());
+        assert_ne!(open, AiSettings::default());
+        assert_eq!((open.traffic_percent(), open.rival_limit()), (100, None));
+        assert_eq!(open.with_open_events(false), AiSettings::default());
+        assert_eq!(
+            AiSettings::new(40, Some(3)).map(|s| s.open_events()),
+            Ok(false)
+        );
+        let read = |text: &str| AiSettings::from_json(text.as_bytes());
+        assert_eq!(read(r#"{"open_events": true}"#), Ok(open));
+        assert_eq!(
+            read(r#"{"open_events": false}"#),
+            Ok(AiSettings::default())
+        );
+        // A file saved before the key existed reads as off.
+        assert_eq!(
+            read(r#"{"traffic_percent": 100, "rival_limit": null}"#),
+            Ok(AiSettings::default())
+        );
+        assert_eq!(
+            read(r#"{"traffic_percent": 50, "rival_limit": 2, "open_events": true}"#),
+            Ok(AiSettings::new(50, Some(2)).unwrap().with_open_events(true))
+        );
+        for bad in [
+            r#"{"open_events": 1}"#,
+            r#"{"open_events": "on"}"#,
+            r#"{"open_events": null}"#,
+            r#"{"open_event": true}"#,
+        ] {
+            assert_eq!(read(bad), Err(Error::File), "{bad}");
         }
     }
 

@@ -167,7 +167,8 @@ impl GameEndpoints {
 
 /// The body of `PUT /v1/settings`: the `settings` record's fields to save,
 /// within the bounds that record reports. A field left out keeps its saved
-/// value; `"rival_limit": null` restores the original number of rivals.
+/// value; `"rival_limit": null` restores the original number of rivals and
+/// `"open_events"` is `true` or `false`.
 /// At least one field is required; any other field is refused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -178,11 +179,19 @@ pub struct SettingsChange {
     /// Roaming rivals kept active; `Some(None)` is `null`, the original.
     #[serde(default, deserialize_with = "number_or_null")]
     pub rival_limit: Option<Option<u16>>,
+    /// Whether every event is open whatever the REP level or story progress.
+    #[serde(default, deserialize_with = "boolean")]
+    pub open_events: Option<bool>,
 }
 
 /// A field that is present must be a number; `null` is refused.
 fn number<'de, D: Deserializer<'de>>(input: D) -> std::result::Result<Option<u16>, D::Error> {
     u16::deserialize(input).map(Some)
+}
+
+/// A field that is present must be `true` or `false`; `null` is refused.
+fn boolean<'de, D: Deserializer<'de>>(input: D) -> std::result::Result<Option<bool>, D::Error> {
+    bool::deserialize(input).map(Some)
 }
 
 /// A field that is present is a number or `null`.
@@ -193,16 +202,17 @@ fn number_or_null<'de, D: Deserializer<'de>>(
 }
 
 impl SettingsChange {
-    /// Parse a request body into the `--traffic` and `--rivals` values it
-    /// stands for, checked as the command line checks them.
-    pub fn parse(body: &[u8]) -> std::result::Result<(Option<u16>, Option<Rivals>), String> {
+    /// Parse a request body into the `--traffic`, `--rivals` and
+    /// `--open-events` values it stands for, checked as the command line
+    /// checks them.
+    pub fn parse(body: &[u8]) -> std::result::Result<settings::Change, String> {
         // Serde would also read a struct from an array of its fields.
         if body.trim_ascii_start().first() != Some(&b'{') {
             return Err("the body must be a JSON object.".into());
         }
         let change: Self = serde_json::from_slice(body).map_err(|e| e.to_string())?;
         if change == Self::default() {
-            return Err("send traffic_percent, rival_limit or both.".into());
+            return Err("send traffic_percent, rival_limit or both, or open_events.".into());
         }
         if change
             .traffic_percent
@@ -224,7 +234,11 @@ impl SettingsChange {
                 ));
             }
         };
-        Ok((change.traffic_percent, rivals))
+        Ok(settings::Change {
+            traffic: change.traffic_percent,
+            rivals,
+            open_events: change.open_events,
+        })
     }
 }
 
@@ -241,10 +255,9 @@ pub trait Control: Send + Sync + 'static {
     fn play(&self) -> Result<PlayReport>;
     /// `settings --json`.
     fn settings(&self) -> Result<SettingsReport>;
-    /// `settings --json` with `--traffic` and `--rivals`, given as checked
-    /// values: save them, then report.
-    fn save_settings(&self, traffic: Option<u16>, rivals: Option<Rivals>)
-    -> Result<SettingsReport>;
+    /// `settings --json` with `--traffic`, `--rivals` and `--open-events`,
+    /// given as checked values: save them, then report.
+    fn save_settings(&self, change: settings::Change) -> Result<SettingsReport>;
     /// `profile --json`: the selected save.
     fn profile(&self) -> Result<Profile>;
     /// Read the selected account's story checkpoints.
@@ -601,7 +614,7 @@ fn save_settings(
         );
     }
     match SettingsChange::parse(&body) {
-        Ok((traffic, rivals)) => answer(stream, control.save_settings(traffic, rivals)),
+        Ok(change) => answer(stream, control.save_settings(change)),
         Err(why) => refuse(stream, 400, &[], &format!("Invalid settings: {why}")),
     }
 }
@@ -779,16 +792,12 @@ impl Control for LiveControl {
     }
     fn settings(&self) -> Result<SettingsReport> {
         self.here()?;
-        crate::commands::settings::settings_report(&self.data, None, None)
+        crate::commands::settings::settings_report(&self.data, settings::Change::default())
     }
-    fn save_settings(
-        &self,
-        traffic: Option<u16>,
-        rivals: Option<Rivals>,
-    ) -> Result<SettingsReport> {
+    fn save_settings(&self, change: settings::Change) -> Result<SettingsReport> {
         self.here()?;
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
-        crate::commands::settings::settings_report(&self.data, traffic, rivals)
+        crate::commands::settings::settings_report(&self.data, change)
     }
     fn profile(&self) -> Result<Profile> {
         self.here()?;

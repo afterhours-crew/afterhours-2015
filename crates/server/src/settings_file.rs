@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Live traffic and rival amounts. The server checks the player's
-//! `settings.json` once a second by metadata only (modified time and
+//! Live traffic and rival amounts and the open-events setting. The server
+//! checks the player's `settings.json` once a second by metadata only (modified time and
 //! length, which does not open the file for reading) and reads and
 //! validates it only when either differs from the last check. A missing,
 //! oversized or invalid file keeps the current settings and is logged once.
@@ -179,7 +179,9 @@ pub async fn watch(
                     new_traffic_percent = new.traffic_percent(),
                     old_rival_limit = ?old.rival_limit(),
                     new_rival_limit = ?new.rival_limit(),
-                    "traffic and rival settings changed; running sessions apply them now"
+                    old_open_events = old.open_events(),
+                    new_open_events = new.open_events(),
+                    "traffic, rival and open-events settings changed; running sessions apply them now"
                 );
                 sender.send_replace(new);
             }
@@ -292,6 +294,43 @@ mod tests {
         files.write(6, r#"{"traffic_percent": 100, "rival_limit": null}"#);
         assert_eq!(watcher.poll(&files), Outcome::Unchanged);
         assert_eq!(files.reads.get(), reads + 1);
+    }
+
+    // Spec: EVT-OPEN-004 (partly: the watcher publishes a change of the key alone, each way; the session's map follows in `net::players::events::tests::availability::open_events`)
+    #[test]
+    fn a_change_of_open_events_alone_is_published_each_way() {
+        let files = Fake::default();
+        files.write(1, r#"{"traffic_percent": 100, "rival_limit": null}"#);
+        let mut watcher = Watcher::new("settings.json".into(), AiSettings::default());
+        assert_eq!(watcher.poll(&files), Outcome::Unchanged);
+        let open = AiSettings::default().with_open_events(true);
+        files.write(
+            2,
+            r#"{"traffic_percent": 100, "rival_limit": null, "open_events": true}"#,
+        );
+        assert_eq!(
+            watcher.poll(&files),
+            Outcome::Applied {
+                old: AiSettings::default(),
+                new: open
+            }
+        );
+        assert_eq!(watcher.poll(&files), Outcome::Unchanged);
+        files.write(
+            3,
+            r#"{"traffic_percent": 100, "rival_limit": null, "open_events": false}"#,
+        );
+        assert_eq!(
+            watcher.poll(&files),
+            Outcome::Applied {
+                old: open,
+                new: AiSettings::default()
+            }
+        );
+        // A malformed key keeps the current settings.
+        files.write(4, r#"{"open_events": "yes"}"#);
+        assert_eq!(watcher.poll(&files), Outcome::Invalid(Some(Error::File)));
+        assert_eq!(watcher.current(), AiSettings::default());
     }
 
     #[test]

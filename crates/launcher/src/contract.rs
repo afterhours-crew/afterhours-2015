@@ -294,8 +294,9 @@ impl PlayReport {
     }
 }
 
-/// `settings --json`: the saved traffic and rival amounts, which every later
-/// `setup`, `serve` and `start` uses and a running session applies.
+/// `settings --json`: the saved traffic and rival amounts and the open-events
+/// setting, which every later `setup`, `serve` and `start` uses and a
+/// running session applies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct SettingsReport {
     pub version: u32,
@@ -305,6 +306,10 @@ pub struct SettingsReport {
     /// Roaming rivals kept active; 0 turns them off and `null` keeps the
     /// original number.
     pub rival_limit: Option<u16>,
+    /// Whether every race on the map is open whatever the driver's REP
+    /// level or story progress; `false` is the original game. A story
+    /// mission still shows its own version of a race while it is open.
+    pub open_events: bool,
     /// Largest `traffic_percent` this build accepts.
     pub max_traffic_percent: u16,
     /// Largest `rival_limit` this build accepts.
@@ -329,6 +334,7 @@ impl SettingsReport {
             version: <Self as Record>::VERSION,
             traffic_percent: settings.traffic_percent,
             rival_limit: settings.rival_limit,
+            open_events: settings.open_events,
             max_traffic_percent: crate::settings::MAX_TRAFFIC_PERCENT,
             max_rivals: crate::settings::MAX_RIVALS,
             rivals_above_original: crate::settings::RIVALS_ABOVE_ORIGINAL,

@@ -495,6 +495,7 @@ fn executes_evt_map_001() {
     );
 }
 
+mod open_events;
 mod swap_notifications;
 
 /// An ordinary event the driver cannot see on the map still has its start

@@ -1896,7 +1896,8 @@ pub async fn run_world<I: WorldIo>(
                 connection,
                 traffic_percent = settings.traffic_percent(),
                 rival_limit = ?settings.rival_limit(),
-                "traffic and rival settings applied to this session"
+                open_events = settings.open_events(),
+                "traffic, rival and open-events settings applied to this session"
             );
         }
         // Time-driven state advances in `world_ticks`, before each input.

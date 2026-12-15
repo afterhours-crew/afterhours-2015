@@ -200,7 +200,14 @@ fn start_session(
         let _lock = session::Lock::acquire(&data)?;
         paths::checked_data_path(&run, report.game_directory.as_deref())?;
         // Saved under the lock so concurrent launches never interleave writes.
-        let settings = settings::resolve(&data, args.traffic, args.rivals)?;
+        let settings = settings::resolve(
+            &data,
+            settings::Change {
+                traffic: args.traffic,
+                rivals: args.rivals,
+                open_events: args.open_events,
+            },
+        )?;
         std::fs::create_dir_all(&run)?;
         paths::checked_data_path(&run, report.game_directory.as_deref())?;
         let request = Request {
@@ -247,7 +254,7 @@ fn start_session(
         crate::terminal::detail(
             "Traffic and rivals",
             format!(
-                "{} (change with --traffic and --rivals, or edit {})",
+                "{} (change with --traffic, --rivals and --open-events, or edit {})",
                 settings.describe(),
                 data.join(settings::FILE).display()
             ),

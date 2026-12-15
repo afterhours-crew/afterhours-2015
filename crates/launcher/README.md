@@ -32,8 +32,8 @@ nfs-afterhours story --preview <CHECKPOINT>  preview the server-owned edit, with
 nfs-afterhours car-images [--game-dir <DIR>]  decode car pictures from the game into the data folder
 nfs-afterhours map-images [--game-dir <DIR>]  decode the world map from the game into the data folder
 nfs-afterhours sessions [--limit N] [--id <ID>]  summarize session folders and logs; change nothing
-nfs-afterhours settings [--traffic <PERCENT>] [--rivals <COUNT|original>]
-                                            show or save traffic and rivals for later sessions
+nfs-afterhours settings [--traffic <PERCENT>] [--rivals <COUNT|original>] [--open-events on|off]
+                                            show or save traffic, rivals and open events for later sessions
 nfs-afterhours version                      program, JSON record versions and capabilities
 nfs-afterhours schema <RECORD>              print the JSON Schema of one --json record
 nfs-afterhours recover --account-id <ID>    restore account.json for an existing database
@@ -239,8 +239,8 @@ session's last status, and answers:
 | `GET /v1/events` | the session's `event` records as server-sent events |
 | `POST /v1/stop` | the `stop` record: close the game, then the server, as `stop --json` |
 | `POST /v1/play` | the `play` record: start the game in a `serve` session, as `play --json` |
-| `GET /v1/settings` | the `settings` record: the saved traffic and rivals, as `settings --json` |
-| `PUT /v1/settings` | the `settings` record after saving new amounts, as `settings --json` with `--traffic` and `--rivals` |
+| `GET /v1/settings` | the `settings` record: the saved traffic, rivals and open events, as `settings --json` |
+| `PUT /v1/settings` | the `settings` record after saving new amounts, as `settings --json` with `--traffic`, `--rivals` and `--open-events` |
 | `GET /v1/profile` | the `profile` record of the selected save, as `profile --json` |
 | `GET /v1/profiles` | the `profile-list` record: every save, as `profile --list --json` |
 | `GET /v1/profiles/<id>` | the `profile` record of that save, as `profile --account-id <id> --json` |
@@ -686,7 +686,7 @@ existing data directories keep working.
 | `events` | the JSON-lines event stream |
 | `api` | the session API: `api/hub` keeps the events for its streams, `api/http` the bounded HTTP subset it speaks |
 | `map_feed` | the server's map frames: the newest-line latch, their checks and which become `map-feed` events |
-| `settings` | the saved traffic and rival amounts in `settings.json` and their server options |
+| `settings` | the saved traffic, rival amounts and open events in `settings.json` and their server options |
 | `paths`, `records`, `session`, `install`, `digest`, `compat`, `marker`, `clock` | portable pieces with their own unit tests |
 
 ## Testing

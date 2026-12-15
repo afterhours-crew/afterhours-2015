@@ -107,6 +107,7 @@ fn parse_from(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args
     let (mut auth_config, mut local_identity) = (None, None);
     let (mut game_dir, mut content_cache) = (None, None);
     let (mut traffic_percent, mut rival_limit) = (100u16, None);
+    let mut open_events = false;
     let mut settings_file = None;
     let mut map_feed = false;
     while let Some(flag) = args.next() {
@@ -117,6 +118,7 @@ fn parse_from(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args
         match flag.to_str() {
             Some("--record-protocol") if !record_protocol => record_protocol = true,
             Some("--map-feed") if !map_feed => map_feed = true,
+            Some("--open-events") if !open_events => open_events = true,
             Some("--root") => root = value()?.into(),
             Some("--output") => output = Some(PathBuf::from(value()?)),
             Some("--stop-file") => stop_file = Some(PathBuf::from(value()?)),
@@ -227,7 +229,8 @@ fn parse_from(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args
         return Err("idle must be 1..3600 s and qos 1..86400 s".into());
     }
     let ai = nfs_server::ai_settings::AiSettings::new(traffic_percent, rival_limit)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .with_open_events(open_events);
     let generated = game_dir.is_some();
     if generated
         && (item_content.is_some() || persistent_content.is_some() || world_mac_template.is_some())
@@ -2162,6 +2165,24 @@ mod tests {
             args.extend([flag.into(), value.into()]);
             assert!(parse_from(args.into_iter()).is_err(), "{flag} {value}");
         }
+    }
+
+    // Spec: EVT-OPEN-005 (partly: the server takes the launcher's flag; the launcher's save and start are bound in the launcher)
+    #[test]
+    fn open_events_is_one_flag_without_a_value_and_off_by_default() {
+        let parsed = parse_from(configured().into_iter()).unwrap();
+        assert!(!parsed.ai.open_events(), "the original game by default");
+        let mut args = configured();
+        args.extend([
+            "--traffic-percent".into(),
+            "50".into(),
+            "--open-events".into(),
+        ]);
+        let parsed = parse_from(args.clone().into_iter()).unwrap();
+        assert!(parsed.ai.open_events());
+        assert_eq!(parsed.ai.traffic_percent(), 50, "the amounts are kept");
+        args.push("--open-events".into());
+        assert!(parse_from(args.into_iter()).is_err(), "given twice");
     }
 
     #[test]

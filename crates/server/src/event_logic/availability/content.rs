@@ -283,6 +283,20 @@ impl Content {
         let range = self.ranges.get(id)?;
         Some((range, self.source.availability.integers.get(&range.input)?))
     }
+    /// Whether an authored integer range reads the driver's REP level. READ,
+    /// installed availability (all 234 variants): every range of the model
+    /// is one (`RepValuesTable.RepLevel`), in a notification membership
+    /// only, with the maximum 99 and a minimum of 0 to 50, or 999 for the
+    /// events no REP level unlocks. It is the REP half of an ordinary
+    /// event's unlock notification ("REP level in range, or its story
+    /// mission complete"); a narrative or Prestige variant's own
+    /// notification authors 0 to 99, which every level meets. The
+    /// open-events setting answers exactly these ranges as met
+    /// (`net::players::events::discovery`).
+    pub fn rep_level_gate(&self, id: &Identity) -> bool {
+        self.integer(id)
+            .is_some_and(|(_, store)| store.table == "RepValuesTable" && store.column == "RepLevel")
+    }
     pub(super) fn definitions(&self) -> &Availability {
         &self.source.availability
     }

@@ -1158,6 +1158,30 @@ fn a_reached_dnf_deadline_uses_the_deadline_notification() {
     assert!(h.listener.scoring_state.pending_awards.is_empty());
 }
 
+/// Spec: events leave must commit even when ambient sections left only one
+/// free slot (Spike circuitrace_005_nar 2026-12-15: DNF exit rolled back every
+/// tick while pending=31 room=1).
+#[test]
+fn a_dnf_exit_commits_when_the_section_queue_has_only_one_free_slot() {
+    let mut h = started();
+    let deadline = h.race().deadline.unwrap();
+    h.run((deadline * 1000.) as u64 - 1, vec![]);
+    assert_eq!(h.race().exit, None);
+    h.listener.outbound.sections.clear();
+    h.listener
+        .outbound
+        .resize_sections(MAX_PENDING - 1, returning::empty_section());
+    h.listener
+        .advance_events((deadline * 1000.) as u64)
+        .unwrap();
+    assert_eq!(h.race().exit, Some(Exit::TimedOut));
+    assert!(
+        h.listener.outbound.sections.len() <= MAX_PENDING,
+        "{} sections after exit",
+        h.listener.outbound.sections.len()
+    );
+}
+
 #[test]
 fn leaving_free_roam_mid_race_removes_every_event_object() {
     let mut h = started();

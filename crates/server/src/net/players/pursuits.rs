@@ -1700,7 +1700,7 @@ impl PlayerListener {
         if self.pursuit.failed {
             return Ok(true);
         }
-        if self.outbound.sections.len() >= MAX_PENDING {
+        if self.outbound.sections.len() >= self.section_admit_limit() {
             return Ok(false);
         }
         let mut lane = self.pursuit.clone();
