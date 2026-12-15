@@ -53,6 +53,18 @@ pub enum Arguments {
         total: u32,
         amount: u32,
     },
+    /// CopFineTrackerEntityData method 0 on its own selector with no
+    /// participant reference: fined action ID then fine amount.
+    Fine {
+        action: u32,
+        amount: u32,
+    },
+    /// SyncedTimerEntityData method 0 with no participant reference:
+    /// IEEE-754 f32 bits of host clock start time, then f32 duration.
+    TimerStart {
+        start: u32,
+        length: u32,
+    },
     /// Waypoints method 2 (client reader `0x14445e5d0`): passed and next checkpoint
     /// ordinals, the bits of the f32 race time in seconds and the lap.
     Progress {
@@ -132,6 +144,23 @@ impl Call {
                     return Err(Error::Shape);
                 }
                 payload.put(total.into(), 32).put(amount.into(), 32);
+            }
+            Arguments::Fine { action, amount } => {
+                if self.method != 0 || self.reference.is_some() {
+                    return Err(Error::Shape);
+                }
+                payload.put(action.into(), 32).put(amount.into(), 32);
+            }
+            Arguments::TimerStart { start, length } => {
+                if self.method != 0 || self.reference.is_some() {
+                    return Err(Error::Shape);
+                }
+                let start_s = f32::from_bits(start);
+                let length_s = f32::from_bits(length);
+                if !start_s.is_finite() || start_s < 0. || !length_s.is_finite() || length_s < 0. {
+                    return Err(Error::Shape);
+                }
+                payload.put(start.into(), 32).put(length.into(), 32);
             }
             Arguments::Progress {
                 passed,

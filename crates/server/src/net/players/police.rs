@@ -28,12 +28,14 @@ const DEFAULT_COPS_SCENE_KEY: u32 = 0x71d2_b58e;
 const DEFAULT_PURSUIT_MANAGER_SERIALIZER: usize = 1;
 /// One host frame between EscapeGameMode creation and its launcher RPC call.
 const ESCAPE_GM_FOLLOW_MS: u64 = 100;
-/// Hold the Evaded/Busted/Surrendered state long enough for the client results HUD.
+/// Hold the Evaded/Surrendered state long enough for the client results HUD.
 const ESCAPE_GM_RESULTS_HOLD_MS: u64 = 5_000;
+/// Hold the Busted state long enough for the Busted camera and fine summary to finish.
+const ESCAPE_GM_BUSTED_HOLD_MS: u64 = 11_500;
 /// Delay between sending `Final` + `Root` end and deleting the `EscapeGameMode` ghost.
 const ESCAPE_GM_FINAL_LEAVE_MS: u64 = 250;
-/// Grace period (ms) after a pursuit ends before proximity bump re-triggers one.
-const POST_OUTCOME_BUMP_COOLDOWN_MS: u64 = 10_000;
+/// Grace period (ms) after a pursuit ends/tears down before proximity bump re-triggers one.
+const POST_OUTCOME_BUMP_COOLDOWN_MS: u64 = 15_000;
 
 /// Maximum distance (meters) before a delegated police car is retired.
 const COP_RETIRE_DIST_SQ: f32 = 850.0 * 850.0;
@@ -256,6 +258,7 @@ struct ParticipantPursuit {
     engine: Engine,
     in_pursuit: bool,
     pending_infractions: Vec<u32>,
+    pending_fine_rpcs: Vec<(u32, u32)>,
     info_ghost: Option<u16>,
     pursuit_id: u32,
     game_mode: Option<EscapeSession>,
@@ -376,6 +379,7 @@ impl Runtime {
                 engine: Engine::new(config).expect("validated police config"),
                 in_pursuit: false,
                 pending_infractions: Vec::new(),
+                pending_fine_rpcs: Vec::new(),
                 info_ghost: None,
                 pursuit_id: 0,
                 game_mode: None,
@@ -615,8 +619,10 @@ fn escape_synced_fields(
                 "gameplay/cops/gamemodes/escapegamemodestateprefab",
                 3,
             ) => {
+                // Property 483901375 is CanSurrender (true = pull-over allowed,
+                // false = resisting arrest / active chase).
                 fields[i] = Some(entity::Update::BoolProperty(Some(
-                    snapshot.resisting_arrest,
+                    snapshot.surrender_eligible,
                 )));
             }
             (
@@ -734,6 +740,7 @@ impl PlayerListener {
                     engine: Engine::new(config).expect("validated police config"),
                     in_pursuit: false,
                     pending_infractions: Vec::new(),
+                    pending_fine_rpcs: Vec::new(),
                     info_ghost: None,
                     pursuit_id: 0,
                     game_mode: None,
@@ -789,6 +796,7 @@ impl PlayerListener {
                         heat,
                         visual_heat,
                     } => {
+                        entry.pending_fine_rpcs.clear();
                         tracing::info!(
                             participant = f.id,
                             trigger_action,
@@ -797,6 +805,9 @@ impl PlayerListener {
                             visual_heat,
                             "police pursuit activated"
                         );
+                    }
+                    Event::FineAdded { action, amount } => {
+                        entry.pending_fine_rpcs.push((action, amount));
                     }
                     Event::HeatChanged {
                         heat,
@@ -1414,6 +1425,40 @@ impl PlayerListener {
                                     game_mode = gm_ghost,
                                     "PursuitManager launcher method 4 sent"
                                 );
+                                // Fire EscapeGameMode pursuit-start networked events
+                                // (starts StopWatch duration timers, HUD start event, music).
+                                for &event in &gm.events.start {
+                                    calls.push(HostRpc::Event(nfs_world::logic::Fire {
+                                        event,
+                                        player: None,
+                                        target: nfs_world::logic::EntityRef {
+                                            ghost: gm_ghost,
+                                            entity: 1,
+                                        },
+                                    }));
+                                }
+                            }
+                            // Drain queued fine awards to CopFineTrackerEntityData (method 0)
+                            // so the client HUD's total fine updates live.
+                            if session.launcher_sent
+                                && !entry.pending_fine_rpcs.is_empty()
+                                && let Some(tracker_idx) = gm.fine_tracker_field
+                                && let Ok(tracker_sel) =
+                                    event_logic::selector(&gm.layout, tracker_idx)
+                            {
+                                for (action, amount) in std::mem::take(&mut entry.pending_fine_rpcs)
+                                {
+                                    if let Ok(fine_call) = event_logic::call(
+                                        players.objects(),
+                                        gm_ghost,
+                                        tracker_sel,
+                                        0,
+                                        None,
+                                        Arguments::Fine { action, amount },
+                                    ) {
+                                        calls.push(HostRpc::GameMode(fine_call));
+                                    }
+                                }
                             }
                             // Transition between Escape and Cooldown states (enter new state before exiting old).
                             let desired_state = match snapshot.phase {
@@ -1446,6 +1491,39 @@ impl PlayerListener {
                                         Arguments::None,
                                     ) {
                                         calls.push(HostRpc::GameMode(exit_call));
+                                    }
+                                    let transition_events = match desired_state {
+                                        EscapeState::Cooldown => &gm.events.cooldown,
+                                        EscapeState::Escape => &gm.events.resume_chase,
+                                        _ => &gm.events.resume_chase,
+                                    };
+                                    for &event in transition_events {
+                                        calls.push(HostRpc::Event(nfs_world::logic::Fire {
+                                            event,
+                                            player: None,
+                                            target: nfs_world::logic::EntityRef {
+                                                ghost: gm_ghost,
+                                                entity: 1,
+                                            },
+                                        }));
+                                    }
+                                    if desired_state == EscapeState::Cooldown
+                                        && let Some(timer_idx) = gm.cooldown_timer_field
+                                        && let Ok(timer_sel) =
+                                            event_logic::selector(&gm.layout, timer_idx)
+                                        && let Ok(timer_call) = event_logic::call(
+                                            players.objects(),
+                                            gm_ghost,
+                                            timer_sel,
+                                            0,
+                                            None,
+                                            Arguments::TimerStart {
+                                                start: (start_seconds.max(0.0) as f32).to_bits(),
+                                                length: police.config.cooldown_duration.to_bits(),
+                                            },
+                                        )
+                                    {
+                                        calls.push(HostRpc::GameMode(timer_call));
                                     }
                                     session.state = desired_state;
                                     tracing::info!(
@@ -1514,6 +1592,22 @@ impl PlayerListener {
                                     calls.push(HostRpc::GameMode(exit_call));
                                 }
                                 session.state = next_state;
+                                let end_events = match next_state {
+                                    EscapeState::Busted => &gm.events.busted,
+                                    EscapeState::Surrendered => &gm.events.surrendered,
+                                    EscapeState::Evaded => &gm.events.evaded,
+                                    _ => &gm.events.evaded,
+                                };
+                                for &event in end_events {
+                                    calls.push(HostRpc::Event(nfs_world::logic::Fire {
+                                        event,
+                                        player: None,
+                                        target: nfs_world::logic::EntityRef {
+                                            ghost: gm_ghost,
+                                            entity: 1,
+                                        },
+                                    }));
+                                }
                                 if next_state == EscapeState::Busted
                                     && let Some(lock_layout) = gm.lock_input_logic.as_ref()
                                     && let Ok(rec) = spawn_escape_child_logic(
@@ -1534,8 +1628,13 @@ impl PlayerListener {
                                     "EscapeGameMode entered results state"
                                 );
                             }
+                            let hold_ms = if next_state == EscapeState::Busted {
+                                ESCAPE_GM_BUSTED_HOLD_MS
+                            } else {
+                                ESCAPE_GM_RESULTS_HOLD_MS
+                            };
                             session.cleanup = EscapeCleanup::ResultsHold {
-                                until_ms: now_ms.saturating_add(ESCAPE_GM_RESULTS_HOLD_MS),
+                                until_ms: now_ms.saturating_add(hold_ms),
                             };
                         } else {
                             session.cleanup = EscapeCleanup::ResultsHold { until_ms: now_ms };
@@ -1592,6 +1691,9 @@ impl PlayerListener {
                         to_delete_entities.append(&mut session.child_logics);
                         to_delete_entities.push(gm_ghost);
                         entry.game_mode = None;
+                        entry.pending_fine_rpcs.clear();
+                        entry.retrigger_cooldown_until_ms =
+                            now_ms.saturating_add(POST_OUTCOME_BUMP_COOLDOWN_MS);
                         if let Some(info_id) = entry.info_ghost.take() {
                             to_delete_info.push(info_id);
                             maps_dirty = true;

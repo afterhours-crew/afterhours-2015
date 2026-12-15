@@ -148,7 +148,8 @@ impl State {
                     | Initial::RpcChaseUpdate(_)
                     | Initial::RpcCopFineTracker { .. }
                     | Initial::RpcCopMapUpdate(_)
-                    | Initial::RpcTargetVisibilityUpdate(_),
+                    | Initial::RpcTargetVisibilityUpdate(_)
+                    | Initial::RpcPursuitResult { .. },
                     Some(next),
                 ) => {
                     pursuit_updates.insert(index, next);
@@ -225,6 +226,13 @@ impl State {
                         .cloned()
                         .unwrap_or_else(|| {
                             Update::TargetVisibility(super::TargetVisibilityUpdate::default())
+                        }),
+                    Kind::RpcPursuitResult => self
+                        .pursuit_updates
+                        .get(&index)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            Update::PursuitResult(super::PursuitResultUpdate::default())
                         }),
                 })
             })

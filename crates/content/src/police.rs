@@ -43,6 +43,7 @@ const COPS_SUBLEVEL: &str = "Levels/Genesis01/Cops";
 const PURSUIT_STATS_LOGIC: &str = "gameplay/cops/pursuitstatsplb";
 const PURSUIT_VFX_LOGIC: &str = "gameplay/cops/pursuitvfxplb";
 const LOCK_VEHICLE_INPUT_LOGIC: &str = "gameplay/lockvehicleinputparticipantlogic";
+const BUSTED_SEQUENCE: &str = "gameplay/tests/bustedtestsequence";
 const MANAGER_SCENE: &str = "levels/genesis01/gameplay";
 const MANAGER_CLASSES: [&str; 3] = [
     "GameTimeEntityData",
@@ -50,12 +51,25 @@ const MANAGER_CLASSES: [&str; 3] = [
     "ParticipantManagerEntityData",
 ];
 
+/// Networked `EventConnections` row indices on `EscapeGameMode`'s root entity
+/// bus (`entity = 1`), used with `nfs_world::logic::Fire`.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EscapeEvents {
+    pub start: Vec<u32>,
+    pub cooldown: Vec<u32>,
+    pub resume_chase: Vec<u32>,
+    pub busted: Vec<u32>,
+    pub surrendered: Vec<u32>,
+    pub evaded: Vec<u32>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EscapeGameMode {
     pub layout: Layout,
     pub stats_logic: Layout,
     pub vfx_logic: Layout,
     pub lock_input_logic: Option<Layout>,
+    pub busted_sequence: Option<Layout>,
     pub root_bindings: [(u32, usize); 3],
     pub launcher_scene_key: u32,
     pub launcher_serializer: usize,
@@ -65,6 +79,9 @@ pub struct EscapeGameMode {
     pub busted_state: usize,
     pub surrendered_state: usize,
     pub final_state: usize,
+    pub fine_tracker_field: Option<usize>,
+    pub cooldown_timer_field: Option<usize>,
+    pub events: EscapeEvents,
 }
 
 fn bad(message: &str) -> Error {
@@ -504,6 +521,21 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
                 Some((b, c, r))
             }),
     };
+    let busted_seq_reg = match index.reference(&cops_scene_lower, BUSTED_SEQUENCE) {
+        Ok(r) => Some((bundle, catalog.clone(), r)),
+        Err(_) => startup
+            .iter()
+            .position(|e| {
+                e.kind == StartupKind::SubLevel && e.name.eq_ignore_ascii_case(MANAGER_SCENE)
+            })
+            .and_then(|i| u16::try_from(i + 1).ok())
+            .and_then(|b| {
+                let c = index.catalog(MANAGER_SCENE).ok()?;
+                let r = index.reference(MANAGER_SCENE, BUSTED_SEQUENCE).ok()?;
+                Some((b, c, r))
+            }),
+    };
+    let sequence_rules = index.identity.sequences.clone();
 
     let mut graph = Graph::new(&mut index.assets);
     let mut scenes = SceneLookup {
@@ -709,6 +741,101 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         None => None,
     };
 
+    let busted_sequence = busted_seq_reg.and_then(|(seq_bundle, seq_catalog, seq_ref)| {
+        let spawner = gm_nodes
+            .iter()
+            .find(|n| {
+                n.site.key.0.eq_ignore_ascii_case(BUSTED_STATE_PREFAB)
+                    && n.object.class == "ParticipantSequenceSpawnerGameModeStateEntityData"
+            })?
+            .site
+            .clone();
+        let nodes = graph.read(Site::root(BUSTED_SEQUENCE)).ok()?;
+        let (buses, field_sites) =
+            crate::sequences::authored::shape(&nodes, &sequence_rules).ok()?;
+        let refs: Vec<(Site, String)> = field_sites
+            .iter()
+            .filter(|(_, _, k)| *k == Kind::RpcReference)
+            .map(|(s, class, _)| (s.clone(), class.clone()))
+            .collect();
+        let targets =
+            crate::events::bind(&mut graph, &refs, &field_sites[0].0, &spawner, &rules).ok()?;
+        let mut bindings = BTreeMap::new();
+        for ((reference, _), target) in refs.iter().zip(targets) {
+            let binding = if let Some(&index) = gm_index.get(&target) {
+                Binding::GameMode { serializer: index }
+            } else {
+                let (content_key, serializer) = scenes.endpoint(&mut graph, &target).ok()?;
+                Binding::Scene {
+                    content_key,
+                    serializer,
+                }
+            };
+            bindings.insert(reference.clone(), binding);
+        }
+        let sub_id = embedded_bus(&gm_nodes, &spawner).ok()?;
+        let fields_out: Vec<Field> = field_sites
+            .iter()
+            .map(|(site, class, kind)| Field {
+                kind: *kind,
+                class: class.clone(),
+                asset: site.key.0.clone(),
+                object: site.key.1,
+                binding: bindings.get(site).copied(),
+                mirrors: None,
+            })
+            .collect();
+        let layout = Layout {
+            blueprint: BUSTED_SEQUENCE.to_lowercase(),
+            asset: Asset {
+                bundle: seq_bundle,
+                type_id: u16::try_from(seq_ref.class_id).ok()?,
+                local_index: u16::try_from(seq_ref.local_index).ok()?,
+            },
+            catalog: seq_catalog,
+            bus_count: buses,
+            sub_id,
+            occurrence: 0,
+            fields: fields_out,
+        };
+        layout.profile().ok()?;
+        Some(layout)
+    });
+
+    // Extract networked EventConnections row indices on EscapeGameMode's root bus.
+    let mut events = EscapeEvents::default();
+    if let Ok(gm_bp) = graph.object(&Site::root(ESCAPE_GAME_MODE))
+        && let Some(Value::Array(conns)) = gm_bp.fields.get("EventConnections")
+    {
+        for (raw_idx, conn) in conns.iter().enumerate() {
+            let Value::Struct(s) = conn else {
+                continue;
+            };
+            let is_networked =
+                matches!(s.get("TargetType"), Some(Value::Enum { value: 4 | 5, .. }));
+            if !is_networked {
+                continue;
+            }
+            let event_id = match s.get("SourceEvent") {
+                Some(Value::Struct(ev)) => match ev.get("Id") {
+                    Some(Value::Int32(id)) => *id,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            let row = raw_idx as u32;
+            match event_id {
+                1527540373 => events.start.push(row),
+                684192801 => events.cooldown.push(row),
+                -25975264 => events.resume_chase.push(row),
+                1762471925 => events.busted.push(row),
+                943182379 => events.surrendered.push(row),
+                1380855491 => events.evaded.push(row),
+                _ => {}
+            }
+        }
+    }
+
     let gm_fields_out: Vec<Field> = gm_fields
         .iter()
         .map(|(site, class, kind)| {
@@ -739,6 +866,12 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
     )?;
     let surrendered_state = find_state(SURRENDERED_STATE_PREFAB, "SimpleGameModeStateEntityData")?;
     let final_state = find_state(FINAL_STATE_PREFAB, "SimpleGameModeStateEntityData")?;
+    let fine_tracker_field = gm_fields_out
+        .iter()
+        .position(|f| f.kind == Kind::RpcCopFineTracker);
+    let cooldown_timer_field = gm_fields_out.iter().position(|f| {
+        f.asset.eq_ignore_ascii_case(COOLDOWN_STATE_PREFAB) && f.class == "SyncedTimerEntityData"
+    });
 
     let layout = Layout {
         blueprint: ESCAPE_GAME_MODE.into(),
@@ -762,6 +895,7 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         stats_logic,
         vfx_logic,
         lock_input_logic,
+        busted_sequence,
         root_bindings,
         launcher_scene_key,
         launcher_serializer,
@@ -771,6 +905,9 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         busted_state,
         surrendered_state,
         final_state,
+        fine_tracker_field,
+        cooldown_timer_field,
+        events,
     })
 }
 

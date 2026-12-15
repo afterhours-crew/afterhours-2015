@@ -46,6 +46,7 @@ pub(crate) fn shape(nodes: &[Node], rules: &Rules) -> Result<(u16, Vec<Field>), 
             Some("event") => Kind::Rpc,
             Some("channel") => Kind::RpcReference,
             Some("participants") => Kind::RpcReferences,
+            Some("pursuit_result") => Kind::RpcPursuitResult,
             Some(_) => return Err(bad("sequence role")),
         };
         fields.push((node.site.clone(), node.object.class.clone(), kind));

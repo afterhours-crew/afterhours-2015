@@ -8,6 +8,58 @@ use super::{Error, MAX_REFERENCES, Reader, Writer};
 /// The native list count is a signed byte. Negative counts are rejected.
 pub const MAX_FINE_ENTRIES: usize = 127;
 
+/// Wire values from the pursuit-result serializer. Initializers contain both
+/// 32-bit words and the 3-bit tag.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PursuitResultSnapshot {
+    pub words: [u32; 2],
+    pub tag: u8,
+}
+impl PursuitResultSnapshot {
+    pub(super) fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            words: [r.take(32)?, r.take(32)?],
+            tag: r.take(3)? as u8,
+        })
+    }
+    pub(super) fn write(&self, w: &mut Writer) -> Result<(), Error> {
+        if self.tag > 7 {
+            return Err(Error::Bound);
+        }
+        for word in self.words {
+            w.put(u64::from(word), 32)?;
+        }
+        w.put(u64::from(self.tag), 3)
+    }
+}
+
+/// The words share one presence bit; the tag has an independent presence bit.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PursuitResultUpdate {
+    pub words: Option<[u32; 2]>,
+    pub tag: Option<u8>,
+}
+impl PursuitResultUpdate {
+    pub(super) fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            words: r.optional(|r| Ok([r.take(32)?, r.take(32)?]))?,
+            tag: r.optional(|r| Ok(r.take(3)? as u8))?,
+        })
+    }
+    pub(super) fn write(&self, w: &mut Writer) -> Result<(), Error> {
+        if self.tag.is_some_and(|tag| tag > 7) {
+            return Err(Error::Bound);
+        }
+        w.optional(&self.words, |w, words| {
+            for word in words {
+                w.put(u64::from(*word), 32)?;
+            }
+            Ok(())
+        })?;
+        w.optional(&self.tag, |w, tag| w.put(u64::from(*tag), 3))
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FineSnapshot {
     pub values: [i8; 3],

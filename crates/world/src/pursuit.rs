@@ -27,8 +27,8 @@ pub const DEFAULT_SIGHT_RANGE: f32 = 140.0;
 pub const DEFAULT_PERIODIC_BASE_FINE: u32 = 50;
 /// Conversion factor from km/h (used by authored bust speed rules) to m/s.
 pub const KMH_TO_MPS: f32 = 1000.0 / 3600.0;
-/// Speed (m/s, ~14 km/h) at or below which the player counts as pulled over.
-pub const DEFAULT_SURRENDER_STOP_SPEED_MPS: f32 = 4.0;
+/// Speed (m/s, ~22 km/h) at or below which the player counts as pulled over.
+pub const DEFAULT_SURRENDER_STOP_SPEED_MPS: f32 = 6.0;
 /// Seconds the player must stay stopped near a cruiser to complete pull-over.
 pub const DEFAULT_SURRENDER_STOP_HOLD_S: f32 = 1.5;
 /// Maximum distance (meters) from a cruiser within which stopping completes pull-over.
@@ -204,6 +204,7 @@ pub struct Snapshot {
     pub duration_ms: u64,
     pub siren_active: bool,
     pub cop_goal: CopGoal,
+    pub surrender_eligible: bool,
     pub surrender_prompt: bool,
     pub resisting_arrest: bool,
 }
@@ -238,6 +239,10 @@ pub enum Event {
         fine: u32,
         heat: u8,
         visual_heat: u8,
+    },
+    FineAdded {
+        action: u32,
+        amount: u32,
     },
     HeatChanged {
         heat: u8,
@@ -371,6 +376,7 @@ impl Engine {
             },
             siren_active: self.phase == Phase::Chasing,
             cop_goal,
+            surrender_eligible: self.surrender_eligible,
             surrender_prompt: self.surrender_prompt,
             resisting_arrest: self.resisting_arrest,
         }
@@ -418,7 +424,9 @@ impl Engine {
         // Apply infraction fines while in pursuit.
         let prev_heat = self.heat;
         for &action in &all_infractions {
-            self.apply_infraction(action, input.now_ms);
+            if let Some(amount) = self.apply_infraction(action, input.now_ms) {
+                events.push(Event::FineAdded { action, amount });
+            }
         }
 
         match self.phase {
@@ -429,8 +437,14 @@ impl Engine {
                 while self.periodic_accumulator >= self.config.periodic_fine_time {
                     self.periodic_accumulator -= self.config.periodic_fine_time;
                     let mult = self.cop_fine_multiplier(input.player_position, input.cops);
-                    let delta = ((self.config.periodic_base_fine as f32) * mult).round() as u32;
-                    self.fine = self.fine.saturating_add(delta.max(1));
+                    let delta = ((self.config.periodic_base_fine as f32) * mult)
+                        .round()
+                        .max(1.0) as u32;
+                    self.fine = self.fine.saturating_add(delta);
+                    events.push(Event::FineAdded {
+                        action: actions::SPOTTED,
+                        amount: delta,
+                    });
                 }
                 self.update_heat(prev_heat, &mut events);
 
@@ -448,11 +462,29 @@ impl Engine {
                         self.resisting_arrest = true;
                         let heat_before = self.heat;
                         if self.rule(actions::RESISTED_ARREST).is_some() {
-                            self.apply_infraction(actions::RESISTED_ARREST, input.now_ms);
+                            if let Some(amount) =
+                                self.apply_infraction(actions::RESISTED_ARREST, input.now_ms)
+                            {
+                                events.push(Event::FineAdded {
+                                    action: actions::RESISTED_ARREST,
+                                    amount,
+                                });
+                            }
                         } else if self.rule(actions::IGNORED_SURRENDER).is_some() {
-                            self.apply_infraction(actions::IGNORED_SURRENDER, input.now_ms);
+                            if let Some(amount) =
+                                self.apply_infraction(actions::IGNORED_SURRENDER, input.now_ms)
+                            {
+                                events.push(Event::FineAdded {
+                                    action: actions::IGNORED_SURRENDER,
+                                    amount,
+                                });
+                            }
                         } else {
                             self.fine = self.fine.saturating_add(DEFAULT_RESISTING_ARREST_FINE);
+                            events.push(Event::FineAdded {
+                                action: actions::RESISTED_ARREST,
+                                amount: DEFAULT_RESISTING_ARREST_FINE,
+                            });
                         }
                         self.update_heat(heat_before, &mut events);
                         events.push(Event::ResistingArrest {
@@ -616,8 +648,8 @@ impl Engine {
         self.phase = Phase::Chasing;
         self.started_ms = now_ms;
         // Initial spotted fine + trigger infraction fine.
-        self.apply_infraction(actions::SPOTTED, now_ms);
-        self.apply_infraction(trigger, now_ms);
+        let spotted_amt = self.apply_infraction(actions::SPOTTED, now_ms);
+        let trigger_amt = self.apply_infraction(trigger, now_ms);
         self.heat = self.compute_heat();
         let no_surrender =
             self.rule(trigger).is_some_and(|r| r.is_no_surrender) || trigger == actions::COP_SMASH;
@@ -631,24 +663,34 @@ impl Engine {
             heat: self.heat,
             visual_heat: self.visual_heat(),
         });
+        if let Some(amount) = spotted_amt {
+            events.push(Event::FineAdded {
+                action: actions::SPOTTED,
+                amount,
+            });
+        }
+        if let Some(amount) = trigger_amt {
+            events.push(Event::FineAdded {
+                action: trigger,
+                amount,
+            });
+        }
     }
 
-    fn apply_infraction(&mut self, action: u32, now_ms: u64) {
-        let Some(rule) = self.rule(action).cloned() else {
-            return;
-        };
+    fn apply_infraction(&mut self, action: u32, now_ms: u64) -> Option<u32> {
+        let rule = self.rule(action)?.clone();
         match rule.limiter {
             FineLimiter::None => {}
             FineLimiter::OncePerChase => {
                 if self.action_history.contains_key(&action) {
-                    return;
+                    return None;
                 }
             }
             FineLimiter::Timer => {
                 if let Some(&prev_ms) = self.action_history.get(&action) {
                     let elapsed = now_ms.saturating_sub(prev_ms) as f32 / 1000.0;
                     if elapsed < rule.limit_time {
-                        return;
+                        return None;
                     }
                 }
             }
@@ -659,7 +701,9 @@ impl Engine {
         } else {
             0
         };
-        self.fine = self.fine.saturating_add(rule.amount.saturating_add(extra));
+        let amount = rule.amount.saturating_add(extra);
+        self.fine = self.fine.saturating_add(amount);
+        Some(amount)
     }
 
     fn update_heat(&mut self, prev_heat: u8, events: &mut Vec<Event>) {
