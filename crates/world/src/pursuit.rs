@@ -27,10 +27,12 @@ pub const DEFAULT_SIGHT_RANGE: f32 = 140.0;
 pub const DEFAULT_PERIODIC_BASE_FINE: u32 = 50;
 /// Conversion factor from km/h (used by authored bust speed rules) to m/s.
 pub const KMH_TO_MPS: f32 = 1000.0 / 3600.0;
-/// Speed (m/s, ~9 km/h) at or below which the player counts as pulled over.
-pub const DEFAULT_SURRENDER_STOP_SPEED_MPS: f32 = 2.5;
+/// Speed (m/s, ~14 km/h) at or below which the player counts as pulled over.
+pub const DEFAULT_SURRENDER_STOP_SPEED_MPS: f32 = 4.0;
 /// Seconds the player must stay stopped near a cruiser to complete pull-over.
-pub const DEFAULT_SURRENDER_STOP_HOLD_S: f32 = 2.0;
+pub const DEFAULT_SURRENDER_STOP_HOLD_S: f32 = 1.5;
+/// Maximum distance (meters) from a cruiser within which stopping completes pull-over.
+pub const DEFAULT_SURRENDER_RANGE_M: f32 = 65.0;
 /// Maximum seconds allowed to pull over before escalating to resisting arrest.
 pub const DEFAULT_SURRENDER_ALLOWED_TIME_S: f32 = 30.0;
 /// Penalty fine added when escalating from pull-over to resisting arrest if no
@@ -460,7 +462,9 @@ impl Engine {
                         });
                     } else {
                         self.surrender_prompt = true;
-                        if min_cop_dist.is_some_and(|d| d <= self.config.far_cop_radius)
+                        let surrender_range =
+                            self.config.far_cop_radius.max(DEFAULT_SURRENDER_RANGE_M);
+                        if min_cop_dist.is_some_and(|d| d <= surrender_range)
                             && input.player_speed_mps <= DEFAULT_SURRENDER_STOP_SPEED_MPS
                         {
                             self.surrender_stop_hold_s += dt;

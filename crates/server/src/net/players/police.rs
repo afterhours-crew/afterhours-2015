@@ -210,10 +210,10 @@ pub fn default_config() -> Config {
         bust_time: 4.0,
         bust_escape_time: 2.0,
         bust_min_target_speed: 10.0 * KMH_TO_MPS,
-        bust_max_target_speed: 20.0 * KMH_TO_MPS,
+        bust_max_target_speed: 25.0 * KMH_TO_MPS,
         busting_multiple_cop_bonus: 0.2,
-        bust_target_begin_max_range: 15.0,
-        bust_target_end_min_range: 20.0,
+        bust_target_begin_max_range: 18.0,
+        bust_target_end_min_range: 24.0,
         cooldown_dist_threshold: 250.0,
         time_hidden_until_cooldown: 4.0,
         time_before_cooldown_allowed: 5.0,
@@ -556,13 +556,6 @@ fn escape_synced_fields(
                 "gameplay/cops/gamemodes/escapegamemodestateprefab",
                 2,
             ) => {
-                fields[i] = Some(entity::Update::BoolProperty(Some(is_busting)));
-            }
-            (
-                entity::Kind::BoolProperty,
-                "gameplay/cops/gamemodes/escapegamemodestateprefab",
-                3,
-            ) => {
                 fields[i] = Some(entity::Update::BoolProperty(Some(
                     snapshot.surrender_prompt,
                 )));
@@ -570,16 +563,23 @@ fn escape_synced_fields(
             (
                 entity::Kind::BoolProperty,
                 "gameplay/cops/gamemodes/escapegamemodestateprefab",
-                4,
+                3,
             ) => {
                 fields[i] = Some(entity::Update::BoolProperty(Some(
                     snapshot.resisting_arrest,
                 )));
             }
             (
+                entity::Kind::BoolProperty,
+                "gameplay/cops/gamemodes/escapegamemodestateprefab",
+                4,
+            ) => {
+                fields[i] = Some(entity::Update::BoolProperty(Some(is_busting)));
+            }
+            (
                 entity::Kind::FloatProperty,
                 "gameplay/cops/gamemodes/cooldowngamemodestateprefab",
-                1,
+                1 | 2,
             ) => {
                 fields[i] = Some(entity::Update::FloatProperty(Some(cooldown_q.to_bits())));
             }
@@ -593,6 +593,9 @@ fn escape_synced_fields(
             }
             (entity::Kind::FloatProperty, "gameplay/cops/gamemodes/escapegamemode", 1) => {
                 fields[i] = Some(entity::Update::FloatProperty(Some(duration_s.to_bits())));
+            }
+            (entity::Kind::RpcCopFineTracker, _, _) => {
+                fields[i] = Some(entity::Update::CopFineTracker(Some(snapshot.heat as i8)));
             }
             (entity::Kind::RpcBoolUpdate, _, _) => {
                 fields[i] = Some(entity::Update::BoolProperty(Some(snapshot.in_pursuit)));
