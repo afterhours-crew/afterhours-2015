@@ -651,8 +651,7 @@ impl Engine {
         let spotted_amt = self.apply_infraction(actions::SPOTTED, now_ms);
         let trigger_amt = self.apply_infraction(trigger, now_ms);
         self.heat = self.compute_heat();
-        let no_surrender =
-            self.rule(trigger).is_some_and(|r| r.is_no_surrender) || trigger == actions::COP_SMASH;
+        let no_surrender = self.rule(trigger).is_some_and(|r| r.is_no_surrender);
         self.surrender_eligible =
             !no_surrender && self.heat <= self.config.surrender_heat_level_threshold;
         self.surrender_prompt = self.surrender_eligible;
@@ -1005,16 +1004,18 @@ mod tests {
             position: [5.0, 0.0, 0.0],
         }];
 
-        // Trigger via cop smash.
-        engine
-            .advance(TickInput {
-                now_ms: 1000,
-                player_position: [0.0, 0.0, 0.0],
-                player_speed_mps: 5.0,
-                cops: &cop_close,
-                infractions: &[actions::COP_SMASH],
-            })
-            .unwrap();
+        // Trigger via cop smash, then ram again to escalate to resisting arrest.
+        for t in [1000, 1100] {
+            engine
+                .advance(TickInput {
+                    now_ms: t,
+                    player_position: [0.0, 0.0, 0.0],
+                    player_speed_mps: 5.0,
+                    cops: &cop_close,
+                    infractions: &[actions::COP_SMASH],
+                })
+                .unwrap();
+        }
 
         // Advance 2s stopped -> bust_progress ~ 0.5.
         for t in [2000, 3000] {

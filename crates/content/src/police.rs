@@ -70,6 +70,7 @@ pub struct EscapeGameMode {
     pub vfx_logic: Layout,
     pub lock_input_logic: Option<Layout>,
     pub busted_sequence: Option<Layout>,
+    pub sequence_manager: Option<(u32, usize)>,
     pub root_bindings: [(u32, usize); 3],
     pub launcher_scene_key: u32,
     pub launcher_serializer: usize,
@@ -639,6 +640,10 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         }
     }
 
+    let sequence_manager = manager_nodes
+        .iter()
+        .find(|n| n.object.class == "StateSequenceManagerEntityData")
+        .and_then(|n| scenes.endpoint(&mut graph, &n.site).ok());
     let gm_index: BTreeMap<Site, usize> = gm_fields
         .iter()
         .enumerate()
@@ -896,6 +901,7 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         vfx_logic,
         lock_input_logic,
         busted_sequence,
+        sequence_manager,
         root_bindings,
         launcher_scene_key,
         launcher_serializer,

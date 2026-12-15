@@ -251,6 +251,8 @@ struct EscapeSession {
     spawned_at_ms: u64,
     cleanup: EscapeCleanup,
     child_logics: Vec<u16>,
+    busted_sequence: Option<u16>,
+    busted_outcome: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -347,6 +349,28 @@ impl Runtime {
 
     pub fn is_cop(&self, participant: u16) -> bool {
         self.cops.contains_key(&participant)
+    }
+
+    /// True while `participant` is actively chased or has a live pursuit
+    /// `EscapeGameMode` (used to block voluntary garage entry during chases).
+    pub(super) fn in_pursuit(&self, participant: u16) -> bool {
+        self.pursuits
+            .get(&participant)
+            .is_some_and(|p| p.in_pursuit || p.game_mode.is_some())
+    }
+
+    /// Client acknowledged completion of the Busted cutscene sequence.
+    pub(super) fn complete_busted_sequence(&mut self, ghost: u16, now_ms: u64) -> bool {
+        for entry in self.pursuits.values_mut() {
+            if let Some(session) = entry.game_mode.as_mut()
+                && session.busted_sequence == Some(ghost)
+                && matches!(session.cleanup, EscapeCleanup::ResultsHold { .. })
+            {
+                session.cleanup = EscapeCleanup::ResultsHold { until_ms: now_ms };
+                return true;
+            }
+        }
+        false
     }
 
     pub fn record_player_collision(&mut self, participant: u16, reference: Option<u16>) {
@@ -584,17 +608,112 @@ fn spawn_escape_child_logic(
         .ok_or(replication::Error::Shape)
 }
 
+fn spawn_busted_sequence(
+    players: &mut Players,
+    gm: &EscapeGameMode,
+    gm_ghost: u16,
+    participant: u16,
+    fine: u32,
+    duration_s: u32,
+) -> Result<replication::Record, replication::Error> {
+    let layout = gm
+        .busted_sequence
+        .as_ref()
+        .ok_or(replication::Error::Unsupported)?;
+    let sequence_manager = gm.sequence_manager.ok_or(replication::Error::Unsupported)?;
+    let gm_layout = &gm.layout;
+    let world = players.objects();
+    let manager = world
+        .scene_endpoint(sequence_manager.0, sequence_manager.1)
+        .ok_or(replication::Error::UnknownObject)?;
+    let kinds: Vec<entity::Kind> = layout.fields.iter().map(|f| f.kind).collect();
+    let blueprint = nfs_world::sequences::authored::Blueprint::new(
+        layout.asset,
+        layout.sub_id,
+        layout.bus_count,
+        &kinds,
+    )?;
+    let mut creation = blueprint.creation(
+        nfs_world::sequences::authored::Instance {
+            manager,
+            number: 0,
+            participant,
+        },
+        |index| {
+            let binding = layout
+                .fields
+                .get(index)
+                .and_then(|f| f.binding)
+                .ok_or(replication::Error::Unsupported)?;
+            match binding {
+                EventBinding::Scene {
+                    content_key,
+                    serializer,
+                } => world
+                    .scene_endpoint(content_key, serializer)
+                    .ok_or(replication::Error::UnknownObject),
+                EventBinding::GameMode { serializer } => {
+                    let sel = event_logic::selector(gm_layout, serializer)?;
+                    Ok((gm_ghost, sel))
+                }
+                EventBinding::Participant { .. } => Err(replication::Error::Unsupported),
+            }
+        },
+    )?;
+    if let Some(initial) = creation.body.initial.as_mut() {
+        for value in initial.iter_mut() {
+            if let entity::Initial::RpcPursuitResult { snapshot, .. } = value {
+                snapshot.words = [fine, duration_s];
+                snapshot.tag = 0;
+            }
+        }
+    }
+    let entries: Vec<(u16, u16)> = layout
+        .catalog
+        .iter()
+        .map(|&(class_id, count)| {
+            Ok((
+                u16::try_from(class_id).map_err(|_| replication::Error::Bound)?,
+                u16::try_from(count).map_err(|_| replication::Error::Bound)?,
+            ))
+        })
+        .collect::<Result<_, replication::Error>>()?;
+    let catalog = entity::creation::Catalog::new(layout.asset.bundle, &entries)?;
+    let profile = entity::Profile::new(&kinds)?;
+    let content = entity::creation::Content::new(vec![catalog], vec![(layout.asset, profile)])?;
+    creation.encode(&content)?;
+    players
+        .spawn_entities(vec![creation], &content)?
+        .into_iter()
+        .next()
+        .ok_or(replication::Error::Shape)
+}
+
 fn escape_synced_fields(
     gm: &EscapeGameMode,
     participant: u16,
     snapshot: &Snapshot,
     units: &BTreeMap<u64, CopUnit>,
+    player_pos: Option<[f32; 3]>,
 ) -> Vec<Option<entity::Update>> {
     let mut fields = vec![None; gm.layout.fields.len()];
-    let bust_q = quantize_progress(snapshot.bust_progress);
+    let bust_q = (snapshot.bust_progress.clamp(0.0, 1.0) * 100.0).round() / 100.0;
     let cooldown_q = quantize_progress(snapshot.cooldown_progress);
-    let duration_s = (snapshot.duration_ms / 1000) as f32;
-    let is_busting = snapshot.bust_progress > 0.0;
+    let busting_enabled = !snapshot.surrender_eligible;
+    let closest_cop_dist = player_pos
+        .and_then(|pos| {
+            units
+                .values()
+                .map(|u| {
+                    let dx = pos[0] - u.position[0];
+                    let dy = pos[1] - u.position[1];
+                    let dz = pos[2] - u.position[2];
+                    (dx * dx + dy * dy + dz * dz).sqrt()
+                })
+                .reduce(f32::min)
+        })
+        .map(|d| d.round())
+        .unwrap_or(999.0);
     let cops: Vec<u16> = units.values().map(|u| u.ids.participant).collect();
     for (i, field) in gm.layout.fields.iter().enumerate() {
         match (field.kind, field.asset.as_str(), field.object) {
@@ -630,7 +749,8 @@ fn escape_synced_fields(
                 "gameplay/cops/gamemodes/escapegamemodestateprefab",
                 4,
             ) => {
-                fields[i] = Some(entity::Update::BoolProperty(Some(is_busting)));
+                // Property -497476105 is BustingEnabled.
+                fields[i] = Some(entity::Update::BoolProperty(Some(busting_enabled)));
             }
             (
                 entity::Kind::FloatProperty,
@@ -648,7 +768,9 @@ fn escape_synced_fields(
                 fields[i] = Some(entity::Update::I32Property(Some(i32::from(snapshot.heat))));
             }
             (entity::Kind::FloatProperty, "gameplay/cops/gamemodes/escapegamemode", 1) => {
-                fields[i] = Some(entity::Update::FloatProperty(Some(duration_s.to_bits())));
+                fields[i] = Some(entity::Update::FloatProperty(Some(
+                    closest_cop_dist.to_bits(),
+                )));
             }
             (entity::Kind::RpcCopFineTracker, _, _) => {
                 fields[i] = Some(entity::Update::CopFineTracker(Some(snapshot.heat as i8)));
@@ -1254,6 +1376,7 @@ impl PlayerListener {
         let mut calls: Vec<HostRpc> = Vec::new();
         let mut to_delete_info: Vec<u16> = Vec::new();
         let mut to_delete_entities: Vec<u16> = Vec::new();
+        let mut busted_garage_returns: Vec<u16> = Vec::new();
         let mut maps_dirty = false;
 
         let participants: Vec<u16> = police.pursuits.keys().copied().collect();
@@ -1341,6 +1464,8 @@ impl PlayerListener {
                                                     spawned_at_ms: now_ms,
                                                     cleanup: EscapeCleanup::Active,
                                                     child_logics: Vec::new(),
+                                                    busted_sequence: None,
+                                                    busted_outcome: false,
                                                 });
                                                 tracing::info!(
                                                     participant,
@@ -1539,8 +1664,14 @@ impl PlayerListener {
                                 && let replication::Update::Entity { binding, .. } = &obj.current
                             {
                                 let binding = binding.clone();
-                                let fields =
-                                    escape_synced_fields(gm, participant, &snapshot, &police.units);
+                                let player_pos = police.player_positions.get(&participant).copied();
+                                let fields = escape_synced_fields(
+                                    gm,
+                                    participant,
+                                    &snapshot,
+                                    &police.units,
+                                    player_pos,
+                                );
                                 if let Ok(Some(rec)) = players.change(
                                     gm_ghost,
                                     replication::Update::Entity { binding, fields },
@@ -1557,7 +1688,8 @@ impl PlayerListener {
                 let gm_ghost = session.ghost;
                 match session.cleanup {
                     EscapeCleanup::Active => {
-                        let target_state = match entry.last_outcome.take() {
+                        let outcome = entry.last_outcome.take();
+                        let target_state = match outcome {
                             Some(Outcome::Escaped { .. }) => Some(EscapeState::Evaded),
                             Some(Outcome::Busted { .. }) => Some(EscapeState::Busted),
                             Some(Outcome::Surrendered { .. }) => Some(EscapeState::Surrendered),
@@ -1608,18 +1740,56 @@ impl PlayerListener {
                                         },
                                     }));
                                 }
-                                if next_state == EscapeState::Busted
-                                    && let Some(lock_layout) = gm.lock_input_logic.as_ref()
-                                    && let Ok(rec) = spawn_escape_child_logic(
-                                        &mut players,
-                                        lock_layout,
-                                        &gm.layout,
-                                        gm_ghost,
-                                        participant,
-                                    )
-                                {
-                                    session.child_logics.push(rec.id);
-                                    records.push(rec);
+                                if next_state == EscapeState::Busted {
+                                    session.busted_outcome = true;
+                                    if let Some(lock_layout) = gm.lock_input_logic.as_ref()
+                                        && let Ok(rec) = spawn_escape_child_logic(
+                                            &mut players,
+                                            lock_layout,
+                                            &gm.layout,
+                                            gm_ghost,
+                                            participant,
+                                        )
+                                    {
+                                        session.child_logics.push(rec.id);
+                                        records.push(rec);
+                                    }
+                                    if let Some(Outcome::Busted {
+                                        fine, duration_ms, ..
+                                    }) = outcome
+                                        && gm.busted_sequence.is_some()
+                                        && gm.sequence_manager.is_some()
+                                    {
+                                        match spawn_busted_sequence(
+                                            &mut players,
+                                            gm,
+                                            gm_ghost,
+                                            participant,
+                                            fine,
+                                            (duration_ms / 1000) as u32,
+                                        ) {
+                                            Ok(rec) => {
+                                                tracing::info!(
+                                                    participant,
+                                                    game_mode = gm_ghost,
+                                                    sequence = rec.id,
+                                                    fine,
+                                                    "busted cutscene sequence spawned"
+                                                );
+                                                session.busted_sequence = Some(rec.id);
+                                                session.child_logics.push(rec.id);
+                                                records.push(rec);
+                                            }
+                                            Err(error) => {
+                                                tracing::warn!(
+                                                    participant,
+                                                    game_mode = gm_ghost,
+                                                    ?error,
+                                                    "busted cutscene sequence spawn failed"
+                                                );
+                                            }
+                                        }
+                                    }
                                 }
                                 tracing::info!(
                                     participant,
@@ -1688,12 +1858,16 @@ impl PlayerListener {
                                 }
                             }
                         }
+                        let was_busted = session.busted_outcome;
                         to_delete_entities.append(&mut session.child_logics);
                         to_delete_entities.push(gm_ghost);
                         entry.game_mode = None;
                         entry.pending_fine_rpcs.clear();
                         entry.retrigger_cooldown_until_ms =
                             now_ms.saturating_add(POST_OUTCOME_BUMP_COOLDOWN_MS);
+                        if was_busted {
+                            busted_garage_returns.push(participant);
+                        }
                         if let Some(info_id) = entry.info_ghost.take() {
                             to_delete_info.push(info_id);
                             maps_dirty = true;
@@ -1773,8 +1947,115 @@ impl PlayerListener {
             self.players = players;
             self.police = police;
             self.queue_entries(entries);
+            for participant in busted_garage_returns {
+                self.trigger_busted_garage_return(participant, now_ms);
+            }
         }
         Ok(())
+    }
+
+    /// Handle an incoming client `logic::Message::Reached` targeting a live
+    /// `EscapeGameMode` (e.g. `SurrenderPromptSenderEntityData` -> `EventSyncEntityData`).
+    pub(super) fn handle_pursuit_logic_reached(&mut self, ghost: u16, now_ms: u64) -> bool {
+        let target = self.police.pursuits.iter().find_map(|(&participant, p)| {
+            (p.in_pursuit && p.game_mode.as_ref().is_some_and(|gm| gm.ghost == ghost))
+                .then_some(participant)
+        });
+        let Some(participant) = target else {
+            return false;
+        };
+        let outcome = self
+            .police
+            .pursuits
+            .get_mut(&participant)
+            .and_then(|p| p.engine.surrender(now_ms));
+        if let Some(outcome) = outcome {
+            if let Some(entry) = self.police.pursuits.get_mut(&participant) {
+                entry.in_pursuit = false;
+                entry.last_outcome = Some(outcome);
+                entry.retrigger_cooldown_until_ms =
+                    now_ms.saturating_add(POST_OUTCOME_BUMP_COOLDOWN_MS);
+            }
+            self.notify_scoring_pursuit(participant, false);
+            self.enqueue_pursuit_outcome(participant, outcome);
+            tracing::info!(
+                participant,
+                ?outcome,
+                "player surrendered via client prompt"
+            );
+            return true;
+        }
+        false
+    }
+
+    /// Send a busted participant straight into the garage loading flow after
+    /// their `EscapeGameMode` and Busted cutscene finish tearing down.
+    fn trigger_busted_garage_return(&mut self, participant: u16, now_ms: u64) {
+        if self
+            .pending_returns
+            .iter()
+            .any(|r| r.participant == participant)
+        {
+            return;
+        }
+        if self.population.is_none() || self.inventory.is_none() || self.vehicles.is_none() {
+            return;
+        }
+        let Some(mut returns) = self.returns.clone() else {
+            return;
+        };
+        let mut participants = self.participants.clone();
+        let notifications = match participants.force_return_to_garage(participant) {
+            Ok(Some(n)) => n,
+            Ok(None) | Err(_) => return,
+        };
+        let (slots, chain): (Vec<_>, Vec<_>) = notifications
+            .into_iter()
+            .map(nfs_world::participants::HostRpc::Participant)
+            .partition(|rpc| {
+                matches!(
+                    rpc,
+                    nfs_world::participants::HostRpc::Participant(n)
+                        if matches!(
+                            n.call,
+                            nfs_world::participants::Call::GarageItem(_)
+                                | nfs_world::participants::Call::NotifyTagged(_)
+                        )
+                )
+            });
+        let mut players = self.players.clone();
+        let entries = match Self::begin_return(
+            &mut players,
+            &mut returns,
+            self.logic.as_deref(),
+            &self.logic_ghosts,
+            self.persona,
+            participant,
+        ) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!(participant, ?error, "busted garage return begin failed");
+                return;
+            }
+        };
+        if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+            return;
+        }
+        self.players = players;
+        self.participants = participants;
+        self.returns = Some(returns);
+        self.queue_entries(entries);
+        self.pending_returns.push_back(returning::PendingReturn {
+            participant,
+            intro: false,
+            requested_ms: now_ms,
+            torn_down: false,
+            confirmed: true,
+            confirmation: None,
+            chain,
+            slots,
+        });
+        tracing::info!(participant, "busted participant sent to garage return flow");
     }
 
     pub(super) fn notify_scoring_pursuit(&mut self, participant: u16, active: bool) {
