@@ -13,7 +13,7 @@ they wrap the same `nfs-server` / `nfs-afterhours` binaries.
 | `save-edit.bat` | Opens `nfs-save-edit` against `%LOCALAPPDATA%\Afterhours2015` |
 
 Edit `GAME_DIR` at the top of `start.bat` if the game is not under the default
-Steam path.
+Steam path. The script uses delayed expansion so `Program Files (x86)` paths work.
 
 Typical loop:
 

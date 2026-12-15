@@ -363,8 +363,11 @@ fn locate_content(data: &Path, explicit: Option<&Path>) -> Result<PathBuf, Strin
         }
         return Err(format!("--content-dir is not a directory: {}", path.display()));
     }
+    if let Some(from_session) = content_from_current_session(data) {
+        return Ok(from_session);
+    }
     let root = data.join("artifacts").join("content");
-    let mut found = None;
+    let mut caches = Vec::new();
     let entries = fs::read_dir(&root).map_err(|_| {
         format!(
             "No prepared content under {}. Run Afterhours setup/start once first.",
@@ -384,19 +387,67 @@ fn locate_content(data: &Path, explicit: Option<&Path>) -> Result<PathBuf, Strin
         if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
             continue;
         }
-        if found.replace(path).is_some() {
-            return Err(
-                "Multiple content caches found; pass --content-dir with the fingerprint folder."
-                    .into(),
-            );
-        }
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok();
+        caches.push((modified, path));
     }
-    found.ok_or_else(|| {
-        format!(
+    match caches.len() {
+        0 => Err(format!(
             "No prepared content under {}. Run Afterhours setup/start once first.",
             root.display()
-        )
-    })
+        )),
+        1 => Ok(caches.pop().unwrap().1),
+        _ => {
+            // Prefer the newest cache when several fingerprints exist.
+            caches.sort_by(|a, b| b.0.cmp(&a.0));
+            let chosen = caches.into_iter().next().unwrap().1;
+            eprintln!(
+                "note: several content caches found; using newest {}",
+                chosen.display()
+            );
+            Ok(chosen)
+        }
+    }
+}
+
+/// `<data>/artifacts/content/<fingerprint>` from the current session's prepare report.
+fn content_from_current_session(data: &Path) -> Option<PathBuf> {
+    #[derive(Deserialize)]
+    struct SessionPointer {
+        version: u32,
+        id: String,
+    }
+    let pointer: SessionPointer =
+        serde_json::from_str(&fs::read_to_string(data.join("current-session.json")).ok()?).ok()?;
+    if pointer.version != 1
+        || pointer.id.len() != 32
+        || !pointer
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let report = data
+        .join("artifacts")
+        .join("launcher")
+        .join(&pointer.id)
+        .join("prepare.stdout.json");
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&report).ok()?).ok()?;
+    let fingerprint = value
+        .get("install_content")?
+        .get("fingerprint")?
+        .as_str()?;
+    if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let directory = data
+        .join("artifacts")
+        .join("content")
+        .join(fingerprint);
+    directory.is_dir().then_some(directory)
 }
 
 #[cfg(test)]
