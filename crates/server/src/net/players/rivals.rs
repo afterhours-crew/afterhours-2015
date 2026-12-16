@@ -59,6 +59,19 @@ impl PlayerListener {
             Ok(None) => {}
             Err(error) => self.map_failure(1, error),
         }
+        if self.pending_entries.is_empty() {
+            let cops = self.police.locations();
+            match players.sync_police_locations(
+                HOST_SELECTOR as u8,
+                self.persona,
+                &cops,
+                site,
+                self.world_ms,
+            ) {
+                Ok(batch) => records.extend(batch),
+                Err(error) => self.map_failure(2, ("police location map", None, error)),
+            }
+        }
         records
     }
 
@@ -115,7 +128,6 @@ impl PlayerListener {
                 .locations(players, self.persona)
                 .map_err(failed("event racers", None))?,
         );
-        locations.extend(self.police.locations());
         // A client frame can retire a story roster before committing either
         // snapshot. Read the modes staged with these players, not self's old
         // roster against the new object registry.

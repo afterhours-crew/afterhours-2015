@@ -52,6 +52,27 @@ const COP_COLLISION_RADIUS_SQ: f32 = 14.0 * 14.0;
 /// Direct physical contact distance (meters) that triggers `COP_SMASH` when
 /// bumping a patrol cop even if no scoring collision report arrives.
 const COP_BUMP_RADIUS_SQ: f32 = 4.2 * 4.2;
+/// Distance (meters) within which doing a burnout in front of a cop triggers `HOONING`.
+const COP_BURNOUT_RADIUS_SQ: f32 = 75.0 * 75.0;
+
+/// Visual heat level at which police begin deploying roadblocks ahead of the player.
+const ROADBLOCK_MIN_VISUAL_HEAT: u8 = 3;
+/// Maximum number of simultaneously deployed roadblocks.
+const MAX_DEPLOYED_ROADBLOCKS: usize = 4;
+/// Minimum interval (ms) between roadblock deployment scans.
+const ROADBLOCK_SCAN_INTERVAL_MS: u64 = 2_000;
+/// Distance window (meters) ahead of the player to deploy a roadblock.
+const ROADBLOCK_MIN_AHEAD_M: f32 = 110.0;
+const ROADBLOCK_MAX_AHEAD_M: f32 = 500.0;
+/// Minimum clearance (meters) from player/cops before deploying or timing out a roadblock.
+const ROADBLOCK_CLEAR_RADIUS_SQ: f32 = 100.0 * 100.0;
+/// Distance (meters) beyond which a deployed roadblock is removed.
+const ROADBLOCK_DESPAWN_DIST_SQ: f32 = 580.0 * 580.0;
+/// Lifetime (ms) after which a distant deployed roadblock is recycled.
+const ROADBLOCK_MAX_AGE_MS: u64 = 45_000;
+/// Native `RoadblockEntityData` method-0 word arguments (`1` = remove, `2` = deploy).
+const ROADBLOCK_STATE_REMOVE: u32 = 1;
+const ROADBLOCK_STATE_DEPLOY: u32 = 2;
 
 /// Bit tag reserving pursuit batch IDs in the listener's session batch space
 /// so they never collide with driving-scoring or event-completion batch IDs.
@@ -297,8 +318,14 @@ pub(super) struct Runtime {
     cops: BTreeMap<u16, [f32; 3]>,
     /// Latest player positions used to match reference-less collision reports.
     player_positions: BTreeMap<u16, [f32; 3]>,
+    /// Latest player velocities used to project roadblocks ahead of a chased player.
+    player_velocities: BTreeMap<u16, [f32; 3]>,
     /// Spawned police AI vehicles keyed by host spawn key (`POLICE_KEY_START..`).
     units: BTreeMap<u64, CopUnit>,
+    /// Currently deployed roadblocks (`index into EscapeGameMode::roadblocks -> deployed_at_ms`).
+    deployed_roadblocks: BTreeMap<usize, u64>,
+    last_roadblock_scan_ms: u64,
+    prefer_breakable_roadblock: bool,
     authority: nfs_world::replication::vehicle::authority::Registry,
     next_key: u64,
     next_pursuit_id: u32,
@@ -322,7 +349,11 @@ impl Runtime {
             pursuits: BTreeMap::new(),
             cops: BTreeMap::new(),
             player_positions: BTreeMap::new(),
+            player_velocities: BTreeMap::new(),
             units: BTreeMap::new(),
+            deployed_roadblocks: BTreeMap::new(),
+            last_roadblock_scan_ms: 0,
+            prefer_breakable_roadblock: true,
             authority: nfs_world::replication::vehicle::authority::Registry::default(),
             next_key: crate::traffic_content::population::POLICE_KEY_START,
             next_pursuit_id: 0,
@@ -334,6 +365,7 @@ impl Runtime {
     pub fn locations(&self) -> Vec<(u16, [f32; 3])> {
         self.units
             .values()
+            .filter(|u| matches!(u.goal, CopGoal::Chase | CopGoal::Search))
             .map(|u| (u.ids.participant, u.position))
             .collect()
     }
@@ -469,6 +501,7 @@ fn pursuit_info_update(
     let pair_state = pursuit_pair_state(snapshot.phase);
     let pairs: Vec<rep_pursuit::Pair> = units
         .values()
+        .filter(|u| matches!(u.goal, CopGoal::Chase | CopGoal::Search))
         .take(rep_pursuit::MAX_PAIRS)
         .map(|u| rep_pursuit::Pair {
             reference: u.ids.participant,
@@ -732,7 +765,11 @@ fn escape_synced_fields(
         })
         .map(|d| d.round())
         .unwrap_or(999.0);
-    let cops: Vec<u16> = units.values().map(|u| u.ids.participant).collect();
+    let cops: Vec<u16> = units
+        .values()
+        .filter(|u| matches!(u.goal, CopGoal::Chase | CopGoal::Search))
+        .map(|u| u.ids.participant)
+        .collect();
     for (i, field) in gm.layout.fields.iter().enumerate() {
         match (field.kind, field.asset.as_str(), field.object) {
             (
@@ -835,6 +872,12 @@ impl PlayerListener {
         if let Some(ref mode) = gm {
             self.police.cops_scene_key = mode.launcher_scene_key;
             self.police.pursuit_manager_serializer = mode.launcher_serializer;
+            tracing::info!(
+                station_spawns = mode.station_spawns.len(),
+                roadblocks = mode.roadblocks.len(),
+                breakable_roadblocks = mode.roadblocks.iter().filter(|r| r.breakable).count(),
+                "police EscapeGameMode content attached"
+            );
         }
         self.police.escape_game_mode = gm;
         self
@@ -874,10 +917,29 @@ impl PlayerListener {
 
         for f in &focus {
             self.police.player_positions.insert(f.id, f.position);
+            self.police.player_velocities.insert(f.id, f.velocity);
             let speed_mps = (f.velocity[0] * f.velocity[0]
                 + f.velocity[1] * f.velocity[1]
                 + f.velocity[2] * f.velocity[2])
                 .sqrt();
+            let is_burnout = self
+                .world_cars
+                .iter()
+                .find(|(_, (owner, ready))| *owner == f.id && *ready)
+                .and_then(|(&car, _)| {
+                    self.players
+                        .vehicle_physics(connection, self.persona, car)
+                        .ok()
+                })
+                .and_then(|physics| {
+                    nfs_world::scoring::burnout::Controls::from_wire(&physics.controls, None)
+                        .ok()
+                        .flatten()
+                })
+                .is_some_and(|b| {
+                    b.throttle > 0.25
+                        && (b.slip[0].min(b.slip[1]) > 1.0 || b.slip[2].min(b.slip[3]) > 1.0)
+                });
             let config = self.police.config.clone();
             let entry = self
                 .police
@@ -907,6 +969,19 @@ impl PlayerListener {
                 })
             {
                 infractions.push(actions::COP_SMASH);
+            }
+            // Doing a burnout in front of a nearby patrol/station cop triggers a pursuit.
+            if !entry.in_pursuit
+                && now_ms >= entry.retrigger_cooldown_until_ms
+                && is_burnout
+                && cops.iter().any(|c| {
+                    let dx = f.position[0] - c.position[0];
+                    let dy = f.position[1] - c.position[1];
+                    let dz = f.position[2] - c.position[2];
+                    dx * dx + dy * dy + dz * dz <= COP_BURNOUT_RADIUS_SQ
+                })
+            {
+                infractions.push(actions::HOONING);
             }
             let output = match entry.engine.advance(TickInput {
                 now_ms,
@@ -1222,7 +1297,7 @@ impl PlayerListener {
                                 name: provider.name.as_bytes().to_vec(),
                                 flags: [true, true],
                                 words: [provider.provider_index, provider.personality_index],
-                                mode: 2,
+                                mode: 1,
                             },
                             managers,
                         ) {
@@ -1998,6 +2073,148 @@ impl PlayerListener {
             } else if let Some(info_id) = entry.info_ghost.take() {
                 to_delete_info.push(info_id);
                 maps_dirty = true;
+            }
+        }
+
+        // Heat 3+ roadblock management: deploy a mix of breakable (smashable)
+        // and unbreakable (static/heavy) roadblocks ahead of chased players and
+        // clean them up once left behind or when the Heat 3+ chase ends.
+        if let Some(gm) = escape_gm.as_ref()
+            && !gm.roadblocks.is_empty()
+        {
+            let chased_heat3 = police.pursuits.iter().find_map(|(&participant, entry)| {
+                let snap = entry.engine.snapshot(now_ms);
+                if entry.in_pursuit
+                    && snap.phase == Phase::Chasing
+                    && snap.visual_heat >= ROADBLOCK_MIN_VISUAL_HEAT
+                {
+                    let pos = *police.player_positions.get(&participant)?;
+                    let vel = police
+                        .player_velocities
+                        .get(&participant)
+                        .copied()
+                        .unwrap_or([0.0; 3]);
+                    Some((pos, vel))
+                } else {
+                    None
+                }
+            });
+
+            let mut to_remove: Vec<usize> = Vec::new();
+            for (&idx, &deployed_at_ms) in &police.deployed_roadblocks {
+                let Some(rb) = gm.roadblocks.get(idx) else {
+                    to_remove.push(idx);
+                    continue;
+                };
+                let remove = match chased_heat3 {
+                    None => true,
+                    Some((p_pos, _)) => {
+                        let dx = rb.position[0] - p_pos[0];
+                        let dz = rb.position[2] - p_pos[2];
+                        let dist_sq = dx * dx + dz * dz;
+                        dist_sq > ROADBLOCK_DESPAWN_DIST_SQ
+                            || (now_ms >= deployed_at_ms.saturating_add(ROADBLOCK_MAX_AGE_MS)
+                                && dist_sq > ROADBLOCK_CLEAR_RADIUS_SQ)
+                    }
+                };
+                if remove {
+                    to_remove.push(idx);
+                }
+            }
+            for idx in to_remove {
+                police.deployed_roadblocks.remove(&idx);
+                if let Some(rb) = gm.roadblocks.get(idx)
+                    && let Some((scene_id, sel)) = players
+                        .objects()
+                        .scene_endpoint(rb.scene_key, rb.serializer)
+                    && let Ok(call) = event_logic::call(
+                        players.objects(),
+                        scene_id,
+                        sel,
+                        0,
+                        None,
+                        Arguments::Word(ROADBLOCK_STATE_REMOVE),
+                    )
+                {
+                    calls.push(HostRpc::GameMode(call));
+                }
+            }
+
+            if let Some((p_pos, p_vel)) = chased_heat3
+                && police.deployed_roadblocks.len() < MAX_DEPLOYED_ROADBLOCKS
+                && now_ms
+                    >= police
+                        .last_roadblock_scan_ms
+                        .saturating_add(ROADBLOCK_SCAN_INTERVAL_MS)
+            {
+                police.last_roadblock_scan_ms = now_ms;
+                let h_speed = (p_vel[0] * p_vel[0] + p_vel[2] * p_vel[2]).sqrt();
+                let heading = (h_speed >= 5.0).then_some([p_vel[0] / h_speed, p_vel[2] / h_speed]);
+                let mut best_preferred: Option<(usize, f32)> = None;
+                let mut best_any: Option<(usize, f32)> = None;
+                for (idx, rb) in gm.roadblocks.iter().enumerate() {
+                    if police.deployed_roadblocks.contains_key(&idx) {
+                        continue;
+                    }
+                    let dx = rb.position[0] - p_pos[0];
+                    let dz = rb.position[2] - p_pos[2];
+                    let dist = (dx * dx + dz * dz).sqrt();
+                    if !(ROADBLOCK_MIN_AHEAD_M..=ROADBLOCK_MAX_AHEAD_M).contains(&dist) {
+                        continue;
+                    }
+                    if let Some([hx, hz]) = heading
+                        && (dx * hx + dz * hz) < 0.25 * dist
+                    {
+                        continue;
+                    }
+                    if police.cops.values().any(|c| {
+                        let cdx = rb.position[0] - c[0];
+                        let cdz = rb.position[2] - c[2];
+                        cdx * cdx + cdz * cdz < ROADBLOCK_CLEAR_RADIUS_SQ
+                    }) {
+                        continue;
+                    }
+                    if players
+                        .objects()
+                        .scene_endpoint(rb.scene_key, rb.serializer)
+                        .is_none()
+                    {
+                        continue;
+                    }
+                    if rb.breakable == police.prefer_breakable_roadblock
+                        && best_preferred.is_none_or(|(_, d)| dist < d)
+                    {
+                        best_preferred = Some((idx, dist));
+                    }
+                    if best_any.is_none_or(|(_, d)| dist < d) {
+                        best_any = Some((idx, dist));
+                    }
+                }
+                if let Some((idx, dist)) = best_preferred.or(best_any)
+                    && let Some(rb) = gm.roadblocks.get(idx)
+                    && let Some((scene_id, sel)) = players
+                        .objects()
+                        .scene_endpoint(rb.scene_key, rb.serializer)
+                    && let Ok(call) = event_logic::call(
+                        players.objects(),
+                        scene_id,
+                        sel,
+                        0,
+                        None,
+                        Arguments::Word(ROADBLOCK_STATE_DEPLOY),
+                    )
+                {
+                    calls.push(HostRpc::GameMode(call));
+                    police.deployed_roadblocks.insert(idx, now_ms);
+                    police.prefer_breakable_roadblock = !rb.breakable;
+                    tracing::info!(
+                        roadblock = idx,
+                        breakable = rb.breakable,
+                        dist_m = dist.round(),
+                        active = police.deployed_roadblocks.len(),
+                        "police roadblock deployed"
+                    );
+                }
             }
         }
 

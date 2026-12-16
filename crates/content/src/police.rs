@@ -12,7 +12,7 @@ use crate::{
     assets::AssetIndex,
     events::{Binding, Field, Layout},
     graph::{
-        Graph, Site,
+        Graph, Site, Source,
         scenes::{SceneLookup, embedded_bus, scene_roots},
     },
     participant_logic::Rules,
@@ -66,6 +66,19 @@ pub struct StationSpawn {
     pub basis: [[f32; 3]; 3],
 }
 
+/// Authored police roadblock endpoint and world pose extracted from
+/// `RoadblockEntityData` in `levels/genesis01/d1_cops`..`d4_cops`.
+/// `breakable` is `true` for `RoadBlockType::Smashable` (`1`) and `false` for
+/// static/heavy roadblocks (`2 | 3 | 4`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoadblockSpec {
+    pub scene_key: u32,
+    pub serializer: usize,
+    pub position: [f32; 3],
+    pub forward: [f32; 3],
+    pub breakable: bool,
+}
+
 /// Networked `EventConnections` row indices on `EscapeGameMode`'s root entity
 /// bus (`entity = 1`), used with `nfs_world::logic::Fire`.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -101,6 +114,8 @@ pub struct EscapeGameMode {
     pub police_persona: Option<crate::rivals::Persona>,
     #[serde(default)]
     pub station_spawns: Vec<StationSpawn>,
+    #[serde(default)]
+    pub roadblocks: Vec<RoadblockSpec>,
 }
 
 fn bad(message: &str) -> Error {
@@ -704,64 +719,200 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         .iter()
         .find(|n| n.object.class == "StateSequenceManagerEntityData")
         .and_then(|n| scenes.endpoint(&mut graph, &n.site).ok());
-    // Extract parked police station spawn points from CopSpawnPointEntityData
-    // across the four district Cops sublevels (AutoSpawn + RequiredHeat == 0,
-    // deduplicated with 120 m spacing so each station gets a parked cruiser).
+    // Extract parked police station spawn points (`CopSpawnPointEntityData`)
+    // and roadblocks (`RoadblockEntityData`) across the four district Cops
+    // sublevels.
+    let read_linear_transform = |object: &Object| -> Option<[[f32; 3]; 4]> {
+        let Value::Struct(tf) = object
+            .fields
+            .get("BlueprintTransform")
+            .or_else(|| object.fields.get("Transform"))?
+        else {
+            return None;
+        };
+        let vec3 = |key: &str| -> Option<[f32; 3]> {
+            let Value::Struct(v) = tf.get(key)? else {
+                return None;
+            };
+            let f = |axis: &str| match v.get(axis) {
+                Some(Value::Float32(x)) if x.is_finite() => Some(*x),
+                _ => None,
+            };
+            Some([f("x")?, f("y")?, f("z")?])
+        };
+        Some([
+            vec3("right")?,
+            vec3("up")?,
+            vec3("forward")?,
+            vec3("trans")?,
+        ])
+    };
+    let compose_transform = |child: [[f32; 3]; 4], parent: [[f32; 3]; 4]| -> [[f32; 3]; 4] {
+        let mul_dir = |v: [f32; 3]| -> [f32; 3] {
+            [
+                v[0] * parent[0][0] + v[1] * parent[1][0] + v[2] * parent[2][0],
+                v[0] * parent[0][1] + v[1] * parent[1][1] + v[2] * parent[2][1],
+                v[0] * parent[0][2] + v[1] * parent[1][2] + v[2] * parent[2][2],
+            ]
+        };
+        let t = mul_dir(child[3]);
+        [
+            mul_dir(child[0]),
+            mul_dir(child[1]),
+            mul_dir(child[2]),
+            [
+                t[0] + parent[3][0],
+                t[1] + parent[3][1],
+                t[2] + parent[3][2],
+            ],
+        ]
+    };
+    const IDENTITY_TF: [[f32; 3]; 4] = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0],
+    ];
     let mut station_spawns: Vec<StationSpawn> = Vec::new();
+    let mut roadblocks: Vec<RoadblockSpec> = Vec::new();
+    const OBB_LINK: u32 = 0x5d67_851f;
     for district in COP_DISTRICTS {
         let Some(root) = scenes.roots.get(district).cloned() else {
             continue;
         };
-        let Ok(nodes) = graph.read(root) else {
-            continue;
-        };
-        for node in nodes
-            .iter()
-            .filter(|n| n.object.class == "CopSpawnPointEntityData")
-        {
-            let req_heat = match node.object.fields.get("RequiredHeat") {
-                Some(Value::Int32(v)) => *v,
-                _ => 0,
-            };
-            let auto_spawn = match node.object.fields.get("AutoSpawn") {
-                Some(Value::Bool(v)) => *v,
-                _ => true,
-            };
-            if req_heat > 0 || !auto_spawn {
-                continue;
+        if let Ok(nodes) = graph.read(root) {
+            for node in nodes
+                .iter()
+                .filter(|n| n.object.class == "CopSpawnPointEntityData")
+            {
+                let req_heat = match node.object.fields.get("RequiredHeat") {
+                    Some(Value::Int32(v)) => *v,
+                    _ => 0,
+                };
+                let auto_spawn = match node.object.fields.get("AutoSpawn") {
+                    Some(Value::Bool(v)) => *v,
+                    _ => true,
+                };
+                if req_heat > 0 || !auto_spawn {
+                    continue;
+                }
+                let Some([right, up, forward, trans]) = read_linear_transform(&node.object) else {
+                    continue;
+                };
+                let too_close = station_spawns.iter().any(|s| {
+                    let dx = s.position[0] - trans[0];
+                    let dz = s.position[2] - trans[2];
+                    dx * dx + dz * dz < 120.0 * 120.0
+                });
+                if !too_close && station_spawns.len() < 32 {
+                    station_spawns.push(StationSpawn {
+                        position: trans,
+                        basis: [right, up, forward],
+                    });
+                }
             }
-            let Some(Value::Struct(tf)) = node
-                .object
-                .fields
-                .get("BlueprintTransform")
-                .or_else(|| node.object.fields.get("Transform"))
-            else {
-                continue;
-            };
-            let vec3 = |key: &str| -> Option<[f32; 3]> {
-                let Value::Struct(v) = tf.get(key)? else {
-                    return None;
+        }
+        // Extract RoadblockEntityData directly from the district's scene walk
+        // (`construct_tree`) and its linked OBBData (`OBB_LINK = 0x5d67_851f`),
+        // matching the native RoadblockManager geometry (centre = OBB translation).
+        let scene_key = crate::assets::scene_key(district);
+        let mut obbs: BTreeMap<(String, usize), (String, usize)> = BTreeMap::new();
+        if let Ok(subworld) = graph.source.object(&(district.to_owned(), 0))
+            && let Some(Value::Array(links)) = subworld.fields.get("LinkConnections")
+        {
+            for link in links {
+                let Some(fields) = link.as_fields() else {
+                    continue;
                 };
-                let f = |axis: &str| match v.get(axis) {
-                    Some(Value::Float32(x)) if x.is_finite() => Some(*x),
-                    _ => None,
+                let src_field = match fields.get("SourceFieldId") {
+                    Some(Value::Int32(v)) => *v as u32,
+                    Some(Value::UInt32(v)) => *v,
+                    _ => continue,
                 };
-                Some([f("x")?, f("y")?, f("z")?])
-            };
-            let (Some(right), Some(up), Some(forward), Some(trans)) =
-                (vec3("right"), vec3("up"), vec3("forward"), vec3("trans"))
-            else {
-                continue;
-            };
-            let too_close = station_spawns.iter().any(|s| {
-                let dx = s.position[0] - trans[0];
-                let dz = s.position[2] - trans[2];
-                dx * dx + dz * dz < 120.0 * 120.0
-            });
-            if !too_close && station_spawns.len() < 32 {
-                station_spawns.push(StationSpawn {
-                    position: trans,
-                    basis: [right, up, forward],
+                if src_field != OBB_LINK {
+                    continue;
+                }
+                let (Some(src_ptr), Some(tgt_ptr)) = (
+                    fields.get("Source").and_then(Value::as_pointer),
+                    fields.get("Target").and_then(Value::as_pointer),
+                ) else {
+                    continue;
+                };
+                if let (Ok(Some(from)), Ok(Some(to))) = (
+                    graph.source.target(district, src_ptr),
+                    graph.source.target(district, tgt_ptr),
+                ) {
+                    obbs.insert(from, to);
+                }
+            }
+        }
+        if let Ok((_, instances, parents)) =
+            crate::scenes::construct_tree(graph.source, &scene_rules, district, true)
+        {
+            for (n, instance) in instances.iter().enumerate() {
+                let Ok(object) = graph
+                    .source
+                    .object(&(instance.asset.clone(), instance.index))
+                else {
+                    continue;
+                };
+                if object.class != "RoadblockEntityData" {
+                    continue;
+                }
+                let Some(serializer) = instance.serializer else {
+                    continue;
+                };
+                let breakable = match object.fields.get("RoadBlockType") {
+                    Some(Value::Enum { value: 1, .. } | Value::Int32(1)) => true,
+                    Some(Value::Enum { value: 2..=4, .. } | Value::Int32(2..=4)) => false,
+                    _ => continue,
+                };
+                let mut world = read_linear_transform(&object).unwrap_or(IDENTITY_TF);
+                let mut layer = IDENTITY_TF;
+                let mut prefab: Option<(String, usize)> = None;
+                let mut at = n;
+                let mut depth = 0usize;
+                while let Some(Some((p, blueprint))) = parents.get(at).copied() {
+                    at = p;
+                    depth += 1;
+                    if depth > crate::scenes::MAX_GRAPH_DEPTH {
+                        break;
+                    }
+                    if !blueprint {
+                        continue;
+                    }
+                    let reference = &instances[p];
+                    if let Ok(ref_obj) = graph
+                        .source
+                        .object(&(reference.asset.clone(), reference.index))
+                        && let Some(placed) = read_linear_transform(&ref_obj)
+                    {
+                        world = compose_transform(world, placed);
+                        if prefab.is_none() {
+                            prefab = Some((reference.asset.clone(), reference.index));
+                        } else {
+                            layer = compose_transform(layer, placed);
+                        }
+                    } else if prefab.is_none() {
+                        prefab = Some((reference.asset.clone(), reference.index));
+                    }
+                }
+                let position = prefab
+                    .as_ref()
+                    .and_then(|key| obbs.get(key))
+                    .and_then(|obb_key| graph.source.object(obb_key).ok())
+                    .and_then(|obb| read_linear_transform(&obb))
+                    .map(|local| compose_transform(local, layer)[3])
+                    .unwrap_or(world[3]);
+                if position[0] == 0.0 && position[1] == 0.0 && position[2] == 0.0 {
+                    continue;
+                }
+                roadblocks.push(RoadblockSpec {
+                    scene_key,
+                    serializer,
+                    position,
+                    forward: world[2],
+                    breakable,
                 });
             }
         }
@@ -1039,6 +1190,7 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         events,
         police_persona,
         station_spawns,
+        roadblocks,
     })
 }
 

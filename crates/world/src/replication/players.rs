@@ -46,6 +46,8 @@ pub struct Players {
     /// Roaming-rival location map per owning session (location service slot 0)
     /// and the host time its positions were last published.
     rival_maps: BTreeMap<(u8, u64), (u16, u64)>,
+    /// Pursuing-cop location map per owning session (location service slot 1).
+    police_maps: BTreeMap<(u8, u64), locations::PoliceMap>,
     players: BTreeMap<(u8, u8), Player>,
     participants: BTreeMap<u16, u16>,
     actors: BTreeMap<u16, u16>,

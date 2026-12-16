@@ -926,7 +926,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 let escape_gm = match runtime_cache.as_ref() {
                     Some(cache) => cache.prepare(
                         "police-escape-game-mode",
-                        b"v9",
+                        b"v11",
                         |bytes| {
                             serde_json::from_slice(bytes)
                                 .map_err(|_| nfs_content::Error::Cache("police escape gm JSON"))
