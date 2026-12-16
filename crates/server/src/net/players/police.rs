@@ -505,6 +505,7 @@ fn build_escape_game_mode_creation(
     world: &replication::state::World,
     participant: u16,
     start_seconds: f64,
+    max_heat: u8,
 ) -> Result<(entity::creation::Creation, entity::creation::Content), replication::Error> {
     let layout = &gm.layout;
     let mut bindings = [(0, 0); 3];
@@ -520,7 +521,7 @@ fn build_escape_game_mode_creation(
         layout.bus_count,
         &kinds,
     )?;
-    let creation = shape.creation(
+    let mut creation = shape.creation(
         nfs_world::game_mode::authored::Instance {
             bindings,
             participant,
@@ -549,6 +550,17 @@ fn build_escape_game_mode_creation(
             }
         },
     )?;
+    // Initialize CopFineTracker FineSnapshot values `[heat, min, max]` with
+    // the full unlocked max_heat so all 5 visual heat stages appear on the HUD
+    // and fill progressively as fines accumulate.
+    if let Some(initial) = creation.body.initial.as_mut() {
+        let max_h = i8::try_from(max_heat).unwrap_or(10);
+        for value in initial.iter_mut() {
+            if let entity::Initial::RpcCopFineTracker { snapshot, .. } = value {
+                snapshot.values = [0, 0, max_h];
+            }
+        }
+    }
     let entries: Vec<(u16, u16)> = layout
         .catalog
         .iter()
@@ -702,6 +714,7 @@ fn escape_synced_fields(
     snapshot: &Snapshot,
     units: &BTreeMap<u64, CopUnit>,
     player_pos: Option<[f32; 3]>,
+    max_heat: u8,
 ) -> Vec<Option<entity::Update>> {
     let mut fields = vec![None; gm.layout.fields.len()];
     let bust_q = (snapshot.bust_progress.clamp(0.0, 1.0) * 100.0).round() / 100.0;
@@ -783,7 +796,11 @@ fn escape_synced_fields(
                 )));
             }
             (entity::Kind::RpcCopFineTracker, _, _) => {
-                fields[i] = Some(entity::Update::CopFineTracker(Some(snapshot.heat as i8)));
+                // Keep the tracker's maximum heat at max_heat (not current heat)
+                // so the client displays all 5 heat stages and fills them from
+                // the accumulated fine RPCs.
+                let max_h = i8::try_from(max_heat).unwrap_or(10);
+                fields[i] = Some(entity::Update::CopFineTracker(Some(max_h)));
             }
             (entity::Kind::RpcBoolUpdate, _, _) => {
                 fields[i] = Some(entity::Update::BoolProperty(Some(snapshot.in_pursuit)));
@@ -1511,6 +1528,7 @@ impl PlayerListener {
                                 players.objects(),
                                 participant,
                                 start_seconds,
+                                police.config.max_heat,
                             ) {
                                 Ok((creation, content)) => {
                                     match players.spawn_entities(vec![creation], &content) {
@@ -1759,6 +1777,7 @@ impl PlayerListener {
                                     &snapshot,
                                     &police.units,
                                     player_pos,
+                                    police.config.max_heat,
                                 );
                                 if let Ok(Some(rec)) = players.change(
                                     gm_ghost,
