@@ -714,7 +714,6 @@ fn escape_synced_fields(
     snapshot: &Snapshot,
     units: &BTreeMap<u64, CopUnit>,
     player_pos: Option<[f32; 3]>,
-    max_heat: u8,
 ) -> Vec<Option<entity::Update>> {
     let mut fields = vec![None; gm.layout.fields.len()];
     let bust_q = (snapshot.bust_progress.clamp(0.0, 1.0) * 100.0).round() / 100.0;
@@ -796,11 +795,10 @@ fn escape_synced_fields(
                 )));
             }
             (entity::Kind::RpcCopFineTracker, _, _) => {
-                // Keep the tracker's maximum heat at max_heat (not current heat)
-                // so the client displays all 5 heat stages and fills them from
-                // the accumulated fine RPCs.
-                let max_h = i8::try_from(max_heat).unwrap_or(10);
-                fields[i] = Some(entity::Update::CopFineTracker(Some(max_h)));
+                // Creation sets FineSnapshot [0, 0, max_heat] (5 HUD stages);
+                // ghost updates carry the current heat level (0..=max_heat ->
+                // Visual Heat 1..=5).
+                fields[i] = Some(entity::Update::CopFineTracker(Some(snapshot.heat as i8)));
             }
             (entity::Kind::RpcBoolUpdate, _, _) => {
                 fields[i] = Some(entity::Update::BoolProperty(Some(snapshot.in_pursuit)));
@@ -1777,7 +1775,6 @@ impl PlayerListener {
                                     &snapshot,
                                     &police.units,
                                     player_pos,
-                                    police.config.max_heat,
                                 );
                                 if let Ok(Some(rec)) = players.change(
                                     gm_ghost,
