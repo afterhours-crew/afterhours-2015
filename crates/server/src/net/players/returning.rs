@@ -257,6 +257,7 @@ impl PlayerListener {
                     let entry = &mut self.pending_returns[index];
                     entry.torn_down = true;
                     entry.chain.clear();
+                    self.abort_pursuit(pending.participant);
                     index += 1;
                 }
                 Ok(true) => {

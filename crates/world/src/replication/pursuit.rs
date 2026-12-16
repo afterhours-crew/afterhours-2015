@@ -264,4 +264,128 @@ mod tests {
         };
         assert_eq!(record.encode().unwrap_err(), Error::Bound);
     }
+
+    #[test]
+    fn players_pursuit_info_and_pursuit_maps_lifecycle() {
+        use crate::replication::{
+            players::{Players, Request},
+            sublevel,
+        };
+        use nfs_protocol::world::rpc::Serial;
+
+        let mut players = Players::default();
+        let player = players
+            .create(
+                1,
+                42,
+                Request {
+                    name: b"Racer".to_vec(),
+                    flag: false,
+                    slot: 0,
+                },
+            )
+            .unwrap()
+            .unwrap()
+            .id;
+        let participant = players.join(1, 42, player).unwrap().unwrap().id;
+
+        // Spawn a synthetic Cops scene with an RpcPursuitMaps serializer at index 1.
+        let scene_key = 0x71d2_b58e;
+        let profile = sublevel::Profile::new(
+            false,
+            &[sublevel::Kind::Noop, sublevel::Kind::RpcPursuitMaps],
+        )
+        .unwrap();
+        let content = sublevel::Content::new(vec![(scene_key, profile)]).unwrap();
+        let creation = sublevel::Creation {
+            prefix: sublevel::Prefix {
+                level_id: 1,
+                content_key: scene_key,
+                blueprint: None,
+                word_a: 0,
+                word_b: 0,
+                constructor_word: None,
+            },
+            body: sublevel::Body {
+                initial: Some(vec![
+                    sublevel::Initial::Empty,
+                    sublevel::Initial::Rpc(sublevel::Rpc {
+                        selector: 1,
+                        serial: Serial::new(1).unwrap(),
+                    }),
+                ]),
+                updates: vec![None, None],
+            },
+        };
+        players
+            .create_scenes(&[1], vec![creation], &content)
+            .unwrap();
+
+        let spawned = players
+            .spawn_pursuit_info(Update {
+                reference: Some(participant),
+                single: Some(150),
+                value4: Some(1),
+                value3: Some(1),
+                flag: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        let info_id = spawned.id;
+
+        // Bind PursuitInfo in PursuitMaps.
+        let maps_rec = players
+            .set_pursuit_maps(
+                scene_key,
+                1,
+                [
+                    Some(vec![(1, info_id)]),
+                    Some(vec![(u32::from(participant), info_id)]),
+                ],
+            )
+            .unwrap();
+        assert!(maps_rec.is_some());
+
+        // Removing PursuitInfo while still referenced by PursuitMaps is rejected.
+        assert_eq!(
+            players.remove_pursuit_info(info_id),
+            Err(Error::UnknownObject)
+        );
+
+        // Update PursuitInfo (no-op returns None, changed returns Some).
+        assert!(
+            players
+                .update_pursuit_info(
+                    info_id,
+                    Update {
+                        single: Some(150),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            players
+                .update_pursuit_info(
+                    info_id,
+                    Update {
+                        single: Some(500),
+                        value4: Some(2),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .is_some()
+        );
+
+        // Clear PursuitMaps first, then remove PursuitInfo cleanly.
+        assert!(
+            players
+                .set_pursuit_maps(scene_key, 1, [Some(vec![]), Some(vec![])])
+                .unwrap()
+                .is_some()
+        );
+        players.remove_pursuit_info(info_id).unwrap();
+    }
 }

@@ -16,6 +16,7 @@ pub struct State {
     /// The last set update of each `RpcSet64` field, by serializer index.
     sets: std::collections::BTreeMap<usize, Option<crate::replication::sublevel::Set64>>,
     sequence_references: std::collections::BTreeMap<usize, super::VehicleSequenceUpdate>,
+    pursuit_updates: std::collections::BTreeMap<usize, Update>,
 }
 impl State {
     pub fn new(
@@ -84,6 +85,7 @@ impl State {
             initial,
             sets: Default::default(),
             sequence_references: Default::default(),
+            pursuit_updates: Default::default(),
         };
         result.apply(creation.body.updates)?;
         result.validate_sequence_references(known)?;
@@ -119,6 +121,7 @@ impl State {
         let mut initial = self.initial.clone();
         let mut sets = self.sets.clone();
         let mut sequence_references = self.sequence_references.clone();
+        let mut pursuit_updates = self.pursuit_updates.clone();
         for (index, (value, update)) in initial.iter_mut().zip(updates).enumerate() {
             match (value, update) {
                 (Initial::VehicleSequenceRoot { .. }, Some(Update::VehicleSequence(next))) => {
@@ -140,12 +143,24 @@ impl State {
                     Initial::RpcGhostReference { reference, .. },
                     Some(Update::GhostReference(Some(next))),
                 ) => *reference = next,
+                (
+                    Initial::RpcBoolUpdate(_)
+                    | Initial::RpcChaseUpdate(_)
+                    | Initial::RpcCopFineTracker { .. }
+                    | Initial::RpcCopMapUpdate(_)
+                    | Initial::RpcTargetVisibilityUpdate(_)
+                    | Initial::RpcPursuitResult { .. },
+                    Some(next),
+                ) => {
+                    pursuit_updates.insert(index, next);
+                }
                 _ => (),
             }
         }
         self.initial = initial;
         self.sets = sets;
         self.sequence_references = sequence_references;
+        self.pursuit_updates = pursuit_updates;
         Ok(())
     }
 
@@ -185,6 +200,40 @@ impl State {
                     Kind::FloatProperty => Update::FloatProperty(None),
                     Kind::I32Property => Update::I32Property(None),
                     Kind::StringProperty => Update::StringProperty(None),
+                    Kind::RpcBoolUpdate => self
+                        .pursuit_updates
+                        .get(&index)
+                        .cloned()
+                        .unwrap_or(Update::BoolProperty(None)),
+                    Kind::RpcChaseUpdate => self
+                        .pursuit_updates
+                        .get(&index)
+                        .cloned()
+                        .unwrap_or_else(|| Update::Chase(super::ChaseUpdate::default())),
+                    Kind::RpcCopFineTracker => self
+                        .pursuit_updates
+                        .get(&index)
+                        .cloned()
+                        .unwrap_or(Update::CopFineTracker(None)),
+                    Kind::RpcCopMapUpdate => self
+                        .pursuit_updates
+                        .get(&index)
+                        .cloned()
+                        .unwrap_or(Update::CopMap(None)),
+                    Kind::RpcTargetVisibilityUpdate => self
+                        .pursuit_updates
+                        .get(&index)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            Update::TargetVisibility(super::TargetVisibilityUpdate::default())
+                        }),
+                    Kind::RpcPursuitResult => self
+                        .pursuit_updates
+                        .get(&index)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            Update::PursuitResult(super::PursuitResultUpdate::default())
+                        }),
                 })
             })
             .collect();

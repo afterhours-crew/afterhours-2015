@@ -177,6 +177,7 @@ fn fixture_mode(
         data,
         vehicles,
         presets: vec![Arc::new(items.clone()), Arc::new(items)],
+        police: None,
         graph: Some(graph()),
     });
     let population = Population::new(&bindings, content).unwrap();

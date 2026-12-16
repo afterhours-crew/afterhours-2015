@@ -204,6 +204,36 @@ impl State {
         }
         Ok(Self(MeshCustomization { meshes, assets }))
     }
+    /// Select variant `0` for every unselected mesh component that has at least
+    /// one variant (used for police vehicles whose body meshes are fixed
+    /// variants not named by inventory items).
+    pub fn select_first_variants(
+        &mut self,
+        components: &[Component],
+        mut resolve: impl FnMut(&str) -> Option<u16>,
+    ) -> Result<(), Error> {
+        if self.0.meshes.len() != components.len() {
+            return Err(Error::Shape);
+        }
+        for (mesh, component) in self.0.meshes.iter_mut().zip(components) {
+            if mesh.index != -1 {
+                continue;
+            }
+            let Some(first) = component.variants.first() else {
+                continue;
+            };
+            mesh.index = 0;
+            if let Some(bundle) = first.bundle.as_deref() {
+                let id = resolve(bundle)
+                    .filter(|v| *v != 0)
+                    .ok_or(Error::UnknownObject)?;
+                if !self.0.assets.contains(&id) {
+                    self.0.assets.push(id);
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn update(&self, changed: bool) -> Update {
         Update::Mesh(changed.then(|| self.0.clone()))
     }

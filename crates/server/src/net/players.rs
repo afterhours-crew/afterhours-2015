@@ -35,6 +35,7 @@ mod launchers;
 mod licensed;
 mod map_feed;
 mod output;
+mod police;
 mod prologue;
 mod purchases;
 mod refusal;
@@ -121,6 +122,7 @@ pub(super) struct PlayerListener {
     rival_content: Option<std::sync::Arc<crate::rival_content::Content>>,
     rival_population: Option<crate::rival_content::population::Population>,
     rivals_failed: bool,
+    police: police::Runtime,
     /// Human sync, rival-source collection, rival sync; fixed-size counters.
     optional_map_failures: [usize; 3],
     /// Waiting, arrive, crash: counted only when the fallback is committed.
@@ -955,6 +957,10 @@ impl PlayerListener {
             cars.extend(rivals.delegated(players, HOST_SELECTOR as u8, self.persona));
         }
         cars.extend(self.event_state.delegated(players, self.persona));
+        cars.extend(
+            self.police
+                .delegated(players, HOST_SELECTOR as u8, self.persona),
+        );
         for (active, _, _) in self.intro_modes.values() {
             cars.extend(active.delegated(players));
         }
@@ -994,6 +1000,7 @@ impl PlayerListener {
             rival_content: None,
             rival_population: None,
             rivals_failed: false,
+            police: police::Runtime::default(),
             optional_map_failures: [0; 3],
             sequence_fallbacks: [0; 3],
             scoring_failed: false,
@@ -1942,6 +1949,9 @@ impl Listener for PlayerListener {
                         );
                         deferred_sections.push(section);
                     }
+                } else if let nfs_world::logic::Message::Reached { target, .. } = &message
+                    && self.handle_pursuit_logic_reached(target.ghost, self.world_ms)
+                {
                 } else {
                     unsupported_logic += 1;
                     self.diagnose_logic(&message);
@@ -2840,6 +2850,7 @@ impl Listener for PlayerListener {
                     | nfs_world::launchers::Outcome::Repeated(reply),
                 ) => responses.push(nfs_world::participants::HostRpc::Launcher(reply)),
                 Ok(nfs_world::launchers::Outcome::Unsupported) => {
+                    let before_participants = participants.clone();
                     match participants.receive(body, |id| {
                         players.owns_participant(HOST_SELECTOR as u8, self.persona, id)
                     }) {
@@ -2850,6 +2861,14 @@ impl Listener for PlayerListener {
                                 .collect();
                             let prompted = participants.take_prompted();
                             if let [participant] = prompted.as_slice() {
+                                if self.police.in_pursuit(*participant) {
+                                    participants = before_participants;
+                                    tracing::info!(
+                                        participant,
+                                        "garage prompt blocked during active police pursuit"
+                                    );
+                                    continue;
+                                }
                                 // First field-100 request of this zone visit:
                                 // nothing goes out, so that PageDown repeats it.
                                 // Before free roam the prompt is carried into
@@ -2863,6 +2882,14 @@ impl Listener for PlayerListener {
                             }
                             let returning = participants.take_returning();
                             if let [participant] = returning.as_slice() {
+                                if self.police.in_pursuit(*participant) {
+                                    participants = before_participants;
+                                    tracing::info!(
+                                        participant,
+                                        "garage return blocked during active police pursuit"
+                                    );
+                                    continue;
+                                }
                                 let Some(returns) = returns.as_mut() else {
                                     return self.refuse_rpc(replication::Error::Unsupported, body);
                                 };
@@ -3075,8 +3102,30 @@ impl Listener for PlayerListener {
                         }
                         Ok(nfs_world::participants::Outcome::Repeated) => {}
                         Ok(nfs_world::participants::Outcome::Unsupported) => {
-                            unsupported += 1;
-                            self.diagnose_rpc(body, &players);
+                            let busted_done = nfs_protocol::world::rpc::Envelope::decode(
+                                body,
+                                nfs_protocol::world::rpc::Limits {
+                                    max_input_bits: 4096,
+                                    max_references: 8,
+                                    max_payload_bytes: 512,
+                                },
+                            )
+                            .ok()
+                            .and_then(|env| {
+                                let route = env
+                                    .route(nfs_protocol::world::rpc::RouteProfile::ClientSend)
+                                    .ok()?;
+                                (route.selector() == 0 && route.method_index() == 1)
+                                    .then(|| env.references().first().copied())
+                                    .flatten()
+                            })
+                            .is_some_and(|ghost| {
+                                self.police.complete_busted_sequence(ghost, self.world_ms)
+                            });
+                            if !busted_done {
+                                unsupported += 1;
+                                self.diagnose_rpc(body, &players);
+                            }
                         }
                         Err(error) => {
                             return self.refuse_rpc(error, body);

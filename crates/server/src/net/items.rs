@@ -495,6 +495,7 @@ impl Profile {
         let thresholds = request.thresholds.clone();
         let player_index = request.player_index;
         let event = request.event.clone();
+        let pursuit = request.pursuit.clone();
         timeout(JOB_TIMEOUT, async move {
             let permit = service
                 .workers
@@ -524,9 +525,9 @@ impl Profile {
                 };
                 let before = inventory::collection(&snapshot, service.catalog.bindings())
                     .map_err(Error::Inventory)?;
-                let batch = match &event {
+                let batch = match (&event, &pursuit) {
                     // An event completion's rewards commit as one transaction.
-                    Some(event) => {
+                    (Some(event), _) => {
                         let snapshot = nfs_services::awards::ensure_empty(
                             service.repository.as_ref(),
                             account,
@@ -534,17 +535,35 @@ impl Profile {
                             now,
                         )
                         .map_err(|_| Error::Inventory(nfs_storage::Error::Config.into()))?;
-                        nfs_services::event_rewards::prepare(&policy, &snapshot, event)
-                            .map_err(Error::Inventory)?
+                        Some(
+                            nfs_services::event_rewards::prepare(&policy, &snapshot, event)
+                                .map_err(Error::Inventory)?,
+                        )
                     }
-                    None => policy
-                        .prepare(&snapshot, credit, batch_id)
-                        .map_err(Error::Inventory)?,
+                    // A completed police pursuit commits fine deduction or escape
+                    // REP + statistics in one generation-guarded batch. A zero-REP
+                    // escape whose fine does not exceed LargestFineEscaped is a no-op.
+                    (None, Some(outcome)) => {
+                        nfs_services::pursuit_outcomes::prepare(&policy, &snapshot, outcome)
+                            .map_err(Error::Inventory)?
+                            .map(|(batch, _)| batch)
+                    }
+                    (None, None) => Some(
+                        policy
+                            .prepare(&snapshot, credit, batch_id)
+                            .map_err(Error::Inventory)?,
+                    ),
                 };
-                let applied = service
-                    .repository
-                    .apply(account, &batch, now)
-                    .map_err(|e| Error::Inventory(e.into()))?;
+                let replayed = match batch {
+                    Some(batch) => {
+                        service
+                            .repository
+                            .apply(account, &batch, now)
+                            .map_err(|e| Error::Inventory(e.into()))?
+                            .replayed
+                    }
+                    None => true,
+                };
                 let snapshot = service
                     .repository
                     .snapshot(account)
@@ -565,7 +584,7 @@ impl Profile {
                 Ok(Credited {
                     loaded: Arc::new(loaded),
                     items: Arc::new(items),
-                    replayed: applied.replayed,
+                    replayed,
                     notifications,
                     unannounced,
                 })

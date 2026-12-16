@@ -7,7 +7,8 @@
 use crate::replication::{
     Error,
     entity::{
-        Body, Initial, Kind, Profile, Rpc, Update, VehicleSequenceUpdate,
+        Body, Initial, Kind, Profile, PursuitResultSnapshot, PursuitResultUpdate, Rpc, Update,
+        VehicleSequenceUpdate,
         creation::{Asset, Creation, Prefix},
     },
 };
@@ -46,6 +47,7 @@ impl Blueprint {
                         | Kind::RpcReference
                         | Kind::RpcOptionalReference
                         | Kind::RpcReferences
+                        | Kind::RpcPursuitResult
                 )
             })
         {
@@ -132,6 +134,10 @@ impl Blueprint {
                     references: vec![instance.participant],
                 },
                 Kind::Rpc => Initial::Rpc(rpc),
+                Kind::RpcPursuitResult => Initial::RpcPursuitResult {
+                    rpc,
+                    snapshot: PursuitResultSnapshot::default(),
+                },
                 _ => return Err(Error::Unsupported),
             });
         }
@@ -140,12 +146,12 @@ impl Blueprint {
             .kinds()
             .iter()
             .map(|kind| {
-                Some(if *kind == Kind::VehicleSequenceRoot {
-                    Update::VehicleSequence(VehicleSequenceUpdate {
+                Some(match *kind {
+                    Kind::VehicleSequenceRoot => Update::VehicleSequence(VehicleSequenceUpdate {
                         lists: [Some(vec![]), Some(vec![])],
-                    })
-                } else {
-                    Update::Noop
+                    }),
+                    Kind::RpcPursuitResult => Update::PursuitResult(PursuitResultUpdate::default()),
+                    _ => Update::Noop,
                 })
             })
             .collect();

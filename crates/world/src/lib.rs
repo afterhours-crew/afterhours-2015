@@ -23,6 +23,7 @@ pub mod messages;
 pub mod nitrous_fuel;
 pub mod participant_states;
 pub mod participants;
+pub mod pursuit;
 pub mod race_pacing;
 pub mod race_progress;
 pub mod replication;

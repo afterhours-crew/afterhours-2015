@@ -567,6 +567,40 @@ impl Lifecycle {
             _ => Outcome::Unsupported,
         }
     }
+    /// Force a participant from free roam directly into `LoadingGarage`
+    /// (skipping the drive-into-garage cinematic, e.g. immediately after the
+    /// Busted cutscene finishes).
+    pub fn force_loading_garage(
+        &mut self,
+        participant: u16,
+    ) -> Result<Option<Vec<Notification>>, Error> {
+        let (Some(b), Some(r)) = (self.bindings, self.returning) else {
+            return Ok(None);
+        };
+        let Some(stage) = self.stages.get_mut(&participant) else {
+            return Ok(None);
+        };
+        if !matches!(*stage, Stage::FreeRoam | Stage::ReturnPrompted) {
+            return Ok(None);
+        }
+        *stage = Stage::LoadingGarage;
+        let path = [r.free_roam, b.begin_garage, b.loading_garage];
+        self.membership.path(participant, &path);
+        let chain = [
+            (r.free_roam, Call::Leave),
+            (b.begin_garage, Call::Enter),
+            (b.begin_garage, Call::Leave),
+            (b.loading_garage, Call::Enter),
+        ]
+        .into_iter()
+        .map(|(endpoint, call)| Notification {
+            endpoint,
+            participant,
+            call,
+        })
+        .collect();
+        Ok(Some(chain))
+    }
     /// Called only after validating and completing this owner's entry sequence.
     pub fn returned_to_garage(&mut self, participant: u16) -> Outcome {
         let (Some(b), Some(r)) = (self.bindings, self.returning) else {

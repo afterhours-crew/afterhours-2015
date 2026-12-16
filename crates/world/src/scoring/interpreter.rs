@@ -1045,6 +1045,38 @@ impl Session {
             dispatch.emit(candidate, Endpoint { node, event })
         })
     }
+    /// Update every static Boolean participant-property accessor (such as
+    /// `pursuitscoringlogic`'s in-pursuit property) when pursuit state changes.
+    pub fn set_pursuit_active(&mut self, active: bool, inputs: &Inputs) -> Result<Output, Error> {
+        if !self.started {
+            return Err(Error::InvalidGraph);
+        }
+        self.transaction(inputs, |candidate, dispatch| {
+            let nodes: Vec<u16> = candidate
+                .program
+                .nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, n)| {
+                    matches!(
+                        n.behavior,
+                        Behavior::Scalar(nodes::Definition::ParticipantProperty { .. })
+                    )
+                    .then_some(idx as u16)
+                })
+                .collect();
+            for node in nodes {
+                candidate.publish_bound(
+                    node,
+                    nodes::OUTPUT_VALUE,
+                    Value::Boolean(active),
+                    dispatch,
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     /// Deliver a registry-82 route already resolved against this instance and
     /// the sending connection's owned local players. No arbitrary output port.
     pub fn event_sync(

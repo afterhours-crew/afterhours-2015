@@ -15,6 +15,7 @@ pub struct Content {
     data: nfs_content::rivals::Content,
     vehicles: vehicle_content::Content,
     presets: Vec<Arc<Collection>>,
+    police: Option<(nfs_content::rivals::Persona, Arc<Collection>)>,
     /// Required by the population: rivals are simulated on it (E987).
     graph: Option<Arc<Graph>>,
 }
@@ -53,10 +54,28 @@ impl Content {
                     .map_err(|_| Failure::ProfileConfig)
             })
             .collect::<Result<_, _>>()?;
+        let police = vehicles.police_vehicle_guid().and_then(|vehicle| {
+            let preset = nfs_content::rivals::preset::Preset {
+                vehicle,
+                color: None,
+                style: None,
+                additional: Vec::new(),
+            };
+            let items = vehicles.rival_preset(&preset, catalog, slots).ok()?;
+            let persona = nfs_content::rivals::Persona {
+                name: "SlowCopCrownVic".into(),
+                provider_index: 0,
+                personality_index: u16::MAX,
+                preset,
+                driving: nfs_world::replication::vehicle::customization::SpawnOverrides::default(),
+            };
+            Some((persona, Arc::new(items)))
+        });
         Ok(Self {
             data,
             vehicles,
             presets,
+            police,
             graph: None,
         })
     }
@@ -67,7 +86,37 @@ impl Content {
         self
     }
 
+    /// Replace the fallback police preset with an authored `PersonaEntityData`
+    /// extracted from `Levels/Genesis01/Cops` (with full livery, lightbar and
+    /// bodykit parts).
+    pub fn with_police_persona(
+        mut self,
+        persona: nfs_content::rivals::Persona,
+        items: &nfs_services::item_content::ItemContent,
+    ) -> Self {
+        if let (Some(catalog), Some(slots)) = (items.inventory(), items.purchase_offers())
+            && let Ok(collection) = self.vehicles.rival_preset(&persona.preset, catalog, slots)
+        {
+            self.police = Some((persona, Arc::new(collection)));
+        }
+        self
+    }
+
     pub fn racers(&self) -> usize {
         self.data.racers.len()
+    }
+
+    pub(crate) fn police_preset(
+        &self,
+    ) -> Option<(&nfs_content::rivals::Persona, &Arc<Collection>)> {
+        self.police.as_ref().map(|(p, c)| (p, c))
+    }
+
+    pub(crate) fn vehicles(&self) -> &vehicle_content::Content {
+        &self.vehicles
+    }
+
+    pub(crate) fn managers(&self) -> nfs_world::replication::players::ai::Managers {
+        self.data.managers
     }
 }

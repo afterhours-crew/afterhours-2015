@@ -53,12 +53,20 @@ impl Blueprint {
                     Kind::Rpc
                         | Kind::RpcReference
                         | Kind::RpcReferences
+                        | Kind::BoolProperty
+                        | Kind::FloatProperty
+                        | Kind::I32Property
                         | Kind::CountdownState
                         | Kind::WaypointsState
                         | Kind::DnfTransition
                         | Kind::WaypointList
                         | Kind::RpcGuid
                         | Kind::RpcSet64
+                        | Kind::RpcBoolUpdate
+                        | Kind::RpcChaseUpdate
+                        | Kind::RpcCopFineTracker
+                        | Kind::RpcCopMapUpdate
+                        | Kind::RpcTargetVisibilityUpdate
                 )
             })
         {
@@ -100,71 +108,121 @@ impl Blueprint {
         }
         let mut initial = Vec::with_capacity(self.profile.kinds().len());
         let mut updates = Vec::with_capacity(self.profile.kinds().len());
+        let mut rpc_selector = 0u16;
         for (index, kind) in self.profile.kinds().iter().enumerate() {
-            let rpc = Rpc {
-                selector: index as u16,
-                serial: Serial::new(1).expect("fresh lifetime"),
+            let mut next_rpc = || -> Result<Rpc, Error> {
+                if rpc_selector > 511 {
+                    return Err(Error::Bound);
+                }
+                let rpc = Rpc {
+                    selector: rpc_selector,
+                    serial: Serial::new(1).expect("fresh lifetime"),
+                };
+                rpc_selector += 1;
+                Ok(rpc)
             };
-            let field = match kind {
-                Kind::GameModeRoot => Initial::GameModeRoot(Box::new(GameModeRoot {
-                    value: self.bus_count,
-                    rpc,
-                    start: instance.start_seconds.to_bits(),
-                    age: instance.age_seconds.to_bits(),
-                    bindings: instance.bindings,
-                    participants: vec![instance.participant],
-                    others: vec![],
-                    flag: false,
-                })),
-                Kind::Rpc => Initial::Rpc(rpc),
+            let (field, update) = match kind {
+                Kind::GameModeRoot => (
+                    Initial::GameModeRoot(Box::new(GameModeRoot {
+                        value: self.bus_count,
+                        rpc: next_rpc()?,
+                        start: instance.start_seconds.to_bits(),
+                        age: instance.age_seconds.to_bits(),
+                        bindings: instance.bindings,
+                        participants: vec![instance.participant],
+                        others: vec![],
+                        flag: false,
+                    })),
+                    Some(Update::Noop),
+                ),
+                Kind::Rpc => (Initial::Rpc(next_rpc()?), Some(Update::Noop)),
                 Kind::RpcReference => {
                     let (reference, target_selector) = channel(index)?;
                     if !valid((reference, target_selector)) {
                         return Err(Error::Bound);
                     }
-                    Initial::RpcReference {
-                        rpc,
-                        reference,
-                        target_selector,
-                    }
+                    (
+                        Initial::RpcReference {
+                            rpc: next_rpc()?,
+                            reference,
+                            target_selector,
+                        },
+                        Some(Update::Noop),
+                    )
                 }
-                Kind::RpcReferences => Initial::RpcReferences {
-                    rpc,
-                    references: if instance.members.contains(&index) {
-                        vec![instance.participant]
-                    } else {
-                        vec![]
+                Kind::RpcReferences => (
+                    Initial::RpcReferences {
+                        rpc: next_rpc()?,
+                        references: if instance.members.contains(&index) {
+                            vec![instance.participant]
+                        } else {
+                            vec![]
+                        },
                     },
-                },
-                Kind::CountdownState => Initial::CountdownState {
-                    rpc,
-                    references: vec![],
-                    start: None,
-                },
-                Kind::WaypointsState => Initial::WaypointsState {
-                    rpc,
-                    references: vec![],
-                    words: [0; 3],
-                },
-                Kind::DnfTransition => Initial::DnfTransition {
-                    rpc,
-                    values: vec![],
-                },
-                Kind::WaypointList => Initial::WaypointList {
-                    rpc,
-                    laps: instance.laps,
-                    waypoints: instance.waypoints.clone(),
-                },
-                Kind::RpcGuid => Initial::RpcGuid { rpc, guid: None },
-                Kind::RpcSet64 => Initial::RpcSet64(rpc),
+                    Some(Update::Noop),
+                ),
+                Kind::BoolProperty => (Initial::BoolProperty(None), None),
+                Kind::FloatProperty => (Initial::FloatProperty(None), None),
+                Kind::I32Property => (Initial::I32Property(None), None),
+                Kind::CountdownState => (
+                    Initial::CountdownState {
+                        rpc: next_rpc()?,
+                        references: vec![],
+                        start: None,
+                    },
+                    Some(Update::Noop),
+                ),
+                Kind::WaypointsState => (
+                    Initial::WaypointsState {
+                        rpc: next_rpc()?,
+                        references: vec![],
+                        words: [0; 3],
+                    },
+                    Some(Update::Noop),
+                ),
+                Kind::DnfTransition => (
+                    Initial::DnfTransition {
+                        rpc: next_rpc()?,
+                        values: vec![],
+                    },
+                    Some(Update::Noop),
+                ),
+                Kind::WaypointList => (
+                    Initial::WaypointList {
+                        rpc: next_rpc()?,
+                        laps: instance.laps,
+                        waypoints: instance.waypoints.clone(),
+                    },
+                    Some(Update::Noop),
+                ),
+                Kind::RpcGuid => (
+                    Initial::RpcGuid {
+                        rpc: next_rpc()?,
+                        guid: None,
+                    },
+                    Some(Update::Noop),
+                ),
+                Kind::RpcSet64 => (
+                    Initial::RpcSet64(next_rpc()?),
+                    Some(Update::Set64(Some(Set64 { entries: None }))),
+                ),
+                Kind::RpcBoolUpdate => (Initial::RpcBoolUpdate(next_rpc()?), None),
+                Kind::RpcChaseUpdate => (Initial::RpcChaseUpdate(next_rpc()?), None),
+                Kind::RpcCopFineTracker => (
+                    Initial::RpcCopFineTracker {
+                        rpc: next_rpc()?,
+                        snapshot: crate::replication::entity::FineSnapshot::default(),
+                    },
+                    None,
+                ),
+                Kind::RpcCopMapUpdate => (Initial::RpcCopMapUpdate(next_rpc()?), None),
+                Kind::RpcTargetVisibilityUpdate => {
+                    (Initial::RpcTargetVisibilityUpdate(next_rpc()?), None)
+                }
                 _ => return Err(Error::Unsupported),
             };
             initial.push(field);
-            updates.push(Some(if *kind == Kind::RpcSet64 {
-                Update::Set64(Some(Set64 { entries: None }))
-            } else {
-                Update::Noop
-            }));
+            updates.push(update);
         }
         Ok(Creation {
             prefix: Prefix {

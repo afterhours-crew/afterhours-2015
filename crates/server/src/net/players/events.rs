@@ -2274,6 +2274,7 @@ impl PlayerListener {
                         .expect("installed vehicle token is UTF-8"),
                 }),
             }),
+            pursuit: None,
         }))
     }
 

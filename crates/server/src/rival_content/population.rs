@@ -866,6 +866,7 @@ impl Population {
                 locator,
                 basis,
                 speed: WANDER_SPEED,
+                placement: vehicle_content::Placement::Rival,
             },
         )?;
         changes.messages.extend(attached.messages);

@@ -58,6 +58,8 @@ pub enum Placement {
     IntroWorld,
     /// Authored spawner transform, mean suspension offset and reset mode.
     Rival,
+    /// Police interceptor: selects variant 0 for fixed body mesh slots.
+    Police,
 }
 pub struct Request<'a> {
     pub items: &'a Collection,
@@ -302,6 +304,25 @@ impl Content {
     pub fn definition(&self, guid: &Guid) -> Option<&Definition> {
         self.definitions.get(guid).map(Arc::as_ref)
     }
+    /// Locate an installed police vehicle definition (preferring the Crown
+    /// Victoria Police Interceptor with a Siren component).
+    pub fn police_vehicle_guid(&self) -> Option<Guid> {
+        self.definitions
+            .iter()
+            .find(|(_, def)| {
+                def.profile.kinds().iter().any(|k| matches!(k, Kind::Siren))
+                    && def
+                        .blueprint
+                        .to_ascii_lowercase()
+                        .contains("crownvictoriapoliceinterceptor")
+            })
+            .or_else(|| {
+                self.definitions
+                    .iter()
+                    .find(|(_, def)| def.profile.kinds().iter().any(|k| matches!(k, Kind::Siren)))
+            })
+            .map(|(guid, _)| *guid)
+    }
     /// The nitrous item definition installed on `vehicle`, the one whose
     /// variant the car replicates (E921).
     pub fn nitrous_definition(&self, items: &Collection, vehicle: u64) -> Option<Guid> {
@@ -335,7 +356,7 @@ impl Content {
         request: Request<'_>,
         overrides: customization::SpawnOverrides,
         authority: &mut authority::Registry,
-        resolve_level: impl FnMut(&str) -> Option<u16>,
+        mut resolve_level: impl FnMut(&str) -> Option<u16>,
     ) -> Result<Body, Error> {
         let item = request
             .items
@@ -361,7 +382,7 @@ impl Content {
                 .resting
                 .position_at(request.locator)?
                 .map(|v| v.map_or(0., f32::from_bits)),
-            Placement::Rival => d
+            Placement::Rival | Placement::Police => d
                 .resting
                 .spawn_position(request.locator, request.basis[1])?,
         };
@@ -403,7 +424,7 @@ impl Content {
             controls.mode_time = WORLD_MODE_TIME;
             chassis.set_motion(chassis.motion().clone(), controls)?;
         }
-        if request.placement == Placement::Rival {
+        if matches!(request.placement, Placement::Rival | Placement::Police) {
             // The spawn speed is the car's initial velocity along its heading,
             // in both the creation vector and the current chassis state (E981).
             let mut motion = chassis.motion().clone();
@@ -424,18 +445,24 @@ impl Content {
             &d.appearance,
             request.owner,
         )?;
-        let mesh = mesh::State::from_vehicle(
+        let mut mesh = mesh::State::from_vehicle(
             request.items,
             &self.meshes,
             request.vehicle,
             &d.meshes,
             wheels.tire_indices(),
-            resolve_level,
+            &mut resolve_level,
         )?;
+        // A police car's body meshes (bumpers, taillights, roof lightbar) are
+        // fixed variants not named by any inventory item: select variant 0 in
+        // every unselected slot.
+        if request.placement == Placement::Police {
+            mesh.select_first_variants(&d.meshes, &mut resolve_level)?;
+        }
         let mut nitrous = nos::Runtime::new(1.)?;
         if matches!(
             request.placement,
-            Placement::IntroWorld | Placement::IntroGarage
+            Placement::IntroWorld | Placement::IntroGarage | Placement::Police
         ) {
             nitrous.set_amount(0.)?;
         }
@@ -452,14 +479,14 @@ impl Content {
                 Kind::SearchLight => Some(Update::SearchLight(Some(false))),
                 Kind::Siren => Some(Update::Siren {
                     flags: [Some(false); 2],
-                    trigger: false,
+                    trigger: request.placement == Placement::Police,
                 }),
                 Kind::Index => Some(nitrous.update(3)?),
                 Kind::Tuning => Some(wheels.update(true)),
                 Kind::Tagged => Some(lifecycle::LockOn::default().update(true)),
                 Kind::NibblesGuid => {
                     let mut audio = lifecycle::Audio::default();
-                    if request.placement == Placement::Rival {
+                    if matches!(request.placement, Placement::Rival | Placement::Police) {
                         audio.set([0; 3], [0; 4], RIVAL_AUDIO_TAIL)?;
                     } else if request.placement == Placement::IntroWorld {
                         audio.set([0; 3], [0; 4], INTRO_AUDIO_TAIL)?;

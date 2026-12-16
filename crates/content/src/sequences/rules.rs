@@ -92,6 +92,7 @@ impl Rules {
                                 "event",
                                 "channel",
                                 "participants",
+                                "pursuit_result",
                             ]
                             .contains(r)
                         })

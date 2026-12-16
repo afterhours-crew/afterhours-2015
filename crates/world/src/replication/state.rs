@@ -269,6 +269,29 @@ impl World {
             };
             current.validate_references(kind)?;
         }
+        if let Initial::PursuitInfo = initial {
+            let Update::PursuitInfo(info) = current else {
+                return Err(Error::TypeMismatch);
+            };
+            let live = |id: u16| id == 0 || (removed != Some(id) && self.objects.contains_key(&id));
+            if info.reference.is_some_and(|id| !live(id))
+                || info
+                    .pairs
+                    .as_ref()
+                    .is_some_and(|pairs| pairs.iter().any(|p| !live(p.reference)))
+                || info
+                    .references
+                    .as_ref()
+                    .is_some_and(|refs| refs.iter().any(|&id| !live(id)))
+                || info.tagged.is_some_and(|t| !live(t.reference))
+                || info
+                    .entries
+                    .as_ref()
+                    .is_some_and(|entries| entries.iter().any(|e| !live(e.reference)))
+            {
+                return Err(Error::UnknownObject);
+            }
+        }
         Ok(())
     }
     pub fn snapshot(&self) -> Vec<Record> {
@@ -538,6 +561,20 @@ impl Update {
             (Self::PlayerManager(a), Self::PlayerManager(b)) => a.merge(b)?,
             (Self::PlayerView(a), Self::PlayerView(b)) => a.merge(b),
             (Self::AiPacingGroup(a), Self::AiPacingGroup(b)) => replace(&mut a.entries, &b.entries),
+            (Self::PursuitInfo(a), Self::PursuitInfo(b)) => {
+                replace(&mut a.reference, &b.reference);
+                replace(&mut a.pairs, &b.pairs);
+                replace(&mut a.references, &b.references);
+                replace(&mut a.vectors, &b.vectors);
+                replace(&mut a.tagged, &b.tagged);
+                replace(&mut a.entries, &b.entries);
+                replace(&mut a.four, &b.four);
+                replace(&mut a.single, &b.single);
+                replace(&mut a.value4, &b.value4);
+                replace(&mut a.value3, &b.value3);
+                replace(&mut a.two, &b.two);
+                replace(&mut a.flag, &b.flag);
+            }
             (Self::ParticipantLocationMap(a), Self::ParticipantLocationMap(b)) => {
                 replace(&mut a.groups, &b.groups)
             }

@@ -59,6 +59,19 @@ impl PlayerListener {
             Ok(None) => {}
             Err(error) => self.map_failure(1, error),
         }
+        if self.pending_entries.is_empty() {
+            let cops = self.police.locations();
+            match players.sync_police_locations(
+                HOST_SELECTOR as u8,
+                self.persona,
+                &cops,
+                site,
+                self.world_ms,
+            ) {
+                Ok(batch) => records.extend(batch),
+                Err(error) => self.map_failure(2, ("police location map", None, error)),
+            }
+        }
         records
     }
 
