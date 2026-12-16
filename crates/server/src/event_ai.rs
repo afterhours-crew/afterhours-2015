@@ -345,6 +345,7 @@ impl Content {
                     locator: spawn.position,
                     basis: spawn.basis,
                     speed: 0.,
+                    placement: vehicle_content::Placement::Rival,
                 },
             )?;
             out.records.extend(attached.records);

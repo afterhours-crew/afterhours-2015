@@ -1176,6 +1176,7 @@ impl PlayerListener {
                                         locator: pos,
                                         basis,
                                         speed: crate::rival_content::population::WANDER_SPEED,
+                                        placement: crate::vehicle_content::Placement::Police,
                                     },
                                 ) {
                                     Ok(attached) => {

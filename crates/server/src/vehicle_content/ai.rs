@@ -27,6 +27,7 @@ pub(crate) struct Spawn<'a> {
     pub locator: [f32; 3],
     pub basis: [[f32; 3]; 3],
     pub speed: f32,
+    pub placement: Placement,
 }
 
 pub(crate) struct Attached {
@@ -108,7 +109,7 @@ pub(crate) fn attach(
             },
             // A displayed customization car does not participate in world physics.
             customization_attached: false,
-            placement: Placement::Rival,
+            placement: request.placement,
             authority_group: request.key,
             authority_components: &components,
         },
