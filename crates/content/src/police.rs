@@ -51,6 +51,21 @@ const MANAGER_CLASSES: [&str; 3] = [
     "ParticipantManagerEntityData",
 ];
 
+const COP_DISTRICTS: [&str; 4] = [
+    "levels/genesis01/d1_cops",
+    "levels/genesis01/d2_cops",
+    "levels/genesis01/d3_cops",
+    "levels/genesis01/d4_cops",
+];
+
+/// Authored parked police cruiser spawn pose extracted from `CopSpawnPointEntityData`
+/// in `levels/genesis01/d1_cops`..`d4_cops`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StationSpawn {
+    pub position: [f32; 3],
+    pub basis: [[f32; 3]; 3],
+}
+
 /// Networked `EventConnections` row indices on `EscapeGameMode`'s root entity
 /// bus (`entity = 1`), used with `nfs_world::logic::Fire`.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -84,6 +99,8 @@ pub struct EscapeGameMode {
     pub cooldown_timer_field: Option<usize>,
     pub events: EscapeEvents,
     pub police_persona: Option<crate::rivals::Persona>,
+    #[serde(default)]
+    pub station_spawns: Vec<StationSpawn>,
 }
 
 fn bad(message: &str) -> Error {
@@ -687,6 +704,69 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         .iter()
         .find(|n| n.object.class == "StateSequenceManagerEntityData")
         .and_then(|n| scenes.endpoint(&mut graph, &n.site).ok());
+    // Extract parked police station spawn points from CopSpawnPointEntityData
+    // across the four district Cops sublevels (AutoSpawn + RequiredHeat == 0,
+    // deduplicated with 120 m spacing so each station gets a parked cruiser).
+    let mut station_spawns: Vec<StationSpawn> = Vec::new();
+    for district in COP_DISTRICTS {
+        let Some(root) = scenes.roots.get(district).cloned() else {
+            continue;
+        };
+        let Ok(nodes) = graph.read(root) else {
+            continue;
+        };
+        for node in nodes
+            .iter()
+            .filter(|n| n.object.class == "CopSpawnPointEntityData")
+        {
+            let req_heat = match node.object.fields.get("RequiredHeat") {
+                Some(Value::Int32(v)) => *v,
+                _ => 0,
+            };
+            let auto_spawn = match node.object.fields.get("AutoSpawn") {
+                Some(Value::Bool(v)) => *v,
+                _ => true,
+            };
+            if req_heat > 0 || !auto_spawn {
+                continue;
+            }
+            let Some(Value::Struct(tf)) = node
+                .object
+                .fields
+                .get("BlueprintTransform")
+                .or_else(|| node.object.fields.get("Transform"))
+            else {
+                continue;
+            };
+            let vec3 = |key: &str| -> Option<[f32; 3]> {
+                let Value::Struct(v) = tf.get(key)? else {
+                    return None;
+                };
+                let f = |axis: &str| match v.get(axis) {
+                    Some(Value::Float32(x)) if x.is_finite() => Some(*x),
+                    _ => None,
+                };
+                Some([f("x")?, f("y")?, f("z")?])
+            };
+            let (Some(right), Some(up), Some(forward), Some(trans)) =
+                (vec3("right"), vec3("up"), vec3("forward"), vec3("trans"))
+            else {
+                continue;
+            };
+            let too_close = station_spawns.iter().any(|s| {
+                let dx = s.position[0] - trans[0];
+                let dz = s.position[2] - trans[2];
+                dx * dx + dz * dz < 120.0 * 120.0
+            });
+            if !too_close && station_spawns.len() < 32 {
+                station_spawns.push(StationSpawn {
+                    position: trans,
+                    basis: [right, up, forward],
+                });
+            }
+        }
+    }
+
     let gm_index: BTreeMap<Site, usize> = gm_fields
         .iter()
         .enumerate()
@@ -958,6 +1038,7 @@ pub fn extract_escape_game_mode(index: &mut AssetIndex) -> Result<EscapeGameMode
         cooldown_timer_field,
         events,
         police_persona,
+        station_spawns,
     })
 }
 

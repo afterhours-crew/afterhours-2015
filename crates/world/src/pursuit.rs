@@ -168,6 +168,9 @@ pub enum Phase {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CopGoal {
+    /// Stationary cruiser parked at a police station (`LookForLawbreakersGoal` only).
+    Parked,
+    /// Roaming cruiser patrolling city roads (`WanderGoal` + `LookForLawbreakersGoal`).
     Patrol,
     Chase,
     Search,
@@ -430,14 +433,23 @@ impl Engine {
         match self.phase {
             Phase::Idle => {}
             Phase::Chasing => {
-                // Periodic fine scaled by nearby cop proximity.
+                // Periodic fine scaled by nearby cop proximity. During the
+                // pull-over grace period keep the gentle base fine; once grace
+                // ends (resisting arrest), scale by visual heat so active
+                // chases climb steadily from Heat 1 through Heat 5.
                 self.periodic_accumulator += dt;
                 while self.periodic_accumulator >= self.config.periodic_fine_time {
                     self.periodic_accumulator -= self.config.periodic_fine_time;
                     let mult = self.cop_fine_multiplier(input.player_position, input.cops);
-                    let delta = ((self.config.periodic_base_fine as f32) * mult)
-                        .round()
-                        .max(1.0) as u32;
+                    let base = if self.surrender_eligible {
+                        self.config.periodic_base_fine
+                    } else {
+                        self.config
+                            .periodic_base_fine
+                            .max(250)
+                            .saturating_mul(u32::from(self.visual_heat().max(1)))
+                    };
+                    let delta = ((base as f32) * mult).round().max(1.0) as u32;
                     self.fine = self.fine.saturating_add(delta);
                     events.push(Event::FineAdded {
                         action: actions::SPOTTED,

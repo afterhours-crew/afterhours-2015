@@ -42,7 +42,11 @@ const COP_RETIRE_DIST_SQ: f32 = 850.0 * 850.0;
 /// Grace period (ms) after spawn before distance retirement applies.
 const COP_SPAWN_GRACE_MS: u64 = 2_000;
 /// Hard cap on simultaneously active police cars per session.
-const MAX_ACTIVE_COPS: usize = 5;
+const MAX_ACTIVE_COPS: usize = 6;
+/// Maximum distance (meters) from the player within which a police station's parked cruiser spawns.
+const STATION_SPAWN_RADIUS_SQ: f32 = 600.0 * 600.0;
+/// Minimum distance (meters) from the player before spawning a parked station cruiser.
+const STATION_MIN_DIST_SQ: f32 = 45.0 * 45.0;
 /// Distance (meters) within which a player collision report counts as hitting a cop.
 const COP_COLLISION_RADIUS_SQ: f32 = 14.0 * 14.0;
 /// Direct physical contact distance (meters) that triggers `COP_SMASH` when
@@ -273,6 +277,7 @@ struct ParticipantPursuit {
 #[derive(Clone, Debug)]
 struct CopUnit {
     slot: Option<u64>,
+    station: Option<usize>,
     ids: ai::Ids,
     goal: CopGoal,
     siren: bool,
@@ -1088,37 +1093,43 @@ impl PlayerListener {
 
             // 2. Update goals and siren/search-light state on active cops when phase changes.
             if let Some((target_id, focus_pos)) = primary_target {
-                let to_update: Vec<u64> = police
+                let to_update: Vec<(u64, CopGoal)> = police
                     .units
                     .iter()
-                    .filter(|(_, u)| {
-                        u.goal != target_goal
+                    .filter_map(|(&k, u)| {
+                        let desired_goal = if target_goal == CopGoal::Patrol && u.station.is_some()
+                        {
+                            CopGoal::Parked
+                        } else {
+                            target_goal
+                        };
+                        (u.goal != desired_goal
                             || u.siren != target_siren
-                            || u.search_light != target_light
+                            || u.search_light != target_light)
+                            .then_some((k, desired_goal))
                     })
-                    .map(|(&k, _)| k)
                     .collect();
-                for key in to_update {
+                for (key, unit_goal) in to_update {
                     if let Ok(changed) = population.update_police_car(
                         &mut players,
                         connection,
                         self.persona,
                         key,
                         target_id,
-                        target_goal,
+                        unit_goal,
                         target_siren,
                         target_light,
                     ) {
                         combined.records.extend(changed.records);
                         combined.deleted.extend(changed.deleted);
                         if let Some(unit) = police.units.get_mut(&key) {
-                            unit.goal = target_goal;
+                            unit.goal = unit_goal;
                             unit.siren = target_siren;
                             unit.search_light = target_light;
                             tracing::info!(
                                 participant = unit.ids.participant,
                                 vehicle = unit.ids.vehicle,
-                                ?target_goal,
+                                goal = ?unit_goal,
                                 siren = target_siren,
                                 search_light = target_light,
                                 "police unit goal and lights updated"
@@ -1127,22 +1138,63 @@ impl PlayerListener {
                     }
                 }
 
-                // 3. Spawn at most one new police vehicle per tick until desired_cops is met.
-                // Prefer the player-class Police Crown Victoria Interceptor (with lightbar,
-                // Siren, SearchLight and mode-2 driving physics) via rival_content +
-                // vehicle_content::ai::attach.
-                if police.units.len() < desired_cops
+                // 3. Spawn at most one new police vehicle per tick:
+                //    - First ensure any nearby police station has its parked cruiser.
+                //    - Otherwise keep roaming patrol/pursuit cruisers up to desired_cops.
+                let nearby_station = police.escape_game_mode.as_ref().and_then(|gm| {
+                    gm.station_spawns
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, s)| {
+                            let dx = s.position[0] - focus_pos[0];
+                            let dz = s.position[2] - focus_pos[2];
+                            let dist_sq = dx * dx + dz * dz;
+                            (STATION_MIN_DIST_SQ..=STATION_SPAWN_RADIUS_SQ).contains(&dist_sq)
+                                && !police.units.values().any(|u| u.station == Some(*idx))
+                        })
+                        .min_by(|(_, a), (_, b)| {
+                            let da = (a.position[0] - focus_pos[0]).powi(2)
+                                + (a.position[2] - focus_pos[2]).powi(2);
+                            let db = (b.position[0] - focus_pos[0]).powi(2)
+                                + (b.position[2] - focus_pos[2]).powi(2);
+                            da.total_cmp(&db)
+                        })
+                        .map(|(idx, s)| (idx, *s))
+                });
+                let roaming_cops = police
+                    .units
+                    .values()
+                    .filter(|u| u.station.is_none())
+                    .count();
+                let need_spawn = nearby_station.is_some() || roaming_cops < desired_cops;
+                if need_spawn
+                    && police.units.len() < MAX_ACTIVE_COPS
                     && players.ai_count() < ai::MAX_AI
                     && combined.deleted.is_empty()
                 {
                     let mut spawned_real = false;
+                    let (spawn_station, spawn_pose, spawn_goal, spawn_speed) =
+                        if let Some((idx, st)) = nearby_station {
+                            let goal = if target_goal == CopGoal::Patrol {
+                                CopGoal::Parked
+                            } else {
+                                target_goal
+                            };
+                            (Some(idx), Some((st.position, st.basis)), goal, 0.0)
+                        } else {
+                            (
+                                None,
+                                crate::traffic_content::population::pick_police_spawn_pose(
+                                    content, focus_pos,
+                                ),
+                                target_goal,
+                                crate::rival_content::population::WANDER_SPEED,
+                            )
+                        };
                     if let (Some(rivals), Some(regs_mut)) =
                         (self.rival_content.as_deref(), regs.as_mut())
                         && let Some((provider, preset)) = rivals.police_preset()
-                        && let Some((pos, basis)) =
-                            crate::traffic_content::population::pick_police_spawn_pose(
-                                content, focus_pos,
-                            )
+                        && let Some((pos, basis)) = spawn_pose
                     {
                         let slot_key = police.next_key;
                         let car_key = slot_key.saturating_add(1);
@@ -1175,7 +1227,7 @@ impl PlayerListener {
                                         preset,
                                         locator: pos,
                                         basis,
-                                        speed: crate::rival_content::population::WANDER_SPEED,
+                                        speed: spawn_speed,
                                         placement: crate::vehicle_content::Placement::Police,
                                     },
                                 ) {
@@ -1185,8 +1237,7 @@ impl PlayerListener {
                                             self.persona,
                                             car_key,
                                             crate::traffic_content::population::police_goal_records(
-                                                target_goal,
-                                                target_id,
+                                                spawn_goal, target_id,
                                             ),
                                             None,
                                         );
@@ -1232,8 +1283,9 @@ impl PlayerListener {
                                                 car_key,
                                                 CopUnit {
                                                     slot: Some(slot_key),
+                                                    station: spawn_station,
                                                     ids: attached.ids,
-                                                    goal: target_goal,
+                                                    goal: spawn_goal,
                                                     siren: target_siren,
                                                     search_light: target_light,
                                                     born_ms: now_ms,
@@ -1247,7 +1299,8 @@ impl PlayerListener {
                                                 participant = attached.ids.participant,
                                                 actor = attached.ids.actor,
                                                 vehicle = attached.ids.vehicle,
-                                                ?target_goal,
+                                                station = ?spawn_station,
+                                                goal = ?spawn_goal,
                                                 siren = target_siren,
                                                 count = police.units.len(),
                                                 "owned police interceptor spawned"
@@ -1275,7 +1328,7 @@ impl PlayerListener {
                         }
                     }
 
-                    if !spawned_real {
+                    if !spawned_real && spawn_station.is_none() {
                         let key = police.next_key;
                         match population.spawn_police_car(
                             &mut players,
@@ -1285,7 +1338,7 @@ impl PlayerListener {
                             key,
                             focus_pos,
                             target_id,
-                            target_goal,
+                            spawn_goal,
                             target_siren,
                             target_light,
                         ) {
@@ -1295,8 +1348,9 @@ impl PlayerListener {
                                     key,
                                     CopUnit {
                                         slot: None,
+                                        station: None,
                                         ids,
-                                        goal: target_goal,
+                                        goal: spawn_goal,
                                         siren: target_siren,
                                         search_light: target_light,
                                         born_ms: now_ms,
@@ -2033,9 +2087,9 @@ impl PlayerListener {
         false
     }
 
-    /// Send a busted participant straight into the garage loading flow after
-    /// their `EscapeGameMode` and Busted cutscene finish tearing down.
-    fn trigger_busted_garage_return(&mut self, participant: u16, now_ms: u64) {
+    /// Send a busted participant straight into `LoadingGarage` after the Busted
+    /// cutscene finishes, skipping the drive-into-garage cinematic completely.
+    fn trigger_busted_garage_return(&mut self, participant: u16, _now_ms: u64) {
         if self
             .pending_returns
             .iter()
@@ -2043,64 +2097,169 @@ impl PlayerListener {
         {
             return;
         }
-        if self.population.is_none() || self.inventory.is_none() || self.vehicles.is_none() {
-            return;
-        }
-        let Some(mut returns) = self.returns.clone() else {
+        let (Some(mut population), Some(inventory), Some(content)) = (
+            self.population.clone(),
+            self.inventory.as_ref(),
+            self.vehicles.as_deref(),
+        ) else {
             return;
         };
         let mut participants = self.participants.clone();
-        let notifications = match participants.force_return_to_garage(participant) {
+        let notifications = match participants.force_loading_garage(participant) {
             Ok(Some(n)) => n,
             Ok(None) | Err(_) => return,
         };
-        let (slots, chain): (Vec<_>, Vec<_>) = notifications
-            .into_iter()
-            .map(nfs_world::participants::HostRpc::Participant)
-            .partition(|rpc| {
-                matches!(
-                    rpc,
-                    nfs_world::participants::HostRpc::Participant(n)
-                        if matches!(
-                            n.call,
-                            nfs_world::participants::Call::GarageItem(_)
-                                | nfs_world::participants::Call::NotifyTagged(_)
-                        )
-                )
-            });
         let mut players = self.players.clone();
-        let entries = match Self::begin_return(
-            &mut players,
-            &mut returns,
-            self.logic.as_deref(),
-            &self.logic_ghosts,
-            self.persona,
+        let mut ghosts = self.logic_ghosts.clone();
+        let mut garage_presence = self.garage_presence.clone();
+        let mut sequences = self.sequences.clone();
+        let mut arrivals = self.arrivals.clone();
+        let mut crashes = self.crashes.clone();
+        let mut spawn_points = self.spawn_points.clone();
+        let owner = crate::vehicle_content::population::Owner {
+            connection: HOST_SELECTOR as u8,
+            persona: self.persona,
             participant,
-        ) {
-            Ok(entries) => entries,
-            Err(error) => {
-                tracing::warn!(participant, ?error, "busted garage return begin failed");
-                return;
-            }
         };
-        if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
-            return;
-        }
-        self.players = players;
-        self.participants = participants;
-        self.returns = Some(returns);
-        self.queue_entries(entries);
-        self.pending_returns.push_back(returning::PendingReturn {
+        let seq_owner = nfs_world::sequences::Owner {
+            connection: HOST_SELECTOR as u8,
+            persona: self.persona,
             participant,
-            intro: false,
-            requested_ms: now_ms,
-            torn_down: false,
-            confirmed: true,
-            confirmation: None,
-            chain,
-            slots,
-        });
-        tracing::info!(participant, "busted participant sent to garage return flow");
+        };
+
+        let result = (|| -> Result<_, replication::Error> {
+            let staged = population.prepare_return(
+                &mut players,
+                owner,
+                inventory.clone(),
+                &content.vehicles,
+                &content.layout,
+            )?;
+            let mut records = staged.records;
+            records.extend(players.actor_arriving(
+                HOST_SELECTOR as u8,
+                self.persona,
+                participant,
+            )?);
+            records.extend(players.bind_player_vehicle(
+                HOST_SELECTOR as u8,
+                self.persona,
+                participant,
+                None,
+            )?);
+            let removed =
+                population.finish_return(&mut players, owner, inventory, &content.layout)?;
+            let mut deleted = vec![removed];
+
+            if let Some(seq) = sequences.as_mut() {
+                seq.reset(&players, seq_owner)?;
+            }
+            if let Some(arr) = arrivals.as_mut() {
+                arr.reset(&players, seq_owner)?;
+            }
+            if let Some(cr) = crashes.as_mut() {
+                cr.discard_pending(participant);
+                cr.retire(participant)?;
+            }
+
+            let del_logic = Self::arrive_logic_part(
+                self.logic.as_deref(),
+                crate::garage_logic::Which::Returning,
+                &mut players,
+                participant,
+                &mut ghosts,
+                crate::garage_logic::Part::Deletions,
+            )?;
+            deleted.extend(del_logic.deleted);
+            let ret_logic = Self::arrive_logic(
+                self.logic.as_deref(),
+                crate::garage_logic::Which::Returned,
+                &mut players,
+                participant,
+                &mut ghosts,
+            )?;
+            records.extend(ret_logic.records);
+            deleted.extend(ret_logic.deleted);
+
+            let mut chain: Vec<HostRpc> = notifications
+                .into_iter()
+                .map(HostRpc::Participant)
+                .collect();
+            if let Ok(endpoint) = Self::presence_endpoint(self.roles.as_ref(), &players)
+                && let Some(present) = garage_presence.set(endpoint, participant, true, |p| {
+                    players.owns_participant(HOST_SELECTOR as u8, self.persona, p)
+                })?
+            {
+                // Presence enters between BeginGarage enter/leave.
+                let at = chain.len().saturating_sub(2);
+                chain.insert(at, HostRpc::GaragePresence(present));
+            }
+            if spawn_points.assigned(participant).is_some()
+                && let Some((notification, flag)) = spawn_points.clear(participant)?
+            {
+                chain.push(HostRpc::Participant(notification));
+                chain.extend(flag.map(HostRpc::SpawnOccupied));
+            }
+            chain.extend(ret_logic.events.into_iter().map(HostRpc::Event));
+
+            let mut entries: Vec<_> =
+                split_scenes(records, nfs_world::application::OUTBOUND_FRAME_BITS - 104)?
+                    .into_iter()
+                    .map(|mut section| {
+                        section.setup = Some(Setup::RawEscape([0; 3]));
+                        (section, Vec::new())
+                    })
+                    .collect();
+            let mut tail = returning::empty_section();
+            tail.deleted = deleted;
+            entries.push((tail, chain));
+            if !staged.bindings.is_empty() {
+                entries.push((
+                    returning::empty_section(),
+                    staged.bindings.into_iter().map(HostRpc::Vehicle).collect(),
+                ));
+            }
+            Ok((entries, staged.messages, removed))
+        })();
+
+        match result {
+            Ok((entries, messages, removed)) => {
+                if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len())
+                    || messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
+                {
+                    return;
+                }
+                self.players = players;
+                self.participants = participants;
+                self.population = Some(population);
+                self.logic_ghosts = ghosts;
+                self.garage_presence = garage_presence;
+                self.sequences = sequences;
+                self.arrivals = arrivals;
+                self.crashes = crashes;
+                self.spawn_points = spawn_points;
+                self.world_cars.remove(&removed);
+                self.pending_spawns
+                    .retain(|(_, n)| n.participant != participant);
+                self.pending_settled.retain(|(_, p)| *p != participant);
+                self.held_glass.remove(&participant);
+                self.spawn_settled.remove(&participant);
+                self.spawn_released.remove(&participant);
+                self.pending_teleports.retain(|(_, n)| n.vehicle != removed);
+                self.pending_binding_refreshes
+                    .retain(|(_, p)| *p != participant);
+                self.pending_content.extend(messages);
+                self.queue_entries(entries);
+                tracing::info!(
+                    participant,
+                    world_car = removed,
+                    "busted participant sent directly to garage loading (no entry cutscene)"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(participant, ?error, "busted direct garage loading failed");
+            }
+        }
     }
 
     pub(super) fn notify_scoring_pursuit(&mut self, participant: u16, active: bool) {

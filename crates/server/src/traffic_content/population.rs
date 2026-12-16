@@ -677,6 +677,15 @@ pub(crate) fn police_goal_records(
 )> {
     use nfs_world::replication::{Initial, Update, target_goal, wander};
     match goal {
+        // Parked police station cruiser: scans for lawbreakers while staying still.
+        nfs_world::pursuit::CopGoal::Parked => vec![(
+            Initial::LookForLawbreakersGoal(target_goal::LookForLawbreakers {
+                allocation_serial: 0,
+                target: 0,
+                flag: true,
+            }),
+            Update::LookForLawbreakersGoal,
+        )],
         // Inactive patrol cops wander the city road network while scanning for
         // lawbreakers (matching the native wander + targetless scan pair).
         nfs_world::pursuit::CopGoal::Patrol => vec![
